@@ -1,7 +1,8 @@
 """Extract the game's executable code from a decrypted .cci/.3ds dump.
 
 Writes build/code.bin, the decompressed .code laid out the way the 3DS maps
-it (text, then ro, then data, each page aligned from 0x00100000), and
+it (text, then ro, then data, each page aligned from 0x00100000),
+build/icon.smdh, the game's icon (tools/icon.py), and
 build/layout.json with the segment addresses.
 
 usage: python tools/extract.py <rom.cci> [build dir]
@@ -70,19 +71,24 @@ def main() -> None:
         exefs_off = part0 + struct.unpack_from("<I", ncch, 0x1A0)[0] * MEDIA
         f.seek(exefs_off)
         exefs = f.read(0x200)
-        code = None
+        code = icon = None
         for k in range(10):
             name = exefs[k * 16 : k * 16 + 8].rstrip(b"\0")
             off, size = struct.unpack_from("<II", exefs, k * 16 + 8)
             if name == b".code":
                 f.seek(exefs_off + 0x200 + off)
                 code = f.read(size)
+            elif name == b"icon":
+                f.seek(exefs_off + 0x200 + off)
+                icon = f.read(size)
         if code is None:
             sys.exit("no .code in the ExeFS")
     if compressed:
         code = blz_decompress(code)
     program_id = ncch[0x118:0x120][::-1].hex().upper()
     (build / "code.bin").write_bytes(code)
+    if icon:
+        (build / "icon.smdh").write_bytes(icon)
     layout = {"title": title, "program_id": program_id, "segments": segs, "bss": bss, "code_size": len(code)}
     (build / "layout.json").write_text(json.dumps(layout, indent=2))
     print(f"{title} {program_id}: {len(code):#x} bytes of code -> {build / 'code.bin'}")

@@ -109,9 +109,19 @@ translating the GPU:
    `REM3D_GUI_LOG=1` logs each layer). Still to do: make full-screen 2D (fades, menu
    backdrops) fill the width.
 2. **Single-screen HUD**: put the touch-screen information on the top screen through the GUI code.
+   **Done 2026-12-05.** `overrides/single_screen.c` has zakuro draw the touch screen's minimap
+   (top right) and skill slots (under the score) over the top screen, with faded edges, while
+   the game draws `uGUI_CockpitSub` (vtable 0x87B994). The weapon grid stays on the touch
+   screen, shown on demand. zakuro side: `patches/0003`. `REM3D_SINGLE_SCREEN=0` turns it off.
 3. **60 fps**: make the game's timing framerate-independent.
 
 A native renderer stays possible later (M4b), and these patches don't block it.
+
+**Launcher (2026-12-05).** `launcher/` builds `rem3d.exe`: the recompiled game linked with zakuro,
+shown as the game itself (`patches/0004`). It has the game's 3DS icon (`tools/icon.py`), its
+own settings and saves in `%APPDATA%\REM3D` (zakuro's saves are copied on the first run), and
+first-run defaults (top screen only at 16:9, fullscreen). It finds the .cci by itself. Its
+widescreen, HUD-edge and single-screen options are at the top of the settings (Esc).
 
 ### M5: The rest of the OS layer
 

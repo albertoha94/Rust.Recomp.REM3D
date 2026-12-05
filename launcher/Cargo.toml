@@ -1,0 +1,21 @@
+# RE: The Mercenaries 3D, the game's recompiled code with zakuro underneath, shown as itself
+[package]
+name = "rem3d-launcher"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "rem3d"
+path = "src/main.rs"
+
+[dependencies]
+zakuro = { path = "../zakuro/crates/zakuro" }
+rfd = { version = "0.17.2", default-features = false }
+
+
+# a project of its own, whatever directory it sits in
+[workspace]
+
+[build-dependencies]
+embed-resource = "3.0.12"

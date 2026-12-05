@@ -1,0 +1,166 @@
+//! RE: The Mercenaries 3D on the PC: the game's code recompiled by 3dsrecomp (port/code), our
+//! patches to it (overrides/), and zakuro underneath for graphics, sound and the console's
+//! services, shown as the game itself.
+//!
+//! - Settings and saves live in %APPDATA%\REM3D (the first run copies zakuro's saves over).
+//! - The game is found by itself: the path given on the command line, the one remembered from
+//!   last time, a .cci/.3ds beside the program or in a File folder above it, or one picked once.
+//! - Its own options (widescreen, HUD) come first in the settings, Esc opens the menu.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+use std::ptr::addr_of;
+
+extern "C" {
+    static recomp_abi: u32;
+    static recomp_generation: u32;
+    static recomp_entry_count: u32;
+    static recomp_entries: u8;
+    static recomp_module_count: u32;
+    static recomp_modules: u8;
+    static recomp_origins: u8;
+}
+
+const NAME: &str = "RE: The Mercenaries 3D";
+const TITLE_ID: u64 = 0x0004000000035900;
+/// the game's own 48x48 icon, from its ExeFS (tools/icon.py, build.rs), empty when there was none
+const ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon.rgba"));
+
+/// what a first run starts from: the top screen alone at 16:9 with the touch screen on demand,
+/// scaled to fill the screen; the rest are zakuro's defaults
+const DEFAULTS: &str = r#"
+layout = "top_touch_on_demand"
+top_shape = "wide16x9"
+integer_scale = false
+"#;
+
+fn main() {
+    let folder = app_folder();
+    if let Some(folder) = &folder {
+        bring_zakuro_saves(folder);
+    }
+    let rom = if std::env::args().nth(1).is_some() { None } else { find_game(folder.as_deref()) };
+    if rom.is_none() && std::env::args().nth(1).is_none() {
+        // nothing to play and nowhere to look; zakuro would open its library, which isn't this game
+        rfd::MessageDialog::new()
+            .set_title(NAME)
+            .set_description("The game wasn't found. Put your RE: The Mercenaries 3D .cci beside rem3d.exe, or pick it when asked.")
+            .show();
+        return;
+    }
+
+    let frontend = zakuro::Frontend {
+        name: NAME.to_owned(),
+        folder,
+        rom,
+        defaults: Some(DEFAULTS.to_owned()),
+        fullscreen: true,
+        status_in_title: std::env::var_os("REM3D_STATUS").is_some(),
+        icon: (ICON.len() == 48 * 48 * 4).then(|| (ICON.to_vec(), 48, 48)),
+        options: vec![
+            option("REM3D_WIDESCREEN", "Widescreen 16:9", "A wider view of the stage. Set Top screen shape to match: 16:9 with it on, the console's with it off.", true),
+            option("REM3D_HUD_ANCHOR", "HUD at the screen edges", "In widescreen, HUD parts at the sides move out to the edges.", true),
+            option("REM3D_SINGLE_SCREEN", "Map and skills on the top screen", "In missions, the touch screen's minimap and skill slots also show on the top screen.", true),
+        ],
+    };
+
+    // SAFETY: the tables 3dsrecomp wrote beside the code build.rs links in
+    let code = unsafe {
+        zakuro::Linked::new(
+            TITLE_ID,
+            recomp_abi,
+            addr_of!(recomp_entries) as *const c_void,
+            recomp_entry_count,
+            addr_of!(recomp_modules) as *const c_void,
+            recomp_module_count,
+        )
+        .with_origins(recomp_generation, addr_of!(recomp_origins) as *const c_void)
+    };
+    zakuro::run_frontend(Some(code), frontend);
+}
+
+fn option(key: &str, label: &str, hint: &str, default: bool) -> zakuro::FrontendOption {
+    zakuro::FrontendOption { key: key.to_owned(), label: label.to_owned(), hint: hint.to_owned(), default }
+}
+
+/// %APPDATA%\REM3D
+fn app_folder() -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA").filter(|value| !value.is_empty()).map(PathBuf::from)?;
+    let folder = base.join("REM3D");
+    std::fs::create_dir_all(&folder).ok()?;
+    Some(folder)
+}
+
+/// saves made while playing through zakuro itself, copied the first time, the old ones left as they are
+fn bring_zakuro_saves(folder: &Path) {
+    let ours = folder.join("user");
+    let Some(theirs) = std::env::var_os("APPDATA").map(|base| PathBuf::from(base).join("zakuro").join("user")) else { return };
+    if ours.exists() || !theirs.is_dir() {
+        return;
+    }
+    let partial = folder.join("user.copying");
+    let _ = std::fs::remove_dir_all(&partial);
+    if copy_dir(&theirs, &partial).and_then(|()| std::fs::rename(&partial, &ours)).is_err() {
+        let _ = std::fs::remove_dir_all(&partial);
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// the game's .cci: remembered, beside the program, in a File folder up to three levels above
+/// it (the dev layout), or picked once and remembered
+fn find_game(folder: Option<&Path>) -> Option<PathBuf> {
+    let remembered = folder.map(|folder| folder.join("game.txt"));
+    if let Some(path) = remembered.as_ref().and_then(|file| std::fs::read_to_string(file).ok()) {
+        let path = PathBuf::from(path.trim());
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let exe = std::env::current_exe().ok()?;
+    let mut places = Vec::new();
+    for dir in exe.ancestors().skip(1).take(4) {
+        places.push(dir.to_path_buf());
+        places.push(dir.join("File"));
+        places.push(dir.join("game"));
+    }
+    let found = places.iter().find_map(|dir| game_in(dir)).or_else(|| {
+        rfd::FileDialog::new()
+            .set_title("Where is RE: The Mercenaries 3D?")
+            .add_filter("3DS game", &["cci", "3ds"])
+            .pick_file()
+    })?;
+    if let Some(file) = remembered {
+        let _ = std::fs::write(file, found.display().to_string());
+    }
+    Some(found)
+}
+
+fn game_in(dir: &Path) -> Option<PathBuf> {
+    let mut games: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            let ext = path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);
+            matches!(ext.as_deref(), Some("cci" | "3ds"))
+        })
+        .collect();
+    games.sort();
+    // the Mercenaries' own name first, any other only when it's the one game there
+    let named = games.iter().find(|path| path.file_name().map_or(false, |name| name.to_string_lossy().to_lowercase().contains("mercenaries")));
+    named.cloned().or_else(|| (games.len() == 1).then(|| games[0].clone()))
+}

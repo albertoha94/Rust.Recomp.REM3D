@@ -18,6 +18,7 @@ in `File/`.
 | `tools/manual_symbols.csv` | names worked out by hand, which win over generated ones |
 | `tools/ghidra_import_symbols.py` | loads `symbols.csv` into Ghidra |
 | `overrides/` | hand-written C replacing game functions (3dsrecomp overrides) |
+| `launcher/` | builds rem3d.exe: the game with zakuro as its engine, its own settings and icon |
 | `patches/` | our zakuro changes, also on the `rem3d` branch of the `zakuro/` clone |
 | `zakuro/` | zakuro clone, branch `rem3d` (not tracked here) |
 | `port/`, `build/` | generated from the game (not tracked) |

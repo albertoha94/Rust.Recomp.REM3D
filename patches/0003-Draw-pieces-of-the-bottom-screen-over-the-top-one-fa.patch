@@ -1,0 +1,291 @@
+From 185a1d703db1e6a6d9fd61dd5cbaa51378cee169 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Sat, 5 Dec 2026 14:56:50 -0600
+Subject: [PATCH 3/4] Draw pieces of the bottom screen over the top one, faded
+ in at their edges
+
+A game's own patches can ask for parts of the touch screen (a map, a status
+panel) to show over the top screen in one-screen layouts. They show while the
+game keeps marking them and go away a few frames after it stops.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro-gpu/src/backend/mod.rs    | 129 ++++++++++++++++++++++++
+ crates/zakuro-gpu/src/backend/vulkan.rs |  59 +++++++++--
+ 2 files changed, 182 insertions(+), 6 deletions(-)
+
+diff --git a/crates/zakuro-gpu/src/backend/mod.rs b/crates/zakuro-gpu/src/backend/mod.rs
+index ea10177..82bf8fd 100644
+--- a/crates/zakuro-gpu/src/backend/mod.rs
++++ b/crates/zakuro-gpu/src/backend/mod.rs
+@@ -169,6 +169,113 @@ impl ScreenLayout {
+     }
+ }
+ 
++/// a piece of the bottom screen shown over the top one, for a game whose touch screen holds what
++/// a one-screen layout should still show (a map, a status panel), set by the game's own patches
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct ScreenOverlay {
++    /// the piece, in the bottom screen's pixels (320x240): left, top, width, height
++    pub from: [f32; 4],
++    /// where it goes, in the top screen's pixels (240 high, top width wide): left, top, width, height,
++    /// a negative left counts from the top screen's right edge
++    pub to: [f32; 4],
++    /// 0 to 1
++    pub opacity: f32,
++}
++
++/// the pieces shown while the game keeps asking for them
++pub static SCREEN_OVERLAYS: std::sync::Mutex<Vec<ScreenOverlay>> = std::sync::Mutex::new(Vec::new());
++/// bumped by the game every frame the pieces belong on screen; they show for a few frames after
++/// it last moved, so they go away by themselves when the game stops asking (a menu, a cutscene)
++pub static SCREEN_OVERLAY_MARK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++/// frames shown after the last mark
++pub const SCREEN_OVERLAY_GRACE: u32 = 8;
++
++/// tracks the mark from frame to frame, for a presenter
++#[derive(Debug, Default)]
++pub struct OverlayMark {
++    seen: u64,
++    since: u32,
++}
++
++impl OverlayMark {
++    /// the pieces to draw this frame, none when the game stopped asking for them
++    pub fn take(&mut self) -> Vec<ScreenOverlay> {
++        let mark = SCREEN_OVERLAY_MARK.load(std::sync::atomic::Ordering::Relaxed);
++        if mark != self.seen {
++            self.seen = mark;
++            self.since = 0;
++        } else {
++            self.since = self.since.saturating_add(1);
++        }
++        if mark == 0 || self.since > SCREEN_OVERLAY_GRACE {
++            return Vec::new();
++        }
++        SCREEN_OVERLAYS.lock().map(|pieces| pieces.clone()).unwrap_or_default()
++    }
++}
++
++impl ScreenOverlay {
++    /// where the piece goes in the window, given the top screen's place there and its width at
++    /// the console's res, and the part of a screen image's area it takes, from that area
++    pub fn place(&self, top: Viewport, top_width: f32, area: [f32; 4]) -> (Viewport, [f32; 4]) {
++        let scale = top.width / top_width;
++        let left = if self.to[0] < 0.0 { top_width + self.to[0] } else { self.to[0] };
++        let viewport = Viewport {
++            x: top.x + left * scale,
++            y: top.y + self.to[1] * scale,
++            width: self.to[2] * scale,
++            height: self.to[3] * scale,
++        };
++        let [x, y, width, height] = area;
++        let crop = [
++            x + self.from[0] / 320.0 * width,
++            y + self.from[1] / 240.0 * height,
++            self.from[2] / 320.0 * width,
++            self.from[3] / 240.0 * height,
++        ];
++        (viewport, crop)
++    }
++
++    /// the piece as nested layers, each inset a little more and blended over the last, so it fades
++    /// in from its edges instead of ending in a hard line: the window place, the crop and the
++    /// opacity of each, outermost first
++    pub fn layers(&self, top: Viewport, top_width: f32, area: [f32; 4]) -> Vec<(Viewport, [f32; 4], f32)> {
++        let (viewport, crop) = self.place(top, top_width, area);
++        let opacity = self.opacity.clamp(0.0, 1.0);
++        // the fade, in the top screen's pixels, at most a quarter of the piece's short side
++        let feather = SCREEN_OVERLAY_FEATHER.min(self.to[2].min(self.to[3]) / 4.0);
++        if feather <= 0.0 {
++            return vec![(viewport, crop, opacity)];
++        }
++        let steps = SCREEN_OVERLAY_FEATHER_STEPS;
++        let scale = viewport.width / self.to[2];
++        let (per_x, per_y) = (crop[2] / self.to[2], crop[3] / self.to[3]);
++        let mut shown = 0.0f32; // how much of the piece shows where all the layers so far overlap
++        (0..steps)
++            .map(|k| {
++                let t = (k + 1) as f32 / steps as f32;
++                let target = opacity * t * t * (3.0 - 2.0 * t);
++                let alpha = if shown >= 1.0 { 0.0 } else { 1.0 - (1.0 - target) / (1.0 - shown) };
++                shown = target;
++                let inset = feather * k as f32 / steps as f32;
++                let layer = Viewport {
++                    x: viewport.x + inset * scale,
++                    y: viewport.y + inset * scale,
++                    width: viewport.width - 2.0 * inset * scale,
++                    height: viewport.height - 2.0 * inset * scale,
++                };
++                let cropped = [crop[0] + inset * per_x, crop[1] + inset * per_y, crop[2] - 2.0 * inset * per_x, crop[3] - 2.0 * inset * per_y];
++                (layer, cropped, alpha)
++            })
++            .collect()
++    }
++}
++
++/// how far a screen overlay fades in from its edges, in the top screen's pixels
++pub const SCREEN_OVERLAY_FEATHER: f32 = 3.0;
++/// the layers the fade is made of
++pub const SCREEN_OVERLAY_FEATHER_STEPS: u32 = 10;
++
+ /// the top screen's width at the console's res, its own shape
+ /// a wider one shows a game that a widescreen code makes draw a wider scene into the same 400x240
+ pub const TOP_WIDTH: f32 = 400.0;
+@@ -456,6 +563,28 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn a_screen_overlay_lands_in_the_top_screen_and_crops_the_bottom_one() {
++        let piece = ScreenOverlay { from: [160.0, 40.0, 160.0, 160.0], to: [-80.0, 2.0, 60.0, 60.0], opacity: 0.85 };
++        let top = Viewport { x: 10.0, y: 20.0, width: 853.3333, height: 480.0 };
++        let (viewport, crop) = piece.place(top, 426.66666, [0.0, 0.0, 1.0, 1.0]);
++        assert!((viewport.x - (10.0 + 346.66666 * 2.0)).abs() < 0.01);
++        assert!((viewport.y - 24.0).abs() < 0.01 && (viewport.width - 120.0).abs() < 0.01);
++        assert_eq!(crop, [0.5, 40.0 / 240.0, 0.5, 160.0 / 240.0]);
++    }
++
++    #[test]
++    fn a_screen_overlay_fades_in_from_its_edges_to_its_opacity() {
++        let piece = ScreenOverlay { from: [160.0, 40.0, 160.0, 160.0], to: [-80.0, 2.0, 60.0, 60.0], opacity: 0.85 };
++        let top = Viewport { x: 0.0, y: 0.0, width: 853.3333, height: 480.0 };
++        let layers = piece.layers(top, 426.66666, [0.0, 0.0, 1.0, 1.0]);
++        let shown = layers.iter().fold(0.0f32, |shown, (_, _, alpha)| shown + (1.0 - shown) * alpha);
++        assert!((shown - 0.85).abs() < 0.001, "{shown}");
++        assert!(layers[0].2 < 0.1 && layers.windows(2).all(|pair| pair[1].0.width < pair[0].0.width));
++        let (whole, _) = piece.place(top, 426.66666, [0.0, 0.0, 1.0, 1.0]);
++        assert_eq!(layers[0].0, whole);
++    }
++
+     #[test]
+     fn the_popup_puts_the_bottom_screen_over_the_top_one() {
+         let (top, bottom) = layout(800, 480, ScreenLayout::TopPopup, ScreenOrientation::North, TOP_WIDTH, false);
+diff --git a/crates/zakuro-gpu/src/backend/vulkan.rs b/crates/zakuro-gpu/src/backend/vulkan.rs
+index 2fac461..40d2067 100644
+--- a/crates/zakuro-gpu/src/backend/vulkan.rs
++++ b/crates/zakuro-gpu/src/backend/vulkan.rs
+@@ -8,7 +8,7 @@ use ash::vk;
+ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+ 
+ use super::vulkan_overlay::OverlayPainter;
+-use super::{place, GpuScreen, Overlay, PresentError, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
++use super::{place, GpuScreen, OverlayMark, Overlay, PresentError, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
+ use crate::raster::hardware::{can_render, render_device};
+ use crate::SharedDevice;
+ 
+@@ -101,6 +101,10 @@ pub struct VulkanPresenter {
+     stereo_pipeline_layout: vk::PipelineLayout,
+     stereo_pipeline: vk::Pipeline,
+     stereo_sets: Vec<vk::DescriptorSet>,
++    /// the plain one, blended by a constant, for pieces of the bottom screen shown over the top one
++    blend_pipeline_layout: vk::PipelineLayout,
++    blend_pipeline: vk::Pipeline,
++    overlay_mark: std::cell::RefCell<OverlayMark>,
+     sampler: vk::Sampler,
+     /// a set per frame in flight and screen, pointed at the renderer's images when screens get drawn straight from them
+     gpu_sets: Vec<[vk::DescriptorSet; 3]>,
+@@ -223,10 +227,12 @@ impl VulkanPresenter {
+ 
+         let descriptor_layout = create_descriptor_layout(&device, 1)?;
+         let (pipeline_layout, pipeline) =
+-            create_pipeline(&device, render_pass, descriptor_layout, FRAGMENT_SPIRV, CONSTANTS)?;
++            create_pipeline(&device, render_pass, descriptor_layout, FRAGMENT_SPIRV, CONSTANTS, false)?;
++        let (blend_pipeline_layout, blend_pipeline) =
++            create_pipeline(&device, render_pass, descriptor_layout, FRAGMENT_SPIRV, CONSTANTS, true)?;
+         let stereo_layout = create_descriptor_layout(&device, 2)?;
+         let (stereo_pipeline_layout, stereo_pipeline) =
+-            create_pipeline(&device, render_pass, stereo_layout, STEREO_FRAGMENT_SPIRV, STEREO_CONSTANTS)?;
++            create_pipeline(&device, render_pass, stereo_layout, STEREO_FRAGMENT_SPIRV, STEREO_CONSTANTS, false)?;
+         let srgb = matches!(surface_format.format, vk::Format::B8G8R8A8_SRGB | vk::Format::R8G8B8A8_SRGB);
+         let overlay = OverlayPainter::new(&device, render_pass, FRAMES_IN_FLIGHT, srgb)?;
+ 
+@@ -387,6 +393,9 @@ impl VulkanPresenter {
+             stereo_layout,
+             stereo_pipeline_layout,
+             stereo_pipeline,
++            blend_pipeline_layout,
++            blend_pipeline,
++            overlay_mark: Default::default(),
+             stereo_sets,
+             sampler,
+             gpu_sets,
+@@ -793,6 +802,29 @@ impl VulkanPresenter {
+                 device.cmd_draw(command_buffer, 3, 1, 0, 0);
+             }
+ 
++            // pieces of the bottom screen over the top one, when the game asks for them
++            let pieces = self.overlay_mark.borrow_mut().take();
++            if !pieces.is_empty() && self.orientation == ScreenOrientation::North {
++                if let Some((descriptor, area)) = crop(1) {
++                    let tops = place(self.extent.width, self.extent.height, self.arrangement, self.orientation, self.top_width, self.integer, self.stereo, right)
++                        .into_iter()
++                        .filter(|(_, shown)| *shown != Shown::Bottom);
++                    for (top, _) in tops {
++                        for (viewport, crop, opacity) in pieces.iter().flat_map(|piece| piece.layers(top, self.top_width, [area[0], area[1], area[2], area[3]])) {
++                            let mut constants: Vec<u8> = crop.iter().chain(&area[4..]).flat_map(|c| c.to_le_bytes()).collect();
++                            constants.extend_from_slice(&self.filter.mode().to_le_bytes());
++                            set_viewport(device, command_buffer, viewport, self.extent);
++                            device.cmd_bind_pipeline(command_buffer, vk::PipelineBindPoint::GRAPHICS, self.blend_pipeline);
++                            device.cmd_set_blend_constants(command_buffer, &[0.0, 0.0, 0.0, opacity]);
++                            device.cmd_bind_descriptor_sets(command_buffer, vk::PipelineBindPoint::GRAPHICS, self.blend_pipeline_layout, 0, &[descriptor], &[]);
++                            device.cmd_push_constants(command_buffer, self.blend_pipeline_layout, vk::ShaderStageFlags::VERTEX, VERT_CONSTANTS_OFFSET, &0i32.to_le_bytes());
++                            device.cmd_push_constants(command_buffer, self.blend_pipeline_layout, vk::ShaderStageFlags::FRAGMENT, FRAG_CONSTANTS_OFFSET, &constants);
++                            device.cmd_draw(command_buffer, 3, 1, 0, 0);
++                        }
++                    }
++                }
++            }
++
+             painter.draw(device, command_buffer, self.frame, overlay, self.extent);
+             device.cmd_end_render_pass(command_buffer);
+             device.end_command_buffer(command_buffer).expect("end command buffer");
+@@ -991,6 +1023,8 @@ impl Drop for VulkanPresenter {
+             self.device.destroy_sampler(self.sampler, None);
+             self.device.destroy_pipeline(self.pipeline, None);
+             self.device.destroy_pipeline_layout(self.pipeline_layout, None);
++            self.device.destroy_pipeline(self.blend_pipeline, None);
++            self.device.destroy_pipeline_layout(self.blend_pipeline_layout, None);
+             self.device.destroy_pipeline(self.stereo_pipeline, None);
+             self.device.destroy_pipeline_layout(self.stereo_pipeline_layout, None);
+             self.device.destroy_descriptor_set_layout(self.stereo_layout, None);
+@@ -1149,6 +1183,7 @@ fn create_pipeline(
+     descriptor_layout: vk::DescriptorSetLayout,
+     fragment_spirv: &[u8],
+     constants_size: u32,
++    blended: bool,
+ ) -> Result<(vk::PipelineLayout, vk::Pipeline), PresentError> {
+     let vertex = create_shader_module(device, VERTEX_SPIRV)?;
+     let fragment = create_shader_module(device, fragment_spirv)?;
+@@ -1198,13 +1233,25 @@ fn create_pipeline(
+         .line_width(1.0);
+     let multisample = vk::PipelineMultisampleStateCreateInfo::default()
+         .rasterization_samples(vk::SampleCountFlags::TYPE_1);
++    // blended: mixed over what's there by a constant set when drawing, its alpha
+     let blend_attachments = [vk::PipelineColorBlendAttachmentState::default()
+-        .color_write_mask(vk::ColorComponentFlags::RGBA)];
++        .color_write_mask(vk::ColorComponentFlags::RGBA)
++        .blend_enable(blended)
++        .src_color_blend_factor(vk::BlendFactor::CONSTANT_ALPHA)
++        .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_CONSTANT_ALPHA)
++        .color_blend_op(vk::BlendOp::ADD)
++        .src_alpha_blend_factor(vk::BlendFactor::ONE)
++        .dst_alpha_blend_factor(vk::BlendFactor::ZERO)
++        .alpha_blend_op(vk::BlendOp::ADD)];
+     let blend =
+         vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachments);
+-    let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
++    let dynamic_states: &[vk::DynamicState] = if blended {
++        &[vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR, vk::DynamicState::BLEND_CONSTANTS]
++    } else {
++        &[vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR]
++    };
+     let dynamic =
+-        vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
++        vk::PipelineDynamicStateCreateInfo::default().dynamic_states(dynamic_states);
+ 
+     let info = vk::GraphicsPipelineCreateInfo::default()
+         .stages(&stages)
+-- 
+2.35.1.windows.2
+

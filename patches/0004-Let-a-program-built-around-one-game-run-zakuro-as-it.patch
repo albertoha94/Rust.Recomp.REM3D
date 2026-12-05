@@ -1,0 +1,258 @@
+From 799de7e0004046bee8a68ca49e2bf019f007aaa0 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Sat, 5 Dec 2026 14:56:50 -0600
+Subject: [PATCH 4/4] Let a program built around one game run zakuro as itself
+
+run_frontend takes the game's name, icon, settings folder, first-run defaults
+and its own on/off options (shown first in the settings, handed to the game as
+environment variables). Also exports zakuro_screen_overlay_set/_mark for the
+game's patches.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro/src/lib.rs      | 116 ++++++++++++++++++++++++++++++++--
+ crates/zakuro/src/menus.rs    |  11 ++++
+ crates/zakuro/src/settings.rs |  17 ++++-
+ 3 files changed, 137 insertions(+), 7 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index daa23ab..1be2cad 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -60,6 +60,64 @@ pub struct OverlayText {
+     pub notice: Option<String>,
+ }
+ 
++/// a program built around one game, which shows as itself rather than as Zakuro
++#[derive(Debug, Clone, Default)]
++pub struct Frontend {
++    /// the window's title and the heading of its options
++    pub name: String,
++    /// where its settings.toml and the saves go, in place of Zakuro's own folder
++    pub folder: Option<PathBuf>,
++    /// the game it starts, unless the command line names another
++    pub rom: Option<PathBuf>,
++    /// settings in settings.toml's form for the first run, what they leave out takes Zakuro's defaults
++    pub defaults: Option<String>,
++    /// start in full screen, like --fullscreen
++    pub fullscreen: bool,
++    /// the frame counters after the name in the title, like Zakuro's
++    pub status_in_title: bool,
++    /// the window's icon: RGBA pixels, width, height
++    pub icon: Option<(Vec<u8>, u32, u32)>,
++    /// its own on/off options, shown first in the settings
++    pub options: Vec<FrontendOption>,
++}
++
++/// an on/off option of a front end's, handed to the game as an environment variable named by its key,
++/// set to 1 or 0 before the game starts
++#[derive(Debug, Clone)]
++pub struct FrontendOption {
++    pub key: String,
++    pub label: String,
++    pub hint: String,
++    pub default: bool,
++}
++
++static FRONTEND: std::sync::OnceLock<Frontend> = std::sync::OnceLock::new();
++
++/// the front end Zakuro runs under, none when it runs as itself
++pub(crate) fn frontend() -> Option<&'static Frontend> {
++    FRONTEND.get()
++}
++
++/// runs the linked game as the front end describes
++pub fn run_frontend(linked: Option<Linked>, frontend: Frontend) {
++    let _ = FRONTEND.set(frontend);
++    run_with(linked, None)
++}
++
++/// what the window's title starts with
++fn app_name() -> &'static str {
++    frontend().map_or("Zakuro", |frontend| frontend.name.as_str())
++}
++
++/// the front end's options as environment variables, for the game's own patches to read
++fn export_frontend_options(settings: &Settings) {
++    let Some(frontend) = frontend() else { return };
++    for option in &frontend.options {
++        let on = settings.frontend.get(&option.key).copied().unwrap_or(option.default);
++        std::env::set_var(&option.key, if on { "1" } else { "0" });
++    }
++}
++
+ /// runs the emulator like the command line says, on recompiled code linked into the program when there's some
+ pub fn run(linked: Option<Linked>) {
+     run_with(linked, None)
+@@ -69,14 +127,21 @@ pub fn run(linked: Option<Linked>) {
+ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+     report::init();
+ 
+-    let options = match cli::parse() {
++    let mut options = match cli::parse() {
+         Ok(options) => options,
+         Err(message) => {
+             eprintln!("zakuro: {message}");
+             std::process::exit(2);
+         }
+     };
++    if let Some(frontend) = frontend() {
++        if options.rom.is_none() {
++            options.rom = frontend.rom.as_ref().map(|rom| rom.display().to_string());
++        }
++        options.fullscreen |= frontend.fullscreen;
++    }
+     let mut settings = Settings::load();
++    export_frontend_options(&settings);
+     // the console's own number, made the first time and kept, it tells this one apart from others over local wireless
+     if settings.console_id == 0 {
+         use std::hash::{BuildHasher, Hasher};
+@@ -86,7 +151,12 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         settings.save();
+     }
+ 
+-    let data_dir = options.data.clone().map(PathBuf::from).or_else(default_data_dir);
++    let data_dir = options
++        .data
++        .clone()
++        .map(PathBuf::from)
++        .or_else(|| frontend().and_then(|frontend| frontend.folder.clone()))
++        .or_else(default_data_dir);
+     if let Some(dir) = &data_dir {
+         report::to_file(dir);
+         bring_saves(dir);
+@@ -530,7 +600,13 @@ impl ApplicationHandler for App {
+         }
+ 
+         let size = self.window_size();
+-        let mut attributes = Window::default_attributes().with_title("Zakuro").with_inner_size(size);
++        let mut attributes = Window::default_attributes().with_title(app_name()).with_inner_size(size);
++        if let Some((rgba, width, height)) = frontend().and_then(|frontend| frontend.icon.clone()) {
++            match winit::window::Icon::from_rgba(rgba, width, height) {
++                Ok(icon) => attributes = attributes.with_window_icon(Some(icon)),
++                Err(error) => log::warn!("the front end's icon doesn't read, {error}"),
++            }
++        }
+         if let Some((x, y)) = self.options.at {
+             attributes = attributes.with_position(winit::dpi::PhysicalPosition::new(x, y));
+         }
+@@ -1459,9 +1535,11 @@ impl App {
+                 );
+             }
+             if let Some(window) = &self.window {
+-                let title = match &self.game {
+-                    Some(game) => format!("Zakuro - {} - {}", game.name, game.system.status_line()),
+-                    None => "Zakuro".to_owned(),
++                let title = match (&self.game, frontend()) {
++                    (Some(game), Some(frontend)) if frontend.status_in_title => format!("{} - {}", frontend.name, game.system.status_line()),
++                    (_, Some(frontend)) => frontend.name.clone(),
++                    (Some(game), None) => format!("Zakuro - {} - {}", game.name, game.system.status_line()),
++                    (None, None) => "Zakuro".to_owned(),
+                 };
+                 window.set_title(&title);
+             }
+@@ -1884,3 +1962,29 @@ mod tests {
+         assert!(!skips_showing(false, true, true, 0), "paused");
+     }
+ }
++
++/// for a recompiled game's own C patches: piece `index` of the bottom screen shown over the top
++/// one, see zakuro_gpu::backend::ScreenOverlay for the units; an opacity of 0 or less removes it
++#[no_mangle]
++pub extern "C" fn zakuro_screen_overlay_set(index: u32, from_x: f32, from_y: f32, from_w: f32, from_h: f32, to_x: f32, to_y: f32, to_w: f32, to_h: f32, opacity: f32) {
++    use zakuro_gpu::backend::{ScreenOverlay, SCREEN_OVERLAYS};
++    let Ok(mut pieces) = SCREEN_OVERLAYS.lock() else { return };
++    let index = index as usize;
++    if opacity <= 0.0 {
++        if index < pieces.len() {
++            pieces[index].opacity = 0.0;
++        }
++        return;
++    }
++    if pieces.len() <= index {
++        pieces.resize(index + 1, ScreenOverlay { from: [0.0; 4], to: [0.0; 4], opacity: 0.0 });
++    }
++    pieces[index] = ScreenOverlay { from: [from_x, from_y, from_w, from_h], to: [to_x, to_y, to_w, to_h], opacity };
++}
++
++/// for a recompiled game's own C patches: the pieces belong on screen this frame; they go away a
++/// few frames after the game stops calling this
++#[no_mangle]
++pub extern "C" fn zakuro_screen_overlay_mark() {
++    zakuro_gpu::backend::SCREEN_OVERLAY_MARK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++}
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index d3478f8..500ff28 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -695,6 +695,17 @@ impl Menus {
+                 if own {
+                     ui.label(RichText::new("This game has settings of its own, which go over these. They are in Settings for this game, in the menu.").weak());
+                 }
++                if let Some(frontend) = crate::frontend().filter(|frontend| !frontend.options.is_empty()) {
++                    ui.heading(&frontend.name);
++                    for option in &frontend.options {
++                        let mut on = settings.frontend.get(&option.key).copied().unwrap_or(option.default);
++                        if ui.checkbox(&mut on, &option.label).on_hover_text(&option.hint).changed() {
++                            settings.frontend.insert(option.key.clone(), on);
++                        }
++                    }
++                    ui.label(RichText::new("These take effect the next time the game starts.").weak());
++                    ui.separator();
++                }
+                 ui.heading("Games");
+                 ui.horizontal(|ui| {
+                     match &settings.games {
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 145c140..0194f6b 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -595,6 +595,8 @@ pub struct Settings {
+     pub room_address: String,
+     pub room_name: String,
+     pub room_port: u16,
++    /// a front end's own on/off options (crate::FrontendOption), by key
++    pub frontend: std::collections::BTreeMap<String, bool>,
+ }
+ 
+ impl Default for Settings {
+@@ -634,6 +636,7 @@ impl Default for Settings {
+             room_address: String::new(),
+             room_name: String::new(),
+             room_port: zakuro_core::room::DEFAULT_PORT,
++            frontend: std::collections::BTreeMap::new(),
+         }
+     }
+ }
+@@ -706,6 +709,15 @@ impl Settings {
+     /// the saved settings, or the defaults when there are none
+     pub fn load() -> Settings {
+         let Some(path) = path() else { return Settings::default() };
++        // a front end's first run starts from its own defaults
++        if !path.exists() {
++            if let Some(defaults) = crate::frontend().and_then(|frontend| frontend.defaults.as_deref()) {
++                match toml::from_str(defaults) {
++                    Ok(settings) => return settings,
++                    Err(error) => log::warn!("the front end's default settings don't read, {error}"),
++                }
++            }
++        }
+         match std::fs::read_to_string(&path) {
+             Ok(text) => toml::from_str(&text).unwrap_or_else(|error| {
+                 // kept aside, the next save would write over it
+@@ -736,8 +748,11 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
+     std::fs::write(path, text)
+ }
+ 
+-/// the system's place for a program's settings
++/// the system's place for a program's settings, a front end's own folder when it has one
+ fn path() -> Option<PathBuf> {
++    if let Some(folder) = crate::frontend().and_then(|frontend| frontend.folder.clone()) {
++        return Some(folder.join("settings.toml"));
++    }
+     let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+     let dir = if cfg!(windows) {
+         var("APPDATA")
+-- 
+2.35.1.windows.2
+

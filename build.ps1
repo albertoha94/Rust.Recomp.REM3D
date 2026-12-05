@@ -36,6 +36,7 @@ if (-not (Test-Path $python)) {
 }
 
 Invoke-Step 'extract the code' { & $python -I "$root\tools\extract.py" $Rom "$root\build" }
+Invoke-Step 'the game icon' { & $python -I "$root\tools\icon.py" "$root\build" }
 Invoke-Step 'recover symbols' { & $python -I "$root\tools\symbols.py" "$root\build" }
 if ($Symbols) { return }
 
@@ -66,6 +67,7 @@ if ($Overrides -and -not $Recompile) {
     }
 }
 
-Push-Location "$root\port"
+# the launcher (launcher\) links port\code\librecomp.a with zakuro into rem3d.exe
+Push-Location "$root\launcher"
 try { Invoke-Step 'build rem3d.exe' { cargo build --release } } finally { Pop-Location }
-Write-Host "built $root\port\target\release\rem3d.exe" -ForegroundColor Green
+Write-Host "built $root\launcher\target\release\rem3d.exe" -ForegroundColor Green

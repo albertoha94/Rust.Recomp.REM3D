@@ -34,8 +34,10 @@ static float wide = -1.0f; /* 0 when off */
 
 static void pick_aspect(void) {
     const char *env = getenv("REM3D_ASPECT");
+    const char *on = getenv("REM3D_WIDESCREEN"); /* the launcher's option */
     int w = 16, h = 9;
-    if (env && *env) {
+    if (on && *on == '0') w = 0;
+    else if (env && *env) {
         if (!strcmp(env, "off") || !strcmp(env, "0") || !strcmp(env, "5:3")) w = 0;
         else if (sscanf(env, "%d:%d", &w, &h) != 2 || w <= 0 || h <= 0) w = 16, h = 9;
     }
@@ -63,6 +65,9 @@ static uint32_t as_bits(float f) { uint32_t b; memcpy(&b, &f, 4); return b; }
  *               +0x14/+0x18 command buffer cursor/limit, +0x720 the block
  *   arg+0x1C    depth written for the layer
  */
+/* single_screen.c: the touch-screen pieces shown on the top screen follow the GUI units drawn */
+void rem3d_gui_unit_drawn(Context *ctx, uint32_t unit);
+
 #define GUI_GLOBALS   0x0083D510u /* +0xF8, +0xFC: GUI scale x, y */
 #define GUI_SHAKE_PTR 0x008BE790u /* -> object, +0x64 screen id, +0x68/+0x6C offset */
 #define GUI_SCREEN_PTR 0x008BE7B0u /* -> sLtRender: +0x6C30, +0x6BB0 bit 3 rotated; +0x6BA4.. buffer */
@@ -194,6 +199,7 @@ RECOMP_OVERRIDE(0x00475DB8) {
     }
     uint32_t self = ctx->r[0], arg = ctx->r[1], link = ctx->r[14];
     uint32_t draw = mem_read32(ctx, arg + 4);
+    rem3d_gui_unit_drawn(ctx, self);
     float gsx = as_float(mem_read32(ctx, GUI_GLOBALS + 0xF8)), gsy = as_float(mem_read32(ctx, GUI_GLOBALS + 0xFC));
     float tx = 0.0f, ty = 0.0f;
     int32_t x0 = (int32_t)mem_read32(ctx, draw + 0x12C), y0 = (int32_t)mem_read32(ctx, draw + 0x130);

@@ -17,3 +17,6 @@ zakuro/
 .venv/
 __pycache__/
 *.log
+
+# the launcher's build output
+launcher/target/
