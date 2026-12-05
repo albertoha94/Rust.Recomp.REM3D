@@ -100,8 +100,12 @@ translating the GPU:
    stretching, and use zakuro's 16:9 top screen.
    **3D view done 2026-12-05.** `overrides/widescreen.c` overrides the shared perspective
    function `0x66DBBC` (far, near, fovy, aspect in s0–s3) and swaps 5:3 for 16:9 (`REM3D_ASPECT`:
-   `16:9`, `21:9` or `off`). Set zakuro's Top screen shape to match. Still to do: the HUD, which
-   zakuro stretches by about 7%.
+   `16:9`, `21:9` or `off`). Set zakuro's Top screen shape to match.
+   **HUD unstretched 2026-12-05.** `uGUI::vf22` (0x475DB8), which writes each 2D layer's
+   pixel-to-clip transform, is rewritten in C with that transform narrowed toward the centre.
+   Fixing the transform after the function returned made the HUD jitter, because the renderer
+   sometimes read it first. Still to do: anchor HUD elements to the screen edges, and make
+   full-screen 2D (fades, menu backdrops) fill the width.
 2. **Single-screen HUD**: put the touch-screen information on the top screen through the GUI code.
 3. **60 fps**: make the game's timing framerate-independent.
 
