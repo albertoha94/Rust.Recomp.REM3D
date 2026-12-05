@@ -57,6 +57,11 @@ Every milestone ends with the game playable, compared against the previous build
 
 ### M2: Native file loading
 
+**Done 2026-12-05.** `overrides/native_files.c` replaces nn::fs open/read/size/close. Files found in
+`build/romfs` (from `tools/romfs.py`) are read on the PC; anything else, including saves, still goes
+through the emulator. In testing, every `rom:` file loaded natively. Set `REM3D_FILES_LOG=1` to log
+opens; `REM3D_ROMFS` points elsewhere.
+
 - Extract the RomFS to a folder.
 - Override the engine's file and archive layer to read `.arc` files from disk.
 - Payoff: smallest step, proves overrides end to end, and makes modding easy

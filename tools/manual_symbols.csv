@@ -2,3 +2,12 @@ address,name,subsystem,note
 0x00478E4C,MtDTI::MtDTI,system,"(dti, name, parent, size, ...) registers a class at startup"
 0x008053EC,MtMemory::getAllocator,system,"returns the allocator named by r0, used by every DTI factory"
 0x0050D3D4,cMajiniStateBase::cMajiniStateBase,game,base constructor the enemy state factories call
+0x0080B9CC,nn::fs::FileStream::TryInitialize,resource,"(stream, char16 *path, mode) opens path on its mounted archive; stream[0] = file object"
+0x003217FC,nn::fs::File::ReadAt,resource,"(u32 *read, file, s64 offset, [sp] buf, [sp+4] size)"
+0x00321978,nn::fs::File::GetSize,resource,"(s64 *size, file) -> file->vtable[2]"
+0x00808B14,nn::fs::Object::Close,resource,"(object) -> object->vtable[8]; closes files, directories, archives"
+0x00322D58,nn::fs::FileStream::TryRead,resource,"(stream, u32 *read, buf, size), reads at stream position via ReadAt"
+0x00322DDC,nn::fs::FileStream::TrySeek,resource,"(stream, s64 offset, [sp] origin 0/1/2)"
+0x006D6754,nn::fs::FileStream::TryGetSize,resource,"(stream, s64 *size)"
+0x00610FC8,MtFile::openLocal,resource,"(this, path, mode) creates the nn::fs stream at this+4"
+0x00611154,MtFile::readLocal,resource,"(this, buf, size)"
