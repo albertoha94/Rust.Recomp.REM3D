@@ -69,6 +69,13 @@ opens; `REM3D_ROMFS` points elsewhere.
 
 ### M3: Native audio
 
+**Deferred 2026-12-05, after M4.** zakuro's DSP support turned out to be high-level already: it reads
+the sound firmware's shared-memory voice structures and does all decoding and mixing in native Rust.
+The only 3DS-shaped parts left are that data format and the 4.9 ms frame signal the game's sound
+thread waits on. Replacing `nn::snd` would take several sessions and sound about the same. Smaller,
+useful audio work when we return: replaceable music and voice streams (hook `rLtSoundStreamRequest`)
+and 48 kHz output.
+
 - Override the sound engine at its voice/stream level.
 - Decode ADPCM and streams on the PC and mix through the PC's audio API.
 - Payoff: no DSP emulation, PC-quality mixing, lower latency.
