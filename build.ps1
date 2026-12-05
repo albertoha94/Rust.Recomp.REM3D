@@ -1,9 +1,12 @@
-<#
+﻿<#
 Builds the RE: The Mercenaries 3D port.
 
   .\build.ps1               rebuild rem3d.exe (after zakuro or Rust changes, ~3 min)
   .\build.ps1 -Recompile    also regenerate and recompile the game's code with 3dsrecomp,
                             with every override in overrides\ (~10 min)
+  .\build.ps1 -Overrides    recompile only overrides\*.c into the existing build, then rebuild
+                            rem3d.exe (~1 min); adding or removing an override needs
+                            -Recompile, since the function table changes
   .\build.ps1 -Symbols      only re-extract the code and rebuild build\symbols.csv (seconds)
 
 Needs: Rust, 3dsrecomp (cargo install), LLVM clang + llvm-ar, Python 3.
@@ -11,6 +14,7 @@ Needs: Rust, 3dsrecomp (cargo install), LLVM clang + llvm-ar, Python 3.
 param(
     [switch]$Recompile,
     [switch]$Symbols,
+    [switch]$Overrides,
     [string]$Rom = "$PSScriptRoot\File\Resident Evil - The Mercenaries 3D (USA) (En,Fr) (Rev 1).cci"
 )
 $ErrorActionPreference = 'Stop'
@@ -48,6 +52,18 @@ if ($Recompile -or -not (Test-Path "$root\port\code\librecomp.a")) {
     $zakuro = ("$root\zakuro\crates\zakuro" -replace '\\', '/')
     (Get-Content $manifest) -replace '^zakuro = .*', "zakuro = { path = `"$zakuro`" }" |
         Set-Content -Encoding utf8 $manifest
+}
+
+if ($Overrides -and -not $Recompile) {
+    # same flags 3dsrecomp builds them with
+    $clang = 'C:\Program Files\LLVM\bin\clang.exe'
+    $ar = 'C:\Program Files\LLVM\bin\llvm-ar.exe'
+    $code = "$root\port\code"
+    foreach ($c in Get-ChildItem "$root\overrides\*.c") {
+        $o = Join-Path $code ($c.BaseName + '.o')
+        Invoke-Step "compile $($c.Name)" { & $clang -O2 -ffp-contract=off -fno-math-errno -w -I $code -c $c.FullName -o $o }
+        Invoke-Step "update librecomp.a with $($c.BaseName).o" { & $ar r "$code\librecomp.a" $o }
+    }
 }
 
 Push-Location "$root\port"

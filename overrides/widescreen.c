@@ -21,6 +21,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 #include "overrides.h"
 
 #define PERSPECTIVE 0x0066DBBC
@@ -86,8 +91,107 @@ static void gui_grow(Context *ctx, uint32_t draw) {
     mem_write32(ctx, draw + 0x18, at ? at + got : 0);
 }
 
+/* Edge anchoring. Narrowing a whole layer toward the centre leaves HUD parts
+ * that belong at the screen's sides a little way in. Each 2D object draws
+ * with its own matrix (object+8, in layer pixels, times the layer matrix at
+ * arg+0x38 when object+0x4C has 0x200000), so where a layer's objects sit is
+ * known after it is drawn. A layer whose objects all sit in the left 40% of
+ * the screen is moved out to the left edge on the next frame, one in the
+ * right 40% to the right edge, the rest stay centred. REM3D_HUD_ANCHOR=0 turns
+ * this off; REM3D_GUI_LOG=1 prints what each layer was given every few seconds.
+ */
+#define MAX_LAYERS 256
+enum { CENTRE, LEFT, RIGHT };
+static const char *const anchor_names[] = {"centre", "left", "right"};
+typedef struct {
+    uint32_t self, vtable;
+    int axis, anchor, uses;
+    int count, last_count;            /* objects drawn this time and last time */
+    float lo, hi, last_lo, last_hi;   /* object origins along the 400-pixel axis */
+    float scale_lo, scale_hi;         /* object matrix scale along it, for the log */
+} Layer;
+static Layer layers[MAX_LAYERS];
+static int layer_count, anchoring = -1, gui_log;
+static Layer *current;                /* the layer whose objects are being drawn */
+static uint64_t log_due;
+
+static Layer *find_layer(uint32_t self) {
+    for (int i = 0; i < layer_count; i++) if (layers[i].self == self) return &layers[i];
+    if (layer_count == MAX_LAYERS) {  /* full: start over, the next frames refill it */
+        layer_count = 0;
+        current = NULL;
+    }
+    Layer *l = &layers[layer_count++];
+    memset(l, 0, sizeof *l);
+    l->self = self;
+    return l;
+}
+
+static int pick_anchor(const Layer *l) {
+    if (!anchoring || l->last_count == 0) return CENTRE;
+    if (l->last_hi < 400.0f * 0.4f) return LEFT;
+    if (l->last_lo > 400.0f * 0.6f) return RIGHT;
+    return CENTRE;
+}
+
+static void log_layers(void) {
+    fprintf(stderr, "[rem3d] gui layers (%d):\n", layer_count);
+    for (int i = 0; i < layer_count; i++) {
+        const Layer *l = &layers[i];
+        fprintf(stderr, "  %08X vt %08X axis %d %-6s objs %3d origin %7.1f..%7.1f scale %7.2f..%7.2f uses %d\n",
+                l->self, l->vtable, l->axis, anchor_names[l->anchor], l->last_count, l->last_lo, l->last_hi,
+                l->scale_lo, l->scale_hi, l->uses);
+    }
+}
+
+#ifdef _WIN32
+static uint64_t now_ms(void) { return GetTickCount64(); }
+#else
+#include <time.h>
+static uint64_t now_ms(void) { return (uint64_t)time(NULL) * 1000; }
+#endif
+
+/* an object of the current layer is about to be drawn: note where */
+static void note_object(Context *ctx, uint32_t obj, uint32_t arg) {
+    Layer *l = current;
+    if (!l || l->axis < 0) return;
+    uint32_t m = obj + 8;
+    float tx = as_float(mem_read32(ctx, m + 0x30)), ty = as_float(mem_read32(ctx, m + 0x34));
+    float tz = as_float(mem_read32(ctx, m + 0x38)), tw = as_float(mem_read32(ctx, m + 0x3C));
+    float sc = as_float(mem_read32(ctx, m + (l->axis ? 0x14 : 0x00)));
+    float pos = l->axis ? ty : tx;
+    if (mem_read32(ctx, obj + 0x4C) & 0x200000) {
+        uint32_t L = arg + 0x38, c = (uint32_t)l->axis * 4;
+        pos = tx * as_float(mem_read32(ctx, L + 0x00 + c)) + ty * as_float(mem_read32(ctx, L + 0x10 + c))
+            + tz * as_float(mem_read32(ctx, L + 0x20 + c)) + tw * as_float(mem_read32(ctx, L + 0x30 + c))
+            + as_float(mem_read32(ctx, mem_read32(ctx, arg + 4) + 0xE0 + c));
+    }
+    if (!(pos == pos)) return; /* NaN */
+    if (l->count == 0) l->lo = l->hi = pos, l->scale_lo = l->scale_hi = sc;
+    if (pos < l->lo) l->lo = pos;
+    if (pos > l->hi) l->hi = pos;
+    if (sc < l->scale_lo) l->scale_lo = sc;
+    if (sc > l->scale_hi) l->scale_hi = sc;
+    l->count++;
+}
+
+/* cGUIObjTexture, cGUIObjTextureSet, cGUIObjPolygon, cGUIObjMessage ::vf10, the draws: (object, arg) */
+RECOMP_OVERRIDE(0x002292E4) { note_object(ctx, ctx->r[0], ctx->r[1]); TAIL_CALL(RECOMP_ORIGINAL(0x002292E4)); }
+RECOMP_OVERRIDE(0x002697A8) { note_object(ctx, ctx->r[0], ctx->r[1]); TAIL_CALL(RECOMP_ORIGINAL(0x002697A8)); }
+RECOMP_OVERRIDE(0x002285B8) { note_object(ctx, ctx->r[0], ctx->r[1]); TAIL_CALL(RECOMP_ORIGINAL(0x002285B8)); }
+RECOMP_OVERRIDE(0x00227278) { note_object(ctx, ctx->r[0], ctx->r[1]); TAIL_CALL(RECOMP_ORIGINAL(0x00227278)); }
+
 RECOMP_OVERRIDE(0x00475DB8) {
     if (wide < 0) pick_aspect();
+    if (anchoring < 0) {
+        const char *a = getenv("REM3D_HUD_ANCHOR"), *g = getenv("REM3D_GUI_LOG");
+        anchoring = !(a && *a == '0');
+        gui_log = g && *g && *g != '0';
+    }
+    if (gui_log && now_ms() >= log_due) {
+        if (log_due) log_layers();
+        log_due = now_ms() + 3000;
+    }
     uint32_t self = ctx->r[0], arg = ctx->r[1], link = ctx->r[14];
     uint32_t draw = mem_read32(ctx, arg + 4);
     float gsx = as_float(mem_read32(ctx, GUI_GLOBALS + 0xF8)), gsy = as_float(mem_read32(ctx, GUI_GLOBALS + 0xFC));
@@ -125,12 +229,22 @@ RECOMP_OVERRIDE(0x00475DB8) {
             ox = -1.0f + sx * 0.5f;
         }
         float v[4] = {sx * gsx, sy * gsy, ox + tx * sx, oy + ty * sy};
-        /* the widescreen step */
+        /* the widescreen step: narrow along the 400-pixel axis, toward the
+         * centre or, for a layer at one side, toward that side's edge */
         int axis = x1 - x0 == 400 ? 0 : y1 - y0 == 400 ? 1 : -1;
+        Layer *l = find_layer(self);
+        l->vtable = mem_read32(ctx, self);
+        l->axis = axis;
+        l->uses++;
+        l->last_count = l->count, l->last_lo = l->lo, l->last_hi = l->hi;
+        l->count = 0;
+        l->anchor = pick_anchor(l);
+        current = l;
         if (wide > 0 && axis >= 0) {
             float k = (5.0f / 3.0f) / wide;
+            float edge = l->anchor == LEFT ? v[axis + 2] : l->anchor == RIGHT ? v[axis] * 400.0f + v[axis + 2] : 0.0f;
             v[axis] *= k;
-            v[axis + 2] *= k;
+            v[axis + 2] = v[axis + 2] * k + (1.0f - k) * edge;
         }
         for (int i = 0; i < 4; i++) mem_write32(ctx, block + 4u * (uint32_t)i, as_bits(v[i]));
         mem_write32(ctx, block + 0x10, (mem_read32(ctx, draw + 0x1D4) & 0x80) ? 1 : 0);

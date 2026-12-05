@@ -104,8 +104,10 @@ translating the GPU:
    **HUD unstretched 2026-12-05.** `uGUI::vf22` (0x475DB8), which writes each 2D layer's
    pixel-to-clip transform, is rewritten in C with that transform narrowed toward the centre.
    Fixing the transform after the function returned made the HUD jitter, because the renderer
-   sometimes read it first. Still to do: anchor HUD elements to the screen edges, and make
-   full-screen 2D (fades, menu backdrops) fill the width.
+   sometimes read it first. HUD layers whose objects all sit at one side are moved out to
+   that edge, measured from the object draws (`REM3D_HUD_ANCHOR=0` turns this off,
+   `REM3D_GUI_LOG=1` logs each layer). Still to do: make full-screen 2D (fades, menu
+   backdrops) fill the width.
 2. **Single-screen HUD**: put the touch-screen information on the top screen through the GUI code.
 3. **60 fps**: make the game's timing framerate-independent.
 
