@@ -98,6 +98,10 @@ translating the GPU:
 
 1. **Widescreen 16:9**: patch the camera's aspect ratio and view culling, keep the HUD from
    stretching, and use zakuro's 16:9 top screen.
+   **3D view done 2026-12-05.** `overrides/widescreen.c` overrides the shared perspective
+   function `0x66DBBC` (far, near, fovy, aspect in s0–s3) and swaps 5:3 for 16:9 (`REM3D_ASPECT`:
+   `16:9`, `21:9` or `off`). Set zakuro's Top screen shape to match. Still to do: the HUD, which
+   zakuro stretches by about 7%.
 2. **Single-screen HUD**: put the touch-screen information on the top screen through the GUI code.
 3. **60 fps**: make the game's timing framerate-independent.
 
