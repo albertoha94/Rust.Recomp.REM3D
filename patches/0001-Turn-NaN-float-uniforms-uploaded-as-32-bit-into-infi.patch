@@ -1,0 +1,69 @@
+From e6679c0004e58d28e2f3a59c6ef0dc8a0f85e258 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Sat, 5 Dec 2026 11:12:43 -0600
+Subject: [PATCH 1/2] Turn NaN float uniforms uploaded as 32-bit into infinity
+
+The PICA200 keeps uniforms as 24-bit floats, whose all-ones exponent is
+infinity, never NaN. RE: The Mercenaries 3D uploads c7 with z = NaN and
+multiplies it by zero for sprite depth; keeping the NaN clipped every
+sprite and left the screen black.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro-gpu/src/shader/mod.rs | 33 +++++++++++++++++++++++------
+ 1 file changed, 27 insertions(+), 6 deletions(-)
+
+diff --git a/crates/zakuro-gpu/src/shader/mod.rs b/crates/zakuro-gpu/src/shader/mod.rs
+index 01dc563..17c5590 100644
+--- a/crates/zakuro-gpu/src/shader/mod.rs
++++ b/crates/zakuro-gpu/src/shader/mod.rs
+@@ -313,12 +313,18 @@ impl ShaderUnit {
+     #[inline(always)]
+     fn set_float_uniform(&mut self, staged: [u32; 4], wide: bool) {
+         let value = if wide {
+-            [
+-                f32::from_bits(staged[3]),
+-                f32::from_bits(staged[2]),
+-                f32::from_bits(staged[1]),
+-                f32::from_bits(staged[0]),
+-            ]
++            // the GPU keeps uniforms as 24 bit floats, whose all-ones exponent is infinity and never NaN,
++            // so a NaN single turns into infinity of its sign (RE: The Mercenaries 3D sends one as a depth
++            // its shaders multiply by zero, which has to come out zero, not NaN)
++            let single = |bits: u32| {
++                let value = f32::from_bits(bits);
++                if value.is_nan() {
++                    if bits >> 31 != 0 { f32::NEG_INFINITY } else { f32::INFINITY }
++                } else {
++                    value
++                }
++            };
++            [single(staged[3]), single(staged[2]), single(staged[1]), single(staged[0])]
+         } else {
+             // the four components are packed most significant first across three words
+             [
+@@ -1948,6 +1954,21 @@ mod tests {
+         }
+     }
+ 
++    /// a 32 bit uniform holding NaN lands as infinity of its sign, like the GPU's 24 bit floats keep it,
++    /// RE: The Mercenaries 3D's sprites take their depth from one times zero
++    #[test]
++    fn a_nan_single_uniform_becomes_infinity() {
++        let mut unit = ShaderUnit::new();
++        unit.set_float_uniform_index(0x8000_0007);
++        // w, z, y, x, the way the title sends c7
++        unit.upload_float_uniforms(&[0x0000_0000, 0xFFC0_0000, 0xC180_0000, 0x3F80_0000]);
++        assert_eq!(unit.float_uniforms[7], [1.0, -16.0, f32::NEG_INFINITY, 0.0]);
++        unit.set_float_uniform_index(0x8000_0008);
++        unit.upload_float_uniforms(&[0x7FC0_0000, 0, 0, 0]);
++        assert_eq!(unit.float_uniforms[8][3], f32::INFINITY);
++        assert_eq!(multiply(0.0, unit.float_uniforms[7][2]), 0.0);
++    }
++
+     #[test]
+     fn zero_times_infinity_is_zero() {
+         assert_eq!(multiply(0.0, f32::INFINITY), 0.0);
+-- 
+2.35.1.windows.2
+

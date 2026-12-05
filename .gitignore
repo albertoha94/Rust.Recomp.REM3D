@@ -1,0 +1,19 @@
+# the game and everything made from it: for your own copy only, never commit
+File/
+port/
+build/
+recompiled/
+screenshots/
+*.cci
+*.3ds
+*.cia
+*.dll
+*.hints
+
+# zakuro is its own git clone (branch rem3d); its changes are also kept in patches/
+zakuro/
+
+# tools
+.venv/
+__pycache__/
+*.log

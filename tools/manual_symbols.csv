@@ -1,0 +1,4 @@
+address,name,subsystem,note
+0x00478E4C,MtDTI::MtDTI,system,"(dti, name, parent, size, ...) registers a class at startup"
+0x008053EC,MtMemory::getAllocator,system,"returns the allocator named by r0, used by every DTI factory"
+0x0050D3D4,cMajiniStateBase::cMajiniStateBase,game,base constructor the enemy state factories call

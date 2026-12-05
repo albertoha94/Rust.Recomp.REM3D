@@ -1,0 +1,233 @@
+From 1635756c1de4267ccab617e5ca0704dcbd967616 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Sat, 5 Dec 2026 11:12:43 -0600
+Subject: [PATCH 2/2] Add a top screen layout with the touch screen shown on
+ demand
+
+New layout "Top screen, bottom one on demand": the top screen fills the
+window and the backquote key or a controller stick click calls the touch
+screen up over its middle (ScreenLayout::TopPopup), touchable with the
+mouse, and puts it away again.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro-gpu/src/backend/mod.rs | 27 ++++++++++++++++-
+ crates/zakuro/src/lib.rs             | 44 +++++++++++++++++++++++++---
+ crates/zakuro/src/settings.rs        |  6 +++-
+ 3 files changed, 71 insertions(+), 6 deletions(-)
+
+diff --git a/crates/zakuro-gpu/src/backend/mod.rs b/crates/zakuro-gpu/src/backend/mod.rs
+index b60cb43..ea10177 100644
+--- a/crates/zakuro-gpu/src/backend/mod.rs
++++ b/crates/zakuro-gpu/src/backend/mod.rs
+@@ -98,6 +98,8 @@ pub enum ScreenLayout {
+     BottomOnly,
+     /// the top screen big, the bottom one small at its lower right
+     LargeTop,
++    /// the top screen alone, w/ the bottom one called up big over its middle
++    TopPopup,
+ }
+ 
+ /// the orientation of both screens, north is up
+@@ -160,7 +162,7 @@ impl ScreenLayout {
+         match self {
+             ScreenLayout::Stacked => (top_width.max(320.0), 480.0),
+             ScreenLayout::SideBySide => (top_width + 320.0, 240.0),
+-            ScreenLayout::TopOnly => (top_width, 240.0),
++            ScreenLayout::TopOnly | ScreenLayout::TopPopup => (top_width, 240.0),
+             ScreenLayout::BottomOnly => (320.0, 240.0),
+             ScreenLayout::LargeTop => (top_width + LARGE_TOP_BOTTOM.0 as f32, 240.0),
+         }
+@@ -174,6 +176,9 @@ pub const TOP_WIDTH: f32 = 400.0;
+ /// the bottom screen's size next to the big top one, half the console's
+ const LARGE_TOP_BOTTOM: (u32, u32) = (160, 120);
+ 
++/// the bottom screen's size called up over the top one, 9/10 of the console's
++const POPUP_BOTTOM: (f32, f32) = (288.0, 216.0);
++
+ /// figures out where the screens go in a window, keeping the 3DS's aspect ratio (or the top screen top_w wide),
+ /// rotating and centering them, scaled by a whole number when integer asks and the window has room
+ /// a screen that doesn't show has no place
+@@ -223,6 +228,16 @@ pub fn layout(window_width: u32, window_height: u32, arrangement: ScreenLayout,
+             })
+         }
+         ScreenLayout::TopOnly => None,
++        // drawn after the top screen, so over it, centered
++        ScreenLayout::TopPopup => {
++            let (width, height) = POPUP_BOTTOM;
++            Some(Viewport {
++                x: (top_w - width) / 2.0 * scale,
++                y: (240.0 - height) / 2.0 * scale,
++                width: width * scale,
++                height: height * scale,
++            })
++        }
+         ScreenLayout::BottomOnly => Some(Viewport {
+             x: 0.0,
+             y: 0.0,
+@@ -441,6 +456,16 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn the_popup_puts_the_bottom_screen_over_the_top_one() {
++        let (top, bottom) = layout(800, 480, ScreenLayout::TopPopup, ScreenOrientation::North, TOP_WIDTH, false);
++        assert_eq!(bounds(top.unwrap()), (0.0, 0.0, 800.0, 480.0));
++        let bottom = bounds(bottom.unwrap());
++        assert_eq!(bottom, (112.0, 24.0, 576.0, 432.0));
++        let places = place(800, 480, ScreenLayout::TopPopup, ScreenOrientation::North, TOP_WIDTH, false, Stereo::default(), false);
++        assert_eq!(places.last().map(|(_, shown)| *shown), Some(Shown::Bottom));
++    }
++
+     #[test]
+     fn the_large_top_screen_takes_most_of_the_window() {
+         // the bottom screen at half size sits at the top one's lower right
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 301e984..daa23ab 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -28,7 +28,7 @@ use winit::window::{Fullscreen, Window, WindowId};
+ 
+ use zakuro_common::Screen;
+ use zakuro_core::{loader, Config, FrameOutcome, System};
+-use zakuro_gpu::{layout, GpuScreen, Overlay, PresentError, RendererKind, ScreenImage};
++use zakuro_gpu::{layout, GpuScreen, Overlay, PresentError, RendererKind, ScreenImage, ScreenLayout};
+ 
+ use gui::Gui;
+ use input::Keyboard;
+@@ -97,6 +97,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         gamepads: gamepad::Gamepads::new(settings.pad.clone()),
+         scale: options.scale.unwrap_or(settings.scale).max(1),
+         layout: settings.layout,
++        touch_shown: false,
+         orientation: settings.orientation,
+         top_shape: settings.top_shape,
+         options,
+@@ -420,6 +421,8 @@ struct App {
+     scale: u32,
+     /// how the screens are arranged
+     layout: Screens,
++    /// the bottom screen called up over the top one, w/ the layout that does that
++    touch_shown: bool,
+     orientation: Orientation,
+     /// how wide the top screen shows
+     top_shape: settings::TopShape,
+@@ -547,7 +550,7 @@ impl ApplicationHandler for App {
+         match backend {
+             Ok((window, mut backend)) => {
+                 log::info!("presenting with the {} backend", backend.name());
+-                backend.set_layout(self.layout.screens());
++                backend.set_layout(self.screen_layout());
+                 backend.set_orientation(self.orientation.screen_orientation());
+                 backend.set_top_width(self.active.top_shape.width());
+                 backend.set_scaling(self.active.filter.screens(), self.active.integer_scale);
+@@ -861,6 +864,7 @@ impl App {
+                 KeyCode::F9 => self.set_layout(self.active.layout.next()),
+                 KeyCode::F10 if self.active.layout.other_screen() != self.active.layout => self.set_layout(self.active.layout.other_screen()),
+                 KeyCode::F11 => self.toggle_fullscreen(),
++                KeyCode::Backquote if !self.settings.keys.binds(KeyCode::Backquote) => self.toggle_touch_screen(),
+                 KeyCode::F5 if self.game.is_some() => self.save_state(),
+                 KeyCode::F8 if self.game.is_some() => self.load_state(),
+                 _ => {}
+@@ -891,6 +895,12 @@ impl App {
+             } else if button == gilrs::Button::Mode && self.game.is_some() {
+                 self.menus.menu_open = !self.menus.menu_open;
+                 self.keyboard.release();
++            } else if matches!(button, gilrs::Button::LeftThumb | gilrs::Button::RightThumb)
++                && !self.menus.menu_open
++                && !self.settings.pad.map().iter().any(|&(_, bound)| bound == button)
++            {
++                // the console has no stick to click, so they're free for this
++                self.toggle_touch_screen();
+             }
+         }
+     }
+@@ -900,11 +910,33 @@ impl App {
+         consumed || self.game.is_none() || self.menus.menu_open || self.gui.as_ref().is_some_and(Gui::wants_pointer)
+     }
+ 
++    /// where the screens go now, the on demand layout showing the bottom screen over the top one while it's called up
++    fn screen_layout(&self) -> ScreenLayout {
++        match self.layout {
++            Screens::TopTouchOnDemand if self.touch_shown => ScreenLayout::TopPopup,
++            layout => layout.screens(),
++        }
++    }
++
++    /// calls the bottom screen up over the top one or puts it away, w/ the layout that does that
++    fn toggle_touch_screen(&mut self) {
++        if self.layout != Screens::TopTouchOnDemand || self.game.is_none() {
++            return;
++        }
++        self.touch_shown = !self.touch_shown;
++        let layout = self.screen_layout();
++        if let Some(backend) = &mut self.backend {
++            backend.set_layout(layout);
++        }
++        // a touch held as it went away lets go
++        self.touch();
++    }
++
+     /// touches the bottom screen while the button is down over it
+     fn touch(&mut self) {
+         let Some(window) = &self.window else { return };
+         let size = window.inner_size();
+-        let (_, bottom) = layout(size.width, size.height, self.layout.screens(), self.orientation.screen_orientation(), self.top_shape.width(), self.active.integer_scale);
++        let (_, bottom) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_shape.width(), self.active.integer_scale);
+         // w/ the top screen alone there's nothing to touch
+         let Some(bottom) = bottom else {
+             self.keyboard.touch(None);
+@@ -1046,11 +1078,15 @@ impl App {
+         let scale = if self.options.scale.is_none() { self.active.scale.max(1) } else { self.scale };
+         if scale != self.scale || self.active.layout != self.layout || self.active.orientation != self.orientation || self.active.top_shape != self.top_shape {
+             self.scale = scale;
++            if self.active.layout != self.layout {
++                self.touch_shown = false;
++            }
+             self.layout = self.active.layout;
+             self.orientation = self.active.orientation;
+             self.top_shape = self.active.top_shape;
++            let layout = self.screen_layout();
+             if let Some(backend) = &mut self.backend {
+-                backend.set_layout(self.layout.screens());
++                backend.set_layout(layout);
+                 backend.set_orientation(self.orientation.screen_orientation());
+             }
+             // a full screen or maximized window keeps its size, resizing it would take it out of that, full screen fits it on leaving
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 5f8d429..145c140 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -26,10 +26,12 @@ pub enum Screens {
+     TopOnly,
+     BottomOnly,
+     LargeTop,
++    /// the top screen alone, the bottom one called up over it and put away again w/ a key or a stick's click
++    TopTouchOnDemand,
+ }
+ 
+ impl Screens {
+-    pub const ALL: [Screens; 5] = [Screens::Stacked, Screens::SideBySide, Screens::LargeTop, Screens::TopOnly, Screens::BottomOnly];
++    pub const ALL: [Screens; 6] = [Screens::Stacked, Screens::SideBySide, Screens::LargeTop, Screens::TopOnly, Screens::TopTouchOnDemand, Screens::BottomOnly];
+ 
+     pub fn name(self) -> &'static str {
+         match self {
+@@ -38,6 +40,7 @@ impl Screens {
+             Screens::TopOnly => "Top screen only",
+             Screens::BottomOnly => "Bottom screen only",
+             Screens::LargeTop => "Big top screen, small bottom one",
++            Screens::TopTouchOnDemand => "Top screen, bottom one on demand (` or a stick click)",
+         }
+     }
+ 
+@@ -48,6 +51,7 @@ impl Screens {
+             Screens::TopOnly => ScreenLayout::TopOnly,
+             Screens::BottomOnly => ScreenLayout::BottomOnly,
+             Screens::LargeTop => ScreenLayout::LargeTop,
++            Screens::TopTouchOnDemand => ScreenLayout::TopOnly,
+         }
+     }
+ 
+-- 
+2.35.1.windows.2
+
