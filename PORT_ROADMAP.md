@@ -80,17 +80,28 @@ and 48 kHz output.
 - Decode ADPCM and streams on the PC and mix through the PC's audio API.
 - Payoff: no DSP emulation, PC-quality mixing, lower latency.
 
-### M4: Native renderer (the big one)
+### M4: Renderer features through engine patches (re-scoped 2026-12-05)
 
-- Reimplement `nDraw` on Vulkan:
-  - buffers and textures created as PC resources
-  - materials written as real PC shaders instead of translated PICA shaders
-  - render states
-- Do it in stages: first log every `nDraw` call against what the PICA path
-  draws, then switch material by material.
-- Payoff: true widescreen and any resolution, a framerate not tied to the
-  3DS's, a proper single-screen HUD, and no more emulation-accuracy bugs like
-  the NaN black screen.
+What the mapping found:
+- `sLtRender`'s frame renderer (around `0x6A0F2C`, from `sLtRender::vf6`) walks each frame's render
+  passes and writes raw PICA commands into a stack buffer. The `nDraw` objects are mostly
+  containers; drawing happens in that one function.
+- Every material's shader is a PICA shader binary plus fixed-function combiner setup, in
+  `system/ltshader/LtShaderPackage.lfx`.
+- zakuro already offers 16:9 and 21:9 top-screen output for games patched to draw a wider view into
+  the same 400x240 image, and renders at a multiple of the 3DS resolution.
+
+A fully native renderer means replacing the frame renderer and rewriting every shader for Vulkan.
+That is months of work, and widescreen, HUD layout and frame rate still come from the game's camera,
+UI and timing code. So M4 gets the visible features by patching the engine, with zakuro still
+translating the GPU:
+
+1. **Widescreen 16:9**: patch the camera's aspect ratio and view culling, keep the HUD from
+   stretching, and use zakuro's 16:9 top screen.
+2. **Single-screen HUD**: put the touch-screen information on the top screen through the GUI code.
+3. **60 fps**: make the game's timing framerate-independent.
+
+A native renderer stays possible later (M4b), and these patches don't block it.
 
 ### M5: The rest of the OS layer
 
