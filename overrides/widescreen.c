@@ -103,7 +103,8 @@ static void gui_grow(Context *ctx, uint32_t draw) {
  * known after it is drawn. A layer whose objects all sit in the left 40% of
  * the screen is moved out to the left edge on the next frame, one in the
  * right 40% to the right edge, the rest stay centred. REM3D_HUD_ANCHOR=0 turns
- * this off; REM3D_GUI_LOG=1 prints what each layer was given every few seconds.
+ * this off; REM3D_GUI_LOG=1 prints what each layer was given every few seconds
+ * (REM3D_GUI_LOG=<file> writes it there).
  */
 #define MAX_LAYERS 256
 enum { CENTRE, LEFT, RIGHT };
@@ -117,6 +118,7 @@ typedef struct {
 } Layer;
 static Layer layers[MAX_LAYERS];
 static int layer_count, anchoring = -1, gui_log;
+static FILE *gui_out;                 /* the log: stderr, or the file REM3D_GUI_LOG names */
 static Layer *current;                /* the layer whose objects are being drawn */
 static uint64_t log_due;
 
@@ -140,13 +142,14 @@ static int pick_anchor(const Layer *l) {
 }
 
 static void log_layers(void) {
-    fprintf(stderr, "[rem3d] gui layers (%d):\n", layer_count);
+    fprintf(gui_out, "[rem3d] gui layers (%d):\n", layer_count);
     for (int i = 0; i < layer_count; i++) {
         const Layer *l = &layers[i];
-        fprintf(stderr, "  %08X vt %08X axis %d %-6s objs %3d origin %7.1f..%7.1f scale %7.2f..%7.2f uses %d\n",
+        fprintf(gui_out, "  %08X vt %08X axis %d %-6s objs %3d origin %7.1f..%7.1f scale %7.2f..%7.2f uses %d\n",
                 l->self, l->vtable, l->axis, anchor_names[l->anchor], l->last_count, l->last_lo, l->last_hi,
                 l->scale_lo, l->scale_hi, l->uses);
     }
+    fflush(gui_out);
 }
 
 #ifdef _WIN32
@@ -192,6 +195,11 @@ RECOMP_OVERRIDE(0x00475DB8) {
         const char *a = getenv("REM3D_HUD_ANCHOR"), *g = getenv("REM3D_GUI_LOG");
         anchoring = !(a && *a == '0');
         gui_log = g && *g && *g != '0';
+        gui_out = stderr;
+        if (gui_log && strcmp(g, "1") != 0) {  /* a file to write it to */
+            FILE *f = fopen(g, "w");
+            if (f) gui_out = f;
+        }
     }
     if (gui_log && now_ms() >= log_due) {
         if (log_due) log_layers();

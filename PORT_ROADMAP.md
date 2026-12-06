@@ -106,8 +106,9 @@ translating the GPU:
    Fixing the transform after the function returned made the HUD jitter, because the renderer
    sometimes read it first. HUD layers whose objects all sit at one side are moved out to
    that edge, measured from the object draws (`REM3D_HUD_ANCHOR=0` turns this off,
-   `REM3D_GUI_LOG=1` logs each layer). Still to do: make full-screen 2D (fades, menu
-   backdrops) fill the width.
+   `REM3D_GUI_LOG=1` logs each layer to the console, `REM3D_GUI_LOG=<file>` to a file).
+   Full-screen 2D (title, main menu, medals, pause, results, fades) was checked in game on
+   2026-12-06 and already fills the 16:9 width: nothing to do there.
 2. **Single-screen HUD**: put the touch-screen information on the top screen through the GUI code.
    **Done 2026-12-05.** `overrides/single_screen.c` has zakuro draw the touch screen's minimap
    (top right) and skill slots (under the score) over the top screen, with faded edges, while
