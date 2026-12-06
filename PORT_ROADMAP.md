@@ -114,6 +114,11 @@ translating the GPU:
    the game draws `uGUI_CockpitSub` (vtable 0x87B994). The weapon grid stays on the touch
    screen, shown on demand. zakuro side: `patches/0003`. `REM3D_SINGLE_SCREEN=0` turns it off.
 3. **60 fps**: make the game's timing framerate-independent.
+   **Done 2026-12-06.** The engine already advances by a measured step (sMain::vf7 0x609790:
+   mDeltaTime in units of 1/mFps). The game sets mFps 30 and caps at mMaxFps 30;
+   `overrides/framerate.c` raises the cap to 60, giving 60 updates a second with steps of 0.5.
+   User-tested in missions. `REM3D_60FPS=0` (launcher option) keeps 30; `REM3D_FPS_LOG=<file>`
+   logs the timer.
 
 A native renderer stays possible later (M4b), and these patches don't block it.
 

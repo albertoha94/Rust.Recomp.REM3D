@@ -56,11 +56,13 @@ fn main() {
         folder,
         rom,
         defaults: Some(DEFAULTS.to_owned()),
-        fullscreen: true,
+        // REM3D_WINDOWED=1 for testing beside other windows
+        fullscreen: std::env::var_os("REM3D_WINDOWED").is_none(),
         status_in_title: std::env::var_os("REM3D_STATUS").is_some(),
         icon: (ICON.len() == 48 * 48 * 4).then(|| (ICON.to_vec(), 48, 48)),
         options: vec![
             option("REM3D_WIDESCREEN", "Widescreen 16:9", "A wider view of the stage. Set Top screen shape to match: 16:9 with it on, the console's with it off.", true),
+            option("REM3D_60FPS", "60 fps", "Runs the game twice as often as the console did, at the same speed.", true),
             option("REM3D_HUD_ANCHOR", "HUD at the screen edges", "In widescreen, HUD parts at the sides move out to the edges.", true),
             option("REM3D_SINGLE_SCREEN", "Map and skills on the top screen", "In missions, the touch screen's minimap and skill slots also show on the top screen.", true),
         ],
