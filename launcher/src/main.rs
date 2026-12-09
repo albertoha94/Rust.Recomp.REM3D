@@ -9,6 +9,9 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assets;
+mod menus;
+
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::addr_of;
@@ -34,7 +37,20 @@ const DEFAULTS: &str = r#"
 layout = "top_touch_on_demand"
 top_shape = "wide16x9"
 integer_scale = false
+
+[keys]
+a = "Enter"
+b = "Escape"
+start = "KeyP"
 "#;
+
+/// the keyboard as the user asked (2026-12-09): Enter is A (select), Esc is B (back, quit), so Start
+/// moves to P (pause) and Zakuro's menu to F2; moved in saved settings too while still on the old keys
+fn key_update() -> (String, Vec<(String, zakuro::KeyCode, zakuro::KeyCode)>) {
+    use zakuro::KeyCode;
+    let changes = [("A", KeyCode::KeyX, KeyCode::Enter), ("B", KeyCode::KeyZ, KeyCode::Escape), ("Start", KeyCode::Enter, KeyCode::KeyP)];
+    ("rem3d enter select, esc back (2026-12-09)".to_owned(), changes.into_iter().map(|(button, old, new)| (button.to_owned(), old, new)).collect())
+}
 
 fn main() {
     let folder = app_folder();
@@ -66,7 +82,31 @@ fn main() {
             option("REM3D_HUD_ANCHOR", "HUD at the screen edges", "In widescreen, HUD parts at the sides move out to the edges.", true),
             option("REM3D_SINGLE_SCREEN", "Map and skills on the top screen", "In missions, the touch screen's minimap and skill slots also show on the top screen.", true),
         ],
+        // the touch screen comes up by itself for the game's menus (overrides/menus.c), never by hand
+        touch_by_game: true,
+        // REM3D_BACKGROUND=1: off the screens, never in front, muted, for test runs
+        background: std::env::var_os("REM3D_BACKGROUND").is_some_and(|value| value != "0"),
+        // REM3D_PRESS: presses a test run makes by itself, "ms:button+button,..." (see zakuro's Frontend::script)
+        script: std::env::var("REM3D_PRESS").ok().filter(|script| !script.is_empty()),
+        // Esc is the game's B (key_update), so Zakuro's menu is on F2 (and the controller's Home)
+        menu_key: Some(zakuro::KeyCode::F2),
+        key_update: Some(key_update()),
     };
+
+    // our own menus (M7), drawn from the game's files; without them the game's own stay
+    // (overrides/menus.c reads REM3D_OWN_MENUS)
+    if std::env::var_os("REM3D_OWN_MENUS").is_none_or(|value| value != "0") {
+        match menus::load() {
+            Ok(assets) => {
+                let mut title = menus::TitleMenu::new(assets);
+                zakuro::set_frontend_painter(move |ctx| title.paint(ctx));
+            }
+            Err(error) => {
+                eprintln!("[rem3d] the game's own menus stay: {error}");
+                std::env::set_var("REM3D_OWN_MENUS", "0");
+            }
+        }
+    }
 
     // SAFETY: the tables 3dsrecomp wrote beside the code build.rs links in
     let code = unsafe {

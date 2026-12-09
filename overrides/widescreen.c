@@ -67,6 +67,8 @@ static uint32_t as_bits(float f) { uint32_t b; memcpy(&b, &f, 4); return b; }
  */
 /* single_screen.c: the touch-screen pieces shown on the top screen follow the GUI units drawn */
 void rem3d_gui_unit_drawn(Context *ctx, uint32_t unit);
+/* menus.c: a GUI unit drew objects on the touch screen last time */
+void rem3d_touch_unit_drawn(Context *ctx, uint32_t unit);
 
 #define GUI_GLOBALS   0x0083D510u /* +0xF8, +0xFC: GUI scale x, y */
 #define GUI_SHAKE_PTR 0x008BE790u /* -> object, +0x64 screen id, +0x68/+0x6C offset */
@@ -111,6 +113,7 @@ enum { CENTRE, LEFT, RIGHT };
 static const char *const anchor_names[] = {"centre", "left", "right"};
 typedef struct {
     uint32_t self, vtable;
+    int bottom;                       /* drawn on the touch screen: a unit draws once a screen */
     int axis, anchor, uses;
     int count, last_count;            /* objects drawn this time and last time */
     float lo, hi, last_lo, last_hi;   /* object origins along the 400-pixel axis */
@@ -122,8 +125,8 @@ static FILE *gui_out;                 /* the log: stderr, or the file REM3D_GUI_
 static Layer *current;                /* the layer whose objects are being drawn */
 static uint64_t log_due;
 
-static Layer *find_layer(uint32_t self) {
-    for (int i = 0; i < layer_count; i++) if (layers[i].self == self) return &layers[i];
+static Layer *find_layer(uint32_t self, int bottom) {
+    for (int i = 0; i < layer_count; i++) if (layers[i].self == self && layers[i].bottom == bottom) return &layers[i];
     if (layer_count == MAX_LAYERS) {  /* full: start over, the next frames refill it */
         layer_count = 0;
         current = NULL;
@@ -131,6 +134,7 @@ static Layer *find_layer(uint32_t self) {
     Layer *l = &layers[layer_count++];
     memset(l, 0, sizeof *l);
     l->self = self;
+    l->bottom = bottom;
     return l;
 }
 
@@ -145,8 +149,8 @@ static void log_layers(void) {
     fprintf(gui_out, "[rem3d] gui layers (%d):\n", layer_count);
     for (int i = 0; i < layer_count; i++) {
         const Layer *l = &layers[i];
-        fprintf(gui_out, "  %08X vt %08X axis %d %-6s objs %3d origin %7.1f..%7.1f scale %7.2f..%7.2f uses %d\n",
-                l->self, l->vtable, l->axis, anchor_names[l->anchor], l->last_count, l->last_lo, l->last_hi,
+        fprintf(gui_out, "  %08X %s vt %08X axis %d %-6s objs %3d origin %7.1f..%7.1f scale %7.2f..%7.2f uses %d\n",
+                l->self, l->bottom ? "touch" : "top  ", l->vtable, l->axis, anchor_names[l->anchor], l->last_count, l->last_lo, l->last_hi,
                 l->scale_lo, l->scale_hi, l->uses);
     }
     fflush(gui_out);
@@ -162,7 +166,11 @@ static uint64_t now_ms(void) { return (uint64_t)time(NULL) * 1000; }
 /* an object of the current layer is about to be drawn: note where */
 static void note_object(Context *ctx, uint32_t obj, uint32_t arg) {
     Layer *l = current;
-    if (!l || l->axis < 0) return;
+    if (!l) return;
+    if (l->axis < 0) { /* not the top screen's 400-pixel axis: only counted */
+        l->count++;
+        return;
+    }
     uint32_t m = obj + 8;
     float tx = as_float(mem_read32(ctx, m + 0x30)), ty = as_float(mem_read32(ctx, m + 0x34));
     float tz = as_float(mem_read32(ctx, m + 0x38)), tw = as_float(mem_read32(ctx, m + 0x3C));
@@ -246,7 +254,9 @@ RECOMP_OVERRIDE(0x00475DB8) {
         /* the widescreen step: narrow along the 400-pixel axis, toward the
          * centre or, for a layer at one side, toward that side's edge */
         int axis = x1 - x0 == 400 ? 0 : y1 - y0 == 400 ? 1 : -1;
-        Layer *l = find_layer(self);
+        /* the touch screen is 320 pixels along its long side */
+        int bottom = x1 - x0 == 320 || y1 - y0 == 320;
+        Layer *l = find_layer(self, bottom);
         l->vtable = mem_read32(ctx, self);
         l->axis = axis;
         l->uses++;
@@ -254,6 +264,7 @@ RECOMP_OVERRIDE(0x00475DB8) {
         l->count = 0;
         l->anchor = pick_anchor(l);
         current = l;
+        if (bottom && l->last_count > 0) rem3d_touch_unit_drawn(ctx, self);
         if (wide > 0 && axis >= 0) {
             float k = (5.0f / 3.0f) / wide;
             float edge = l->anchor == LEFT ? v[axis + 2] : l->anchor == RIGHT ? v[axis] * 400.0f + v[axis + 2] : 0.0f;

@@ -37,7 +37,11 @@ static void set_up(void) {
 }
 
 /* called by the GUI layer setup (widescreen.c) for every GUI unit it draws */
+/* menus.c: every GUI unit drawn, for the menus we draw ourselves */
+void rem3d_menu_unit_drawn(Context *ctx, uint32_t unit);
+
 void rem3d_gui_unit_drawn(Context *ctx, uint32_t unit) {
+    rem3d_menu_unit_drawn(ctx, unit);
     if (!state) set_up();
     if (state > 0 && mem_read32(ctx, unit) == COCKPIT_SUB_VTABLE) zakuro_screen_overlay_mark();
 }

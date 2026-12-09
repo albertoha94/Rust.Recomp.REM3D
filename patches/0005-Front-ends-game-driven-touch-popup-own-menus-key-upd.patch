@@ -1,0 +1,929 @@
+From 703c2b0409f22cf3091e1f70cb355b94075082b0 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Wed, 9 Dec 2026 17:34:50 -0600
+Subject: [PATCH] Front ends: game-driven touch popup, own menus, key updates
+
+- touch_by_game: the touch screen comes up over a dimmed top screen only
+  when the game marks it (zakuro_touch_popup_mark), never by hand; the
+  Vulkan backend draws the dim (POPUP_DIM) before the popup.
+- background: a window off the screens, never in front, muted, the
+  controller left alone, for test runs.
+- Own menus: set_frontend_painter draws a front end's egui menus;
+  zakuro_frontend_set/get/take and set_frontend_value pass values between
+  the game's C patches and the front end; zakuro_menu_input_mark makes the
+  controller's South/East the console's A/B in those menus;
+  take_menu_presses, input_scheme, console_key_name, quit/zakuro_quit.
+  While a front end's menu is up the mouse doesn't touch the touch screen
+  nor tilt.
+- menu_key moves the key that opens zakuro's menu; key_update moves saved
+  key bindings once, only those still on their old key (key_updates in
+  settings.toml).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro-gpu/src/backend/mod.rs    |   3 +
+ crates/zakuro-gpu/src/backend/vulkan.rs |  50 ++-
+ crates/zakuro/src/gamepad.rs            |  58 +++-
+ crates/zakuro/src/lib.rs                | 436 +++++++++++++++++++++++-
+ crates/zakuro/src/settings.rs           |  33 +-
+ 5 files changed, 544 insertions(+), 36 deletions(-)
+
+diff --git a/crates/zakuro-gpu/src/backend/mod.rs b/crates/zakuro-gpu/src/backend/mod.rs
+index 82bf8fd..6567a15 100644
+--- a/crates/zakuro-gpu/src/backend/mod.rs
++++ b/crates/zakuro-gpu/src/backend/mod.rs
+@@ -286,6 +286,9 @@ const LARGE_TOP_BOTTOM: (u32, u32) = (160, 120);
+ /// the bottom screen's size called up over the top one, 9/10 of the console's
+ const POPUP_BOTTOM: (f32, f32) = (288.0, 216.0);
+ 
++/// how much darker the top screen shows behind the bottom one called up over it, 0 not at all, 1 black
++pub const POPUP_DIM: f32 = 0.6;
++
+ /// figures out where the screens go in a window, keeping the 3DS's aspect ratio (or the top screen top_w wide),
+ /// rotating and centering them, scaled by a whole number when integer asks and the window has room
+ /// a screen that doesn't show has no place
+diff --git a/crates/zakuro-gpu/src/backend/vulkan.rs b/crates/zakuro-gpu/src/backend/vulkan.rs
+index 40d2067..38d3f09 100644
+--- a/crates/zakuro-gpu/src/backend/vulkan.rs
++++ b/crates/zakuro-gpu/src/backend/vulkan.rs
+@@ -8,7 +8,7 @@ use ash::vk;
+ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+ 
+ use super::vulkan_overlay::OverlayPainter;
+-use super::{place, GpuScreen, OverlayMark, Overlay, PresentError, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
++use super::{place, GpuScreen, OverlayMark, Overlay, PresentError, POPUP_DIM, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
+ use crate::raster::hardware::{can_render, render_device};
+ use crate::SharedDevice;
+ 
+@@ -104,6 +104,9 @@ pub struct VulkanPresenter {
+     /// the plain one, blended by a constant, for pieces of the bottom screen shown over the top one
+     blend_pipeline_layout: vk::PipelineLayout,
+     blend_pipeline: vk::Pipeline,
++    /// darkens what's under it by the blend constant's alpha, the top screen behind the touch screen called up over it
++    dim_pipeline_layout: vk::PipelineLayout,
++    dim_pipeline: vk::Pipeline,
+     overlay_mark: std::cell::RefCell<OverlayMark>,
+     sampler: vk::Sampler,
+     /// a set per frame in flight and screen, pointed at the renderer's images when screens get drawn straight from them
+@@ -227,12 +230,14 @@ impl VulkanPresenter {
+ 
+         let descriptor_layout = create_descriptor_layout(&device, 1)?;
+         let (pipeline_layout, pipeline) =
+-            create_pipeline(&device, render_pass, descriptor_layout, FRAGMENT_SPIRV, CONSTANTS, false)?;
++            create_pipeline(&device, render_pass, descriptor_layout, FRAGMENT_SPIRV, CONSTANTS, Blend::Off)?;
+         let (blend_pipeline_layout, blend_pipeline) =
+-            create_pipeline(&device, render_pass, descriptor_layout, FRAGMENT_SPIRV, CONSTANTS, true)?;
++            create_pipeline(&device, render_pass, descriptor_layout, FRAGMENT_SPIRV, CONSTANTS, Blend::Mix)?;
++        let (dim_pipeline_layout, dim_pipeline) =
++            create_pipeline(&device, render_pass, descriptor_layout, FRAGMENT_SPIRV, CONSTANTS, Blend::Dim)?;
+         let stereo_layout = create_descriptor_layout(&device, 2)?;
+         let (stereo_pipeline_layout, stereo_pipeline) =
+-            create_pipeline(&device, render_pass, stereo_layout, STEREO_FRAGMENT_SPIRV, STEREO_CONSTANTS, false)?;
++            create_pipeline(&device, render_pass, stereo_layout, STEREO_FRAGMENT_SPIRV, STEREO_CONSTANTS, Blend::Off)?;
+         let srgb = matches!(surface_format.format, vk::Format::B8G8R8A8_SRGB | vk::Format::R8G8B8A8_SRGB);
+         let overlay = OverlayPainter::new(&device, render_pass, FRAMES_IN_FLIGHT, srgb)?;
+ 
+@@ -395,6 +400,8 @@ impl VulkanPresenter {
+             stereo_pipeline,
+             blend_pipeline_layout,
+             blend_pipeline,
++            dim_pipeline_layout,
++            dim_pipeline,
+             overlay_mark: Default::default(),
+             stereo_sets,
+             sampler,
+@@ -773,7 +780,7 @@ impl VulkanPresenter {
+                 }
+             };
+             let places = place(self.extent.width, self.extent.height, self.arrangement, self.orientation, self.top_width, self.integer, self.stereo, right);
+-            for (viewport, shown) in places {
++            for &(viewport, shown) in &places {
+                 let index = match shown {
+                     Shown::Top | Shown::Both => 0,
+                     Shown::Bottom => 1,
+@@ -794,6 +801,18 @@ impl VulkanPresenter {
+                 } else {
+                     (self.pipeline, self.pipeline_layout, descriptor)
+                 };
++                // the touch screen called up over the top one: the top screen dimmed behind it first
++                if shown == Shown::Bottom && self.arrangement == ScreenLayout::TopPopup {
++                    for (top, _) in places.iter().filter(|(_, shown)| *shown != Shown::Bottom) {
++                        set_viewport(device, command_buffer, *top, self.extent);
++                        device.cmd_bind_pipeline(command_buffer, vk::PipelineBindPoint::GRAPHICS, self.dim_pipeline);
++                        device.cmd_set_blend_constants(command_buffer, &[0.0, 0.0, 0.0, POPUP_DIM]);
++                        device.cmd_bind_descriptor_sets(command_buffer, vk::PipelineBindPoint::GRAPHICS, self.dim_pipeline_layout, 0, &[descriptor], &[]);
++                        device.cmd_push_constants(command_buffer, self.dim_pipeline_layout, vk::ShaderStageFlags::VERTEX, VERT_CONSTANTS_OFFSET, &0i32.to_le_bytes());
++                        device.cmd_push_constants(command_buffer, self.dim_pipeline_layout, vk::ShaderStageFlags::FRAGMENT, FRAG_CONSTANTS_OFFSET, &constants);
++                        device.cmd_draw(command_buffer, 3, 1, 0, 0);
++                    }
++                }
+                 set_viewport(device, command_buffer, viewport, self.extent);
+                 device.cmd_bind_pipeline(command_buffer, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                 device.cmd_bind_descriptor_sets(command_buffer, vk::PipelineBindPoint::GRAPHICS, layout, 0, &[set], &[]);
+@@ -1025,6 +1044,8 @@ impl Drop for VulkanPresenter {
+             self.device.destroy_pipeline_layout(self.pipeline_layout, None);
+             self.device.destroy_pipeline(self.blend_pipeline, None);
+             self.device.destroy_pipeline_layout(self.blend_pipeline_layout, None);
++            self.device.destroy_pipeline(self.dim_pipeline, None);
++            self.device.destroy_pipeline_layout(self.dim_pipeline_layout, None);
+             self.device.destroy_pipeline(self.stereo_pipeline, None);
+             self.device.destroy_pipeline_layout(self.stereo_pipeline_layout, None);
+             self.device.destroy_descriptor_set_layout(self.stereo_layout, None);
+@@ -1177,14 +1198,26 @@ fn create_descriptor_layout(
+     .map_err(vk_fail("creating the descriptor set layout"))
+ }
+ 
++/// how a pipeline's picture meets what's already drawn
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum Blend {
++    /// replaces it
++    Off,
++    /// mixed over it by the blend constant's alpha
++    Mix,
++    /// darkens it by the blend constant's alpha, the picture itself left out
++    Dim,
++}
++
+ fn create_pipeline(
+     device: &ash::Device,
+     render_pass: vk::RenderPass,
+     descriptor_layout: vk::DescriptorSetLayout,
+     fragment_spirv: &[u8],
+     constants_size: u32,
+-    blended: bool,
++    blend: Blend,
+ ) -> Result<(vk::PipelineLayout, vk::Pipeline), PresentError> {
++    let blended = blend != Blend::Off;
+     let vertex = create_shader_module(device, VERTEX_SPIRV)?;
+     let fragment = create_shader_module(device, fragment_spirv)?;
+ 
+@@ -1233,11 +1266,12 @@ fn create_pipeline(
+         .line_width(1.0);
+     let multisample = vk::PipelineMultisampleStateCreateInfo::default()
+         .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+-    // blended: mixed over what's there by a constant set when drawing, its alpha
++    // blended: mixed over what's there by a constant set when drawing, its alpha; dimmed: what's
++    // there darkened by it, the drawn picture left out
+     let blend_attachments = [vk::PipelineColorBlendAttachmentState::default()
+         .color_write_mask(vk::ColorComponentFlags::RGBA)
+         .blend_enable(blended)
+-        .src_color_blend_factor(vk::BlendFactor::CONSTANT_ALPHA)
++        .src_color_blend_factor(if blend == Blend::Dim { vk::BlendFactor::ZERO } else { vk::BlendFactor::CONSTANT_ALPHA })
+         .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_CONSTANT_ALPHA)
+         .color_blend_op(vk::BlendOp::ADD)
+         .src_alpha_blend_factor(vk::BlendFactor::ONE)
+diff --git a/crates/zakuro/src/gamepad.rs b/crates/zakuro/src/gamepad.rs
+index 8547446..25b65c3 100644
+--- a/crates/zakuro/src/gamepad.rs
++++ b/crates/zakuro/src/gamepad.rs
+@@ -59,6 +59,29 @@ impl Gamepads {
+         pressed
+     }
+ 
++    /// is a controller plugged in
++    pub fn connected(&self) -> bool {
++        !self.pro.reports().is_empty() || self.gilrs.as_ref().is_some_and(|gilrs| gilrs.gamepads().next().is_some())
++    }
++
++    /// is a controller's stick past 0.25 or a trigger past half way, which counts as using it
++    pub fn leaning(&self) -> bool {
++        const LEAN: f32 = 0.25;
++        let reports = self.pro.reports();
++        let stick = |[x, y]: [f32; 2]| x.hypot(y) > LEAN;
++        reports.iter().any(|report| stick(report.left) || stick(report.right))
++            || self.gilrs.as_ref().is_some_and(|gilrs| {
++                gilrs.gamepads().any(|(_, pad)| {
++                    !left_out(&pad, &reports)
++                        && (stick([pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY)])
++                            || stick([pad.value(Axis::RightStickX), pad.value(Axis::RightStickY)])
++                            || [Button::LeftTrigger2, Button::RightTrigger2]
++                                .into_iter()
++                                .any(|trigger| pad.button_data(trigger).is_some_and(|data| data.value() > 0.5)))
++                })
++            })
++    }
++
+     /// does a controller hold button down
+     pub fn holding(&self, button: Button) -> bool {
+         let reports = self.pro.reports();
+@@ -68,15 +91,28 @@ impl Gamepads {
+             })
+     }
+ 
+-    /// what the controllers hold down, over what the keyboard does
+-    pub fn apply(&self, mut state: InputState) -> InputState {
++    /// the console's buttons a controller holding these makes, w/ menu (a front end's own menu up)
++    /// its south and east buttons (Xbox A and B) the console's A and B whatever they're bound to
++    pub fn console_buttons(&self, menu: bool, held: impl Fn(Button) -> bool) -> PadState {
++        let mut state = PadState::empty();
++        for (button, bound) in self.buttons.map() {
++            let taken = menu && (button == PadState::A || button == PadState::B || matches!(bound, Button::South | Button::East));
++            if !taken && held(bound) {
++                state |= button;
++            }
++        }
++        if menu {
++            state.set(PadState::A, held(Button::South));
++            state.set(PadState::B, held(Button::East));
++        }
++        state
++    }
++
++    /// what the controllers hold down, over what the keyboard does, see console_buttons for menu
++    pub fn apply(&self, mut state: InputState, menu: bool) -> InputState {
+         let reports = self.pro.reports();
+         for report in &reports {
+-            for (button, bound) in self.buttons.map() {
+-                if report.buttons.contains(&bound) {
+-                    state.buttons.set(button, true);
+-                }
+-            }
++            state.buttons |= self.console_buttons(menu, |bound| report.buttons.contains(&bound));
+             sticks(&mut state, report.left, report.right);
+         }
+         let Some(gilrs) = &self.gilrs else { return state };
+@@ -84,11 +120,7 @@ impl Gamepads {
+             if left_out(&pad, &reports) {
+                 continue;
+             }
+-            for (button, bound) in self.buttons.map() {
+-                if pad.is_pressed(bound) {
+-                    state.buttons.set(button, true);
+-                }
+-            }
++            state.buttons |= self.console_buttons(menu, |bound| pad.is_pressed(bound));
+             // the d pad of some controllers is a pair of axes
+             let dpad = [
+                 (PadState::RIGHT, pad.value(Axis::DPadX) > 0.5),
+@@ -160,7 +192,7 @@ mod tests {
+             return;
+         }
+         let state = InputState { buttons: PadState::A, circle_x: 1.0, circle_y: 0.0, touch: Some((1, 2)), ..InputState::default() };
+-        let applied = gamepads.apply(state);
++        let applied = gamepads.apply(state, false);
+         assert_eq!(applied.buttons, PadState::A);
+         assert_eq!((applied.circle_x, applied.circle_y, applied.touch), (1.0, 0.0, Some((1, 2))));
+     }
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 1be2cad..05bc077 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -23,7 +23,9 @@ use std::time::{Duration, Instant};
+ use winit::application::ApplicationHandler;
+ use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
+ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+-use winit::keyboard::{KeyCode, PhysicalKey};
++/// for a front end's menu key and key updates
++pub use winit::keyboard::KeyCode;
++use winit::keyboard::PhysicalKey;
+ use winit::window::{Fullscreen, Window, WindowId};
+ 
+ use zakuro_common::Screen;
+@@ -40,6 +42,8 @@ use settings::{CameraSource, MicrophoneSource, Renderer, Screens, Settings};
+ 
+ pub use zakuro_core::memory::Memory;
+ pub use zakuro_core::recompiled::Linked;
++/// for a front end's own menus, drawn w/ set_frontend_painter
++pub use egui;
+ 
+ use crate::settings::Orientation;
+ 
+@@ -79,6 +83,23 @@ pub struct Frontend {
+     pub icon: Option<(Vec<u8>, u32, u32)>,
+     /// its own on/off options, shown first in the settings
+     pub options: Vec<FrontendOption>,
++    /// the touch screen comes up over the top one only when the game asks (zakuro_touch_popup_mark),
++    /// never by the player's stick click or ` key
++    pub touch_by_game: bool,
++    /// out of sight: a window off the screens that never takes the focus or a taskbar button, no sound,
++    /// for runs that test the game while the player works on something else
++    pub background: bool,
++    /// presses a test run makes by itself, "ms:button+button,..." w/ ms counted from the start, each
++    /// held a moment; the console's buttons (a b x y l r start select up down left right) or a
++    /// controller's (pad_a pad_b pad_x pad_y pad_start pad_up pad_down pad_left pad_right)
++    pub script: Option<String>,
++    /// the key that opens Zakuro's menu over the game, Escape w/o one; Escape closes it either way
++    /// (w/ another key, Escape is free for the game's bindings)
++    pub menu_key: Option<KeyCode>,
++    /// key bindings the front end changed since players saved their settings: a name, made once,
++    /// and (button as the settings name it, old key, new key), each moved only while still on its
++    /// old key
++    pub key_update: Option<(String, Vec<(String, KeyCode, KeyCode)>)>,
+ }
+ 
+ /// an on/off option of a front end's, handed to the game as an environment variable named by its key,
+@@ -139,6 +160,13 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+             options.rom = frontend.rom.as_ref().map(|rom| rom.display().to_string());
+         }
+         options.fullscreen |= frontend.fullscreen;
++        if frontend.background {
++            options.fullscreen = false;
++            options.mute = true;
++            options.at = Some((-32000, -32000));
++            // the controller stays the player's, as the window is never in front
++            options.focus_pad = true;
++        }
+     }
+     let mut settings = Settings::load();
+     export_frontend_options(&settings);
+@@ -162,12 +190,21 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         bring_saves(dir);
+     }
+ 
++    set_console_keys(&settings.keys);
++    let gamepads = gamepad::Gamepads::new(settings.pad.clone());
++    // before any input, the controller's if one is plugged in, else the keyboard's
++    set_input_scheme(if gamepads.connected() { Scheme::Controller } else { Scheme::Keyboard });
+     let mut app = App {
+         keyboard: Keyboard::new(settings.keys.clone()),
+-        gamepads: gamepad::Gamepads::new(settings.pad.clone()),
++        gamepads,
+         scale: options.scale.unwrap_or(settings.scale).max(1),
+         layout: settings.layout,
+         touch_shown: false,
++        touch_asked: Default::default(),
++        menu_asked: Default::default(),
++        menu_up: false,
++        held_before: Default::default(),
++        script: frontend().and_then(|frontend| frontend.script.as_deref()).map(Script::parse),
+         orientation: settings.orientation,
+         top_shape: settings.top_shape,
+         options,
+@@ -202,7 +239,8 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         paused: false,
+         fast_forward_key: false,
+         fast_forwarding: false,
+-        focused: true,
++        // a background window never comes in front
++        focused: !frontend().is_some_and(|frontend| frontend.background),
+         next_shown: Instant::now(),
+         stop: false,
+         camera: None,
+@@ -493,6 +531,16 @@ struct App {
+     layout: Screens,
+     /// the bottom screen called up over the top one, w/ the layout that does that
+     touch_shown: bool,
++    /// whether the game asked for the touch screen lately, w/ a front end that leaves it to the game
++    touch_asked: TouchAsked,
++    /// whether a front end's own menu is up, which takes the controller's A and B as the console's
++    menu_asked: MenuAsked,
++    /// a front end's own menu was up on the last frame: the mouse is its, not the touch screen's
++    menu_up: bool,
++    /// the console's buttons held last frame (the circle pad as the D-pad), to tell which got pressed
++    held_before: zakuro_core::services::hid::PadState,
++    /// presses a test run makes by itself
++    script: Option<Script>,
+     orientation: Orientation,
+     /// how wide the top screen shows
+     top_shape: settings::TopShape,
+@@ -610,6 +658,14 @@ impl ApplicationHandler for App {
+         if let Some((x, y)) = self.options.at {
+             attributes = attributes.with_position(winit::dpi::PhysicalPosition::new(x, y));
+         }
++        if frontend().is_some_and(|frontend| frontend.background) {
++            attributes = attributes.with_active(false);
++            #[cfg(windows)]
++            {
++                use winit::platform::windows::WindowAttributesExtWindows;
++                attributes = attributes.with_skip_taskbar(true);
++            }
++        }
+         let renderer = self.options.renderer.unwrap_or(match self.settings.renderer {
+             Renderer::Vulkan => RendererKind::Vulkan,
+             Renderer::OpenGl => RendererKind::OpenGl,
+@@ -676,19 +732,31 @@ impl ApplicationHandler for App {
+                     backend.resize(size.width, size.height);
+                 }
+             }
+-            WindowEvent::KeyboardInput { event, .. } => self.key(event, consumed),
++            WindowEvent::KeyboardInput { event, .. } => {
++                if event.state == ElementState::Pressed {
++                    set_input_scheme(Scheme::Keyboard);
++                }
++                self.key(event, consumed)
++            }
+             WindowEvent::MouseInput { state, button, .. } => {
++                if state == ElementState::Pressed {
++                    set_input_scheme(Scheme::Keyboard);
++                }
+                 if button == MouseButton::Left {
+                     self.mouse_down = state == ElementState::Pressed && !self.pointer_taken(consumed);
+                     self.touch();
+                 }
+                 if button == MouseButton::Right {
+-                    let pressed = state == ElementState::Pressed && !self.pointer_taken(consumed);
++                    // over a front end's own menu the right button is that menu's (back)
++                    let pressed = state == ElementState::Pressed && !self.pointer_taken(consumed) && !self.menu_up;
+                     self.tilting_from = pressed.then_some(self.cursor);
+                     self.tilt();
+                 }
+             }
+             WindowEvent::CursorMoved { position, .. } => {
++                if (position.x as f32, position.y as f32) != self.cursor {
++                    set_input_scheme(Scheme::Keyboard);
++                }
+                 self.cursor = (position.x as f32, position.y as f32);
+                 self.touch();
+                 self.tilt();
+@@ -928,11 +996,16 @@ impl App {
+         }
+         if pressed && !event.repeat {
+             match code {
+-                KeyCode::Escape if self.game.is_some() => {
++                code if self.game.is_some() && code == frontend().and_then(|frontend| frontend.menu_key).unwrap_or(KeyCode::Escape) => {
+                     self.menus.menu_open = !self.menus.menu_open;
+                     self.keyboard.release();
+                     return;
+                 }
++                KeyCode::Escape if self.game.is_some() && self.menus.menu_open => {
++                    self.menus.menu_open = false;
++                    self.keyboard.release();
++                    return;
++                }
+                 KeyCode::F1 => {
+                     self.paused = !self.paused;
+                     log::info!("{}", if self.paused { "paused" } else { "resumed" });
+@@ -962,7 +1035,11 @@ impl App {
+ 
+     /// takes in the controllers' buttons, a binding waiting for one takes it, and Home opens and closes the menu over the game
+     fn poll_gamepads(&mut self) {
+-        for button in self.gamepads.poll() {
++        let pressed = self.gamepads.poll();
++        if !pressed.is_empty() || self.gamepads.leaning() {
++            set_input_scheme(Scheme::Controller);
++        }
++        for button in pressed {
+             if let Some(index) = self.menus.rebinding_pad.take() {
+                 if let Some((_, bound)) = self.settings.pad.all_mut().into_iter().nth(index) {
+                     *bound = button;
+@@ -996,10 +1073,18 @@ impl App {
+ 
+     /// calls the bottom screen up over the top one or puts it away, w/ the layout that does that
+     fn toggle_touch_screen(&mut self) {
+-        if self.layout != Screens::TopTouchOnDemand || self.game.is_none() {
++        if frontend().is_some_and(|frontend| frontend.touch_by_game) {
++            return;
++        }
++        self.show_touch_screen(!self.touch_shown);
++    }
++
++    /// the touch screen up over the top one or away, w/ the layout that does that
++    fn show_touch_screen(&mut self, shown: bool) {
++        if self.layout != Screens::TopTouchOnDemand || self.game.is_none() || shown == self.touch_shown {
+             return;
+         }
+-        self.touch_shown = !self.touch_shown;
++        self.touch_shown = shown;
+         let layout = self.screen_layout();
+         if let Some(backend) = &mut self.backend {
+             backend.set_layout(layout);
+@@ -1091,6 +1176,7 @@ impl App {
+         self.apply_camera();
+         self.apply_microphone();
+         self.keyboard.set_keys(self.settings.keys.clone());
++        set_console_keys(&self.settings.keys);
+         self.gamepads.set_buttons(self.settings.pad.clone());
+         self.apply_volume();
+         self.apply_layout();
+@@ -1275,7 +1361,7 @@ impl App {
+                             Ok(()) => self.menus.message = Some(format!("{name} is recompiled, and it runs on the new code now.")),
+                             Err(error) => {
+                                 log::warn!("could not switch {name} to its new code, {error}");
+-                                self.menus.message = Some(format!("{name} is recompiled. Reset it from the menu, Esc, to run it on the new code."));
++                                self.menus.message = Some(format!("{name} is recompiled. Reset it from the menu, {}, to run it on the new code.", menu_key_name()));
+                             }
+                         }
+                     }
+@@ -1444,7 +1530,7 @@ impl App {
+     }
+ 
+     fn step(&mut self, event_loop: &ActiveEventLoop) {
+-        if self.stop {
++        if self.stop || QUIT.load(std::sync::atomic::Ordering::Relaxed) {
+             event_loop.exit();
+             return;
+         }
+@@ -1558,12 +1644,49 @@ impl App {
+     /// runs one frame of the game
+     fn emulate(&mut self) {
+         let Some(game) = &mut self.game else { return };
++        let menu = self.menu_asked.asked();
++        self.menu_up = menu.is_some();
+         let input = match &mut game.replay {
+             Some(replay) => replay.input(game.frame),
+-            // with --focus-pad, a window in front of the game keeps the controller
+-            None if self.options.focus_pad && !self.focused => self.keyboard.state(),
+-            None => self.gamepads.apply(self.keyboard.state()),
++            None => {
++                // with --focus-pad, a window in front of the game keeps the controller
++                let mut input = if self.options.focus_pad && !self.focused {
++                    self.keyboard.state()
++                } else {
++                    self.gamepads.apply(self.keyboard.state(), menu.is_some())
++                };
++                if let Some(script) = &self.script {
++                    let (console, pad) = script.held();
++                    if !pad.is_empty() {
++                        set_input_scheme(Scheme::Controller);
++                    }
++                    input.buttons |= console | self.gamepads.console_buttons(menu.is_some(), |button| pad.contains(&button));
++                }
++                // a front end's menu where A does what the game only takes Start for
++                if menu.is_some_and(|flags| flags & MENU_A_STARTS != 0)
++                    && input.buttons.contains(zakuro_core::services::hid::PadState::A)
++                {
++                    input.buttons |= zakuro_core::services::hid::PadState::START;
++                }
++                // the mouse belongs to a front end's menu while it's up, not to the touch screen under it
++                if menu.is_some() {
++                    input.touch = None;
++                }
++                input
++            }
+         };
++        // what got pressed this frame, for a front end's own dialogs (take_menu_presses)
++        {
++            use zakuro_core::services::hid::PadState;
++            let mut held = input.buttons;
++            held.set(PadState::LEFT, held.contains(PadState::LEFT) || input.circle_x < -0.5);
++            held.set(PadState::RIGHT, held.contains(PadState::RIGHT) || input.circle_x > 0.5);
++            held.set(PadState::UP, held.contains(PadState::UP) || input.circle_y > 0.5);
++            held.set(PadState::DOWN, held.contains(PadState::DOWN) || input.circle_y < -0.5);
++            let pressed = held & !self.held_before;
++            self.held_before = held;
++            MENU_PRESSES.fetch_or(pressed.bits(), std::sync::atomic::Ordering::Relaxed);
++        }
+         game.frame += 1;
+         if let Some(recorder) = &mut game.recorder {
+             recorder.record(input);
+@@ -1818,6 +1941,12 @@ impl App {
+         let (menus, library, settings, jobs, waiting) = (&mut self.menus, &self.library, &mut self.settings, &self.jobs, &self.waiting);
+         let mut actions = Vec::new();
+         let overlay = gui.frame(window, |ui| {
++            // a front end's own menus, under Zakuro's
++            if game.is_some() {
++                if let Some(painter) = FRONTEND_PAINTER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
++                    painter(ui.ctx());
++                }
++            }
+             match &game {
+                 Some((name, fps, recompiled)) => {
+                     actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*fps), *recompiled, fast, jobs, waiting.len(), saved.as_deref()));
+@@ -1850,6 +1979,10 @@ impl App {
+     }
+ 
+     fn present(&mut self, event_loop: &ActiveEventLoop) {
++        if frontend().is_some_and(|frontend| frontend.touch_by_game) {
++            let asked = self.touch_asked.asked();
++            self.show_touch_screen(asked);
++        }
+         let overlay = self.interface(event_loop);
+         let blank = |screen: Screen| ((std::sync::Arc::new(Vec::new()), screen.width(), screen.height()), None);
+         // the right eye's picture only while the 3D shows
+@@ -1982,9 +2115,284 @@ pub extern "C" fn zakuro_screen_overlay_set(index: u32, from_x: f32, from_y: f32
+     pieces[index] = ScreenOverlay { from: [from_x, from_y, from_w, from_h], to: [to_x, to_y, to_w, to_h], opacity };
+ }
+ 
++/// bumped by the game every frame it shows a menu on the touch screen
++static TOUCH_POPUP_MARK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++/// frames the touch screen stays up after the game last asked, so a menu that skips a frame doesn't flicker
++const TOUCH_POPUP_GRACE: u32 = 8;
++
++/// follows TOUCH_POPUP_MARK from frame to frame
++#[derive(Debug, Default)]
++struct TouchAsked {
++    seen: u64,
++    since: u32,
++}
++
++impl TouchAsked {
++    /// whether the touch screen belongs up this frame
++    fn asked(&mut self) -> bool {
++        let mark = TOUCH_POPUP_MARK.load(std::sync::atomic::Ordering::Relaxed);
++        if mark != self.seen {
++            self.seen = mark;
++            self.since = 0;
++        } else {
++            self.since = self.since.saturating_add(1);
++        }
++        mark != 0 && self.since <= TOUCH_POPUP_GRACE
++    }
++}
++
++/// draws a front end's own menus over the game, called every frame w/ the window's egui context
++type FrontendPainter = Box<dyn FnMut(&egui::Context) + Send>;
++static FRONTEND_PAINTER: std::sync::Mutex<Option<FrontendPainter>> = std::sync::Mutex::new(None);
++
++/// has a front end draw its own menus over the game, under Zakuro's, every frame a game runs
++pub fn set_frontend_painter(painter: impl FnMut(&egui::Context) + Send + 'static) {
++    *FRONTEND_PAINTER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(painter));
++}
++
++/// values a recompiled game's C patches hand its front end (zakuro_frontend_set), by slot
++static FRONTEND_VALUES: [std::sync::atomic::AtomicU32; 32] = [const { std::sync::atomic::AtomicU32::new(0) }; 32];
++
++/// for a recompiled game's own C patches: a value for the front end, which reads it w/ frontend_value
++#[no_mangle]
++pub extern "C" fn zakuro_frontend_set(slot: u32, value: u32) {
++    if let Some(cell) = FRONTEND_VALUES.get(slot as usize) {
++        cell.store(value, std::sync::atomic::Ordering::Relaxed);
++    }
++}
++
++/// what the game's C patches last set in a slot w/ zakuro_frontend_set, 0 before that
++pub fn frontend_value(slot: usize) -> u32 {
++    FRONTEND_VALUES.get(slot).map_or(0, |cell| cell.load(std::sync::atomic::Ordering::Relaxed))
++}
++
++/// what the player used last, for a front end's prompts: keys and the mouse count as the keyboard,
++/// a controller's buttons, a stick past 0.25 or a trigger past half way as the controller
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Scheme {
++    Keyboard,
++    Controller,
++}
++
++static SCHEME_CONTROLLER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// what the player used last, see Scheme
++pub fn input_scheme() -> Scheme {
++    if SCHEME_CONTROLLER.load(std::sync::atomic::Ordering::Relaxed) {
++        Scheme::Controller
++    } else {
++        Scheme::Keyboard
++    }
++}
++
++/// for a front end's own input zakuro doesn't see (a test run's scripted mouse, say)
++pub fn set_input_scheme(scheme: Scheme) {
++    SCHEME_CONTROLLER.store(scheme == Scheme::Controller, std::sync::atomic::Ordering::Relaxed);
++}
++
++/// the keys the console's buttons are on now, for a front end's prompts
++static CONSOLE_KEYS: std::sync::Mutex<Option<settings::Keys>> = std::sync::Mutex::new(None);
++
++fn set_console_keys(keys: &settings::Keys) {
++    *CONSOLE_KEYS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(keys.clone());
++}
++
++/// the name of the key a console button is on ("A", "B", "Start", "Select", "D-pad up"...), as the
++/// settings show it ("X", "Z", "Enter")
++pub fn console_key_name(button: &str) -> Option<String> {
++    let mut keys = CONSOLE_KEYS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()?;
++    let name = keys.all_mut().into_iter().find(|(name, _)| *name == button).map(|(_, key)| menus::key_name(*key));
++    name
++}
++
++static QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// quits as zakuro's own Quit does, at the next frame
++pub fn quit() {
++    QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
++}
++
++/// for a recompiled game's own C patches: quit, see quit
++#[no_mangle]
++pub extern "C" fn zakuro_quit() {
++    quit();
++}
++
++/// the console's buttons pressed since the last take_menu_presses, by any device (the keyboard by
++/// its bindings, a controller, a front end's menu mapping), the circle pad counting as the D-pad;
++/// presses only, so a button held down doesn't repeat
++static MENU_PRESSES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
++/// the console's buttons pressed since the last call, see MENU_PRESSES
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct MenuPresses {
++    pub a: bool,
++    pub b: bool,
++    pub start: bool,
++    pub up: bool,
++    pub down: bool,
++    pub left: bool,
++    pub right: bool,
++}
++
++/// the console's buttons pressed since the last call, for a front end's own dialog
++pub fn take_menu_presses() -> MenuPresses {
++    use zakuro_core::services::hid::PadState;
++    let bits = PadState::from_bits_truncate(MENU_PRESSES.swap(0, std::sync::atomic::Ordering::Relaxed));
++    MenuPresses {
++        a: bits.contains(PadState::A),
++        b: bits.contains(PadState::B),
++        start: bits.contains(PadState::START),
++        up: bits.contains(PadState::UP),
++        down: bits.contains(PadState::DOWN),
++        left: bits.contains(PadState::LEFT),
++        right: bits.contains(PadState::RIGHT),
++    }
++}
++
++/// for a recompiled game's own C patches: what the front end set in a slot w/ set_frontend_value,
++/// left there
++#[no_mangle]
++pub extern "C" fn zakuro_frontend_get(slot: u32) -> u32 {
++    frontend_value(slot as usize)
++}
++
++/// the other way: a value for the game's C patches, which take it w/ zakuro_frontend_take
++pub fn set_frontend_value(slot: usize, value: u32) {
++    if let Some(cell) = FRONTEND_VALUES.get(slot) {
++        cell.store(value, std::sync::atomic::Ordering::Relaxed);
++    }
++}
++
++/// for a recompiled game's own C patches: what the front end left in a slot w/ set_frontend_value,
++/// leaving 0 there, so each request is taken once
++#[no_mangle]
++pub extern "C" fn zakuro_frontend_take(slot: u32) -> u32 {
++    FRONTEND_VALUES.get(slot as usize).map_or(0, |cell| cell.swap(0, std::sync::atomic::Ordering::Relaxed))
++}
++
++/// bumped by the game every frame a front end's own menu is up, w/ its flags
++static MENU_INPUT_MARK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++static MENU_INPUT_FLAGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++/// a menu flag: the console's A also presses Start, for a game screen that only takes Start
++const MENU_A_STARTS: u32 = 1;
++
++/// follows MENU_INPUT_MARK from frame to frame
++#[derive(Debug, Default)]
++struct MenuAsked {
++    seen: u64,
++    since: u32,
++}
++
++impl MenuAsked {
++    /// the menu's flags while a front end's menu is up
++    fn asked(&mut self) -> Option<u32> {
++        let mark = MENU_INPUT_MARK.load(std::sync::atomic::Ordering::Relaxed);
++        if mark != self.seen {
++            self.seen = mark;
++            self.since = 0;
++        } else {
++            self.since = self.since.saturating_add(1);
++        }
++        (mark != 0 && self.since <= TOUCH_POPUP_GRACE).then(|| MENU_INPUT_FLAGS.load(std::sync::atomic::Ordering::Relaxed))
++    }
++}
++
++/// for a recompiled game's own C patches: a front end's own menu is up this frame, so the controller's
++/// south and east buttons (Xbox A and B) are the console's A and B, whatever the game's buttons are
++/// bound to; flags: 1, A also presses Start
++#[no_mangle]
++pub extern "C" fn zakuro_menu_input_mark(flags: u32) {
++    MENU_INPUT_FLAGS.store(flags, std::sync::atomic::Ordering::Relaxed);
++    MENU_INPUT_MARK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++}
++
++/// presses a test run makes by itself, see Frontend::script
++struct Script {
++    started: Instant,
++    presses: Vec<(u64, Vec<String>)>,
++}
++
++/// how long a scripted press is held, a few frames so the game sees it
++const SCRIPT_HOLD_MS: u64 = 150;
++
++impl Script {
++    fn parse(text: &str) -> Script {
++        let presses = text
++            .split(',')
++            .filter_map(|press| {
++                let (ms, buttons) = press.trim().split_once(':')?;
++                let ms = ms.trim().parse().ok()?;
++                Some((ms, buttons.split('+').map(|button| button.trim().to_ascii_lowercase()).collect()))
++            })
++            .collect();
++        Script { started: Instant::now(), presses }
++    }
++
++    /// the console's buttons and the controller's the script holds now
++    fn held(&self) -> (zakuro_core::services::hid::PadState, Vec<gilrs::Button>) {
++        use gilrs::Button;
++        use zakuro_core::services::hid::PadState;
++        let now = self.started.elapsed().as_millis() as u64;
++        let mut console = PadState::empty();
++        let mut pad = Vec::new();
++        for (at, buttons) in &self.presses {
++            if now < *at || now >= at + SCRIPT_HOLD_MS {
++                continue;
++            }
++            for button in buttons {
++                match button.as_str() {
++                    "a" => console |= PadState::A,
++                    "b" => console |= PadState::B,
++                    "x" => console |= PadState::X,
++                    "y" => console |= PadState::Y,
++                    "l" => console |= PadState::L,
++                    "r" => console |= PadState::R,
++                    "start" => console |= PadState::START,
++                    "select" => console |= PadState::SELECT,
++                    "up" => console |= PadState::UP,
++                    "down" => console |= PadState::DOWN,
++                    "left" => console |= PadState::LEFT,
++                    "right" => console |= PadState::RIGHT,
++                    "pad_a" => pad.push(Button::South),
++                    "pad_b" => pad.push(Button::East),
++                    "pad_x" => pad.push(Button::West),
++                    "pad_y" => pad.push(Button::North),
++                    "pad_start" => pad.push(Button::Start),
++                    "pad_up" => pad.push(Button::DPadUp),
++                    "pad_down" => pad.push(Button::DPadDown),
++                    "pad_left" => pad.push(Button::DPadLeft),
++                    "pad_right" => pad.push(Button::DPadRight),
++                    // the mouse, for a front end's own menus, which read the script themselves
++                    "click" | "rclick" => {}
++                    mouse if mouse.starts_with("move=") => {}
++                    other => log::warn!("the script's button {other} isn't one"),
++                }
++            }
++        }
++        (console, pad)
++    }
++}
++
++/// for a recompiled game's own C patches: the game shows a menu on the touch screen this frame,
++/// which brings the touch screen up over the top one for a front end w/ touch_by_game; it goes
++/// away a few frames after the game stops calling this
++#[no_mangle]
++pub extern "C" fn zakuro_touch_popup_mark() {
++    TOUCH_POPUP_MARK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++}
++
+ /// for a recompiled game's own C patches: the pieces belong on screen this frame; they go away a
+ /// few frames after the game stops calling this
+ #[no_mangle]
+ pub extern "C" fn zakuro_screen_overlay_mark() {
+     zakuro_gpu::backend::SCREEN_OVERLAY_MARK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+ }
++
++/// the key that opens Zakuro's menu over a game, as a hint says it
++fn menu_key_name() -> String {
++    match frontend().and_then(|frontend| frontend.menu_key) {
++        Some(key) => format!("{key:?}"),
++        None => "Esc".to_owned(),
++    }
++}
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 0194f6b..6ce8d13 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -597,6 +597,8 @@ pub struct Settings {
+     pub room_port: u16,
+     /// a front end's own on/off options (crate::FrontendOption), by key
+     pub frontend: std::collections::BTreeMap<String, bool>,
++    /// a front end's key updates already made (Frontend::key_update), by name
++    pub key_updates: Vec<String>,
+ }
+ 
+ impl Default for Settings {
+@@ -637,6 +639,7 @@ impl Default for Settings {
+             room_name: String::new(),
+             room_port: zakuro_core::room::DEFAULT_PORT,
+             frontend: std::collections::BTreeMap::new(),
++            key_updates: Vec::new(),
+         }
+     }
+ }
+@@ -706,8 +709,36 @@ impl Settings {
+         zakuro_gpu::Stereo { mode: self.stereo.mode(), swap: self.swap_eyes }
+     }
+ 
+-    /// the saved settings, or the defaults when there are none
++    /// the saved settings, or the defaults when there are none, w/ the front end's key update made
+     pub fn load() -> Settings {
++        let mut settings = Settings::read();
++        if settings.update_keys() {
++            settings.save();
++        }
++        settings
++    }
++
++    /// moves the keys a front end's key update moves, once, each only if it's still on its old key;
++    /// whether it did anything
++    fn update_keys(&mut self) -> bool {
++        let Some((name, changes)) = crate::frontend().and_then(|frontend| frontend.key_update.clone()) else { return false };
++        if self.key_updates.contains(&name) {
++            return false;
++        }
++        for (button, old, new) in changes {
++            if let Some((_, key)) = self.keys.all_mut().into_iter().find(|(label, _)| *label == button) {
++                if *key == old {
++                    log::info!("the {button} button's key moves from {old:?} to {new:?}");
++                    *key = new;
++                }
++            }
++        }
++        self.key_updates.push(name);
++        true
++    }
++
++    /// the saved settings, or the defaults when there are none
++    fn read() -> Settings {
+         let Some(path) = path() else { return Settings::default() };
+         // a front end's first run starts from its own defaults
+         if !path.exists() {
+-- 
+2.35.1.windows.2
+
