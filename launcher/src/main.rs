@@ -39,17 +39,65 @@ top_shape = "wide16x9"
 integer_scale = false
 
 [keys]
-a = "Enter"
-b = "Escape"
+a = "KeyE"
+b = "KeyR"
+x = "KeyQ"
+y = "MouseLeft"
+l = "ShiftLeft"
+r = "MouseRight"
 start = "KeyP"
+select = "Backspace"
+up = "Digit1"
+right = "Digit2"
+down = "Digit3"
+left = "Digit4"
+circle_up = "KeyW"
+circle_left = "KeyA"
+circle_down = "KeyS"
+circle_right = "KeyD"
+zl = "KeyZ"
+zr = "KeyC"
+c_up = "KeyT"
+c_left = "KeyF"
+c_down = "KeyG"
+c_right = "KeyH"
 "#;
 
-/// the keyboard as the user asked (2026-12-09): Enter is A (select), Esc is B (back, quit), so Start
-/// moves to P (pause) and Zakuro's menu to F2; moved in saved settings too while still on the old keys
-fn key_update() -> (String, Vec<(String, zakuro::KeyCode, zakuro::KeyCode)>) {
-    use zakuro::KeyCode;
-    let changes = [("A", KeyCode::KeyX, KeyCode::Enter), ("B", KeyCode::KeyZ, KeyCode::Escape), ("Start", KeyCode::Enter, KeyCode::KeyP)];
-    ("rem3d enter select, esc back (2026-12-09)".to_owned(), changes.into_iter().map(|(button, old, new)| (button.to_owned(), old, new)).collect())
+/// bindings moved since players saved theirs, oldest first; each moves only while still on its old
+/// place (zakuro::KeyUpdate). Our menus take Enter / Space, Esc / Backspace and the arrows whatever
+/// these are, and so do the game's own menus on the touch screen (zakuro's menu keys)
+fn key_updates() -> Vec<zakuro::KeyUpdate> {
+    use zakuro::{Bind, KeyCode as K, MouseButton};
+    let key = |code: K| Bind::Key(code);
+    vec![
+        // the user, 2026-12-09: Enter selects, Esc goes back, so Start moved to P, Zakuro's menu to F2
+        zakuro::KeyUpdate::new(
+            "rem3d enter select, esc back (2026-12-09)",
+            &[("A", key(K::KeyX), key(K::Enter)), ("B", key(K::KeyZ), key(K::Escape)), ("Start", key(K::Enter), key(K::KeyP))],
+        ),
+        // the user, 2026-12-09 (mock 2_options o12): W A S D walk, the mouse buttons aim and shoot
+        zakuro::KeyUpdate::new(
+            "rem3d wasd and mouse (2026-12-09)",
+            &[
+                ("A", key(K::Enter), key(K::KeyE)),
+                ("B", key(K::Escape), key(K::KeyR)),
+                ("X", key(K::KeyS), key(K::KeyQ)),
+                ("Y", key(K::KeyA), Bind::Mouse(MouseButton::Left)),
+                ("L", key(K::KeyQ), key(K::ShiftLeft)),
+                ("R", key(K::KeyW), Bind::Mouse(MouseButton::Right)),
+                ("D-pad up", key(K::ArrowUp), key(K::Digit1)),
+                ("D-pad right", key(K::ArrowRight), key(K::Digit2)),
+                ("D-pad down", key(K::ArrowDown), key(K::Digit3)),
+                ("D-pad left", key(K::ArrowLeft), key(K::Digit4)),
+                ("Circle pad up", key(K::KeyI), key(K::KeyW)),
+                ("Circle pad left", key(K::KeyJ), key(K::KeyA)),
+                ("Circle pad down", key(K::KeyK), key(K::KeyS)),
+                ("Circle pad right", key(K::KeyL), key(K::KeyD)),
+                ("ZL", key(K::Digit1), key(K::KeyZ)),
+                ("ZR", key(K::Digit2), key(K::KeyC)),
+            ],
+        ),
+    ]
 }
 
 fn main() {
@@ -88,9 +136,9 @@ fn main() {
         background: std::env::var_os("REM3D_BACKGROUND").is_some_and(|value| value != "0"),
         // REM3D_PRESS: presses a test run makes by itself, "ms:button+button,..." (see zakuro's Frontend::script)
         script: std::env::var("REM3D_PRESS").ok().filter(|script| !script.is_empty()),
-        // Esc is the game's B (key_update), so Zakuro's menu is on F2 (and the controller's Home)
+        // Esc is the menus' Back, so Zakuro's menu is on F2 (and the controller's Home)
         menu_key: Some(zakuro::KeyCode::F2),
-        key_update: Some(key_update()),
+        key_updates: key_updates(),
     };
 
     // our own menus (M7), drawn from the game's files; without them the game's own stay

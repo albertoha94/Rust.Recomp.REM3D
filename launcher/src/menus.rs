@@ -30,6 +30,11 @@ use zakuro::Scheme;
 
 use crate::assets::{self, Font, Image};
 
+mod options;
+mod screens;
+
+use screens::Screens;
+
 // the palette, sampled from the game's menu art (30_menu tex_000)
 const ACCENT: [u8; 3] = [255, 127, 0];
 const ACCENT_HI: [u8; 3] = [255, 179, 77];
@@ -94,9 +99,20 @@ const NOTICE_TEXT: &str = "Control scheme changed.";
 /// every menu row is this tall, rows this far apart, on all the title's menus
 const ROW_H: f32 = 80.0;
 const ROW_STEP: f32 = 96.0;
-const PRESS_START_ROW: [f32; 4] = [960.0 - 420.0, 800.0, 840.0, ROW_H];
+/// the title's rows: one width and one first line for all its screens (the list's, clear of the
+/// logo above, the copyright line below w/ 3 rows)
+const ROW_W: f32 = 900.0;
+const ROW_Y0: f32 = 708.0;
 const OUTLINE_BAR: [f32; 4] = [208.0, 353.0, 100.0, 24.0];
 const COPYRIGHT: [f32; 4] = [6.0, 383.0, 306.0, 12.0];
+
+/// where the title's copyright line goes: bottom right, on the actions bar's line (the keyboard's
+/// bar, w/ WASD and the mouse, reaches past the middle), x y w h
+fn copyright_place() -> [f32; 4] {
+    let (cw, ch) = (COPYRIGHT[2] * 2.8, COPYRIGHT[3] * 2.8);
+    let bar_h = 18.0 * PT;
+    [1920.0 - 4.0 * PT - cw, 1080.0 - 4.0 * PT - bar_h + (bar_h - PT - ch) / 2.0, cw, ch]
+}
 // sprites in 50_option's tex_001 (128x128): the grey and orange buttons (mock optGreyBtn / optOrangeBtn)
 const GREY_BUTTON: [f32; 4] = [2.0, 64.0, 100.0, 23.0];
 const ORANGE_BUTTON: [f32; 4] = [2.0, 90.0, 100.0, 24.0];
@@ -125,6 +141,7 @@ pub struct Assets {
     option: Image,
     /// the quit dialog's texts: QUIT, Quit game?, Yes, No
     quit: [String; 4],
+    options: Option<options::OptionAssets>,
 }
 
 /// reads what the title menu needs from the extracted RomFS
@@ -147,6 +164,7 @@ pub fn load() -> Result<Assets, String> {
         option: assets::texture(&romfs.join("id_merce/50_option/tex/tex_001_ID_HQ.tex"))?,
         // restart_txt_02 is the game's own quit question, whatever its label says
         quit: [text("quit")?, text("restart_txt_02")?, text("yes")?, text("no")?],
+        options: Some(options::load(&romfs, &messages)?),
     })
 }
 
@@ -180,6 +198,12 @@ fn upload(ctx: &egui::Context, name: &str, image: &Image, options: TextureOption
 
 /// the title's menus, drawn while the game shows them
 pub struct TitleMenu {
+    options: options::OptionsMenu,
+    /// our title screens, fading in and out (PRESS START, NEW GAME / CONTINUE, the list)
+    screens: Screens<TitleScreen>,
+    /// what's under them (the copyright line, the scheme icon): in w/ the title's menus, out
+    /// when none shows, not between them
+    whole: screens::Fade,
     assets: Assets,
     textures: Option<Textures>,
     shown_mark: u32,
@@ -201,11 +225,17 @@ pub struct TitleMenu {
     /// the quit dialog while it's open, and the game's last ask for it
     dialog: Option<QuitDialog>,
     quit_ask: u32,
+    /// the options' page and cursor last frame, to tell who changed them
+    options_last: Option<(u32, u32)>,
 }
 
 impl TitleMenu {
-    pub fn new(assets: Assets) -> TitleMenu {
+    pub fn new(mut assets: Assets) -> TitleMenu {
+        let options = assets.options.take().expect("load() reads the options' files");
         TitleMenu {
+            options: options::OptionsMenu::new(options),
+            screens: Screens::default(),
+            whole: screens::Fade::default(),
             assets,
             textures: None,
             shown_mark: 0,
@@ -220,21 +250,30 @@ impl TitleMenu {
             scheme_changed: None,
             dialog: None,
             quit_ask: 0,
+            options_last: None,
         }
     }
 
-    /// draws the menu the game shows now, if it's one of ours
+    /// draws the menu the game shows now, if it's one of ours, and the ones still fading out
     pub fn paint(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         // the mouse, followed even while no menu of ours is up, so one sitting still where a menu
         // comes up doesn't count as moving there
         let mouse = self.mouse(ctx);
+        if self.options.showing(now) {
+            self.screens.hide(now);
+            self.whole.set(now, false);
+            self.paint_options(ctx, now, mouse);
+            return;
+        }
         let mark = zakuro::frontend_value(SLOT_TITLE_SHOWN);
         if mark != self.shown_mark {
             self.shown_mark = mark;
             self.shown_at = Some(now);
         }
-        let view = zakuro::frontend_value(SLOT_TITLE_VIEW);
+        // the view, and bit 8 while the game leaves it (overrides/menus.c title_drawn)
+        let slot = zakuro::frontend_value(SLOT_TITLE_VIEW);
+        let (view, leaving) = (slot & 0xFF, slot >> 8 & 1 != 0);
         let showing = mark != 0 && self.shown_at.is_some_and(|at| now - at < STALE) && view != 0;
         // a B on PRESS START or NEW GAME / CONTINUE asks to quit (overrides/menus.c): the dialog
         // opens on No, and the presses so far (the B that asked among them) are dropped; an ask
@@ -242,92 +281,125 @@ impl TitleMenu {
         let ask = zakuro::frontend_value(SLOT_QUIT_ASK);
         if ask != self.quit_ask {
             self.quit_ask = ask;
-            if showing && self.dialog.is_none() && view != VIEW_LIST {
+            if showing && !leaving && self.dialog.is_none() && view != VIEW_LIST {
                 self.dialog = Some(QuitDialog::new(now));
                 zakuro::take_menu_presses();
                 // the B that opened it sounds as B does in the title
                 play(SOUND_CANCEL);
             }
         }
-        if !showing {
+        self.whole.set(now, showing);
+        if showing {
+            let screen = TitleScreen { view, cursor: zakuro::frontend_value(SLOT_TITLE_CURSOR), entries: zakuro::frontend_value(SLOT_TITLE_ENTRIES) };
+            self.screens.show(now, view, screen, leaving);
+        } else {
+            self.screens.hide(now);
             // back later (from the options, say), it carries on: the scheme icon only comes up once
             self.last = (0, 0);
+        }
+        if !self.screens.any(now) && self.whole.opacity(now) == 0.0 {
             return;
         }
-        let cursor = zakuro::frontend_value(SLOT_TITLE_CURSOR);
-        let entries = zakuro::frontend_value(SLOT_TITLE_ENTRIES);
-        let rows = rows(view, entries);
-        if let Some(dialog) = &mut self.dialog {
-            let presses = zakuro::take_menu_presses();
-            let (space, backspace) = if ctx.egui_wants_keyboard_input() {
-                (false, false)
-            } else {
-                ctx.input(|i| (i.key_pressed(egui::Key::Space), i.key_pressed(egui::Key::Backspace)))
-            };
-            let over = mouse.at.and_then(|at| dialog_button_at(at));
-            let input = DialogInput {
-                left: presses.left,
-                right: presses.right,
-                confirm: presses.a || presses.start || space,
-                cancel: presses.b || backspace,
-                moved: mouse.moved,
-                over,
-                click: mouse.click,
-                rclick: mouse.rclick,
-            };
-            let (chosen, sounds) = dialog.step(input);
-            play(sounds);
-            if let Some(choice) = chosen {
-                dialog.closing = Some((now, choice));
-            }
-            // gone once it faded out; Yes quits then, w/ its sound started
-            if let Some((at, choice)) = dialog.closing {
-                if now - at >= DIALOG_FADE {
-                    if choice == Choice::Yes {
-                        zakuro::quit();
+        // input goes to the screen up now, none while the game leaves it
+        let active = self.screens.active().copied().filter(|_| showing);
+        let scheme = zakuro::input_scheme();
+        if let Some(TitleScreen { view, cursor, entries }) = active {
+            let rows = rows(view, entries);
+            if let Some(dialog) = &mut self.dialog {
+                // Space and Backspace are A and B in menus too (zakuro's menu keys)
+                let presses = zakuro::take_menu_presses();
+                let over = mouse.at.and_then(|at| dialog_button_at(at));
+                let input = DialogInput {
+                    left: presses.left,
+                    right: presses.right,
+                    confirm: presses.a || presses.start,
+                    cancel: presses.b,
+                    moved: mouse.moved,
+                    over,
+                    click: mouse.click,
+                    rclick: mouse.rclick,
+                };
+                let (chosen, sounds) = dialog.step(input);
+                play(sounds);
+                if let Some(choice) = chosen {
+                    dialog.closing = Some((now, choice));
+                }
+                // gone once it faded out; Yes quits then, w/ its sound started
+                if let Some((at, choice)) = dialog.closing {
+                    if now - at >= DIALOG_FADE {
+                        if choice == Choice::Yes {
+                            zakuro::quit();
+                        }
+                        self.dialog = None;
                     }
-                    self.dialog = None;
                 }
             }
-        }
-        zakuro::set_frontend_value(SLOT_DIALOG_OPEN, self.dialog.is_some() as u32);
-        // the menu under the dialog takes no mouse
-        let menu_mouse = if self.dialog.is_some() { Mouse { at: None, ..mouse } } else { mouse };
-        let (hover, press) = requests(&rows, view, cursor, menu_mouse);
-        if let Some(row) = hover {
-            zakuro::set_frontend_value(SLOT_MOUSE_ROW, view << 16 | (row as u32 + 1));
-        }
-        if let Some((press, row)) = press {
-            zakuro::set_frontend_value(SLOT_MOUSE_PRESS, view << 16 | press << 8 | row.map_or(0, |row| row as u32 + 1));
-        }
-        // Backspace is B here too (the handoff's backtrack): back on the list, quit on the others
-        if self.dialog.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Backspace)) && !ctx.egui_wants_keyboard_input() {
-            zakuro::set_frontend_value(SLOT_MOUSE_PRESS, view << 16 | PRESS_BACK << 8);
-        }
-        let target = hover.or(press.and_then(|(_, row)| row)).map(|row| (view, row as u32));
-        self.last_used.mouse(now, mouse, target);
-        if ctx.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))) {
-            self.last_used.key();
-        }
-        let scheme = zakuro::input_scheme();
-        if scheme == Scheme::Controller {
-            self.last_used.key();
+            zakuro::set_frontend_value(SLOT_DIALOG_OPEN, self.dialog.is_some() as u32);
+            // the menu under the dialog takes no mouse
+            let menu_mouse = if self.dialog.is_some() { Mouse { at: None, ..mouse } } else { mouse };
+            let (hover, press) = requests(&rows, view, cursor, menu_mouse);
+            if let Some(row) = hover {
+                zakuro::set_frontend_value(SLOT_MOUSE_ROW, view << 16 | (row as u32 + 1));
+            }
+            if let Some((press, row)) = press {
+                zakuro::set_frontend_value(SLOT_MOUSE_PRESS, view << 16 | press << 8 | row.map_or(0, |row| row as u32 + 1));
+            }
+            let target = hover.or(press.and_then(|(_, row)| row)).map(|row| (view, row as u32));
+            self.last_used.mouse(now, mouse, target);
+            if ctx.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))) {
+                self.last_used.key();
+            }
+            if scheme == Scheme::Controller {
+                self.last_used.key();
+            }
+            if self.appeared.is_none() {
+                self.appeared = Some(now);
+            } else if self.last != (0, 0) && self.last != (view, cursor) {
+                // a press moved the cursor or changed the menu
+                self.first_input.get_or_insert(now);
+                self.last_used.changed(now, self.last, (view, cursor));
+            }
+            self.last = (view, cursor);
         }
         if self.scheme.is_some_and(|was| was != scheme) {
             self.scheme_changed = Some(now);
         }
         self.scheme = Some(scheme);
-        if self.appeared.is_none() {
-            self.appeared = Some(now);
-        } else if self.last != (0, 0) && self.last != (view, cursor) {
-            // a press moved the cursor or changed the menu
-            self.first_input.get_or_insert(now);
-            self.last_used.changed(now, self.last, (view, cursor));
-        }
-        self.last = (view, cursor);
 
+        let textures = Self::textures(&mut self.textures, &self.assets, ctx);
         let assets = &self.assets;
-        let textures = self.textures.get_or_insert_with(|| Textures {
+        let canvas = Canvas::new(ctx);
+        let layers = self.screens.layers(now);
+        let total = self.whole.opacity(now);
+        // the copyright line, the game's sprite (it was on the touch screen), w/ the menus
+        let [cx, cy, cw, ch] = copyright_place();
+        canvas.faded(total).sprite_halo(&textures.atlas, COPYRIGHT, cx, cy, cw, ch, 0.9);
+        // the screens, the ones going under the one coming
+        for &(screen, opacity) in &layers {
+            draw_title_screen(&canvas.faded(opacity), textures, assets, screen);
+        }
+        // the quit dialog over the dimmed title (mock 6_quit qa)
+        if let Some(dialog) = &self.dialog {
+            // the dim and the dialog fade in and out together; the bar switches to the dialog's
+            let faded = canvas.faded(dialog.opacity(now) * total);
+            faded.fill(0.0, 0.0, 1920.0, 1080.0, rgba(BLACK, DIALOG_DIM));
+            faded.quit_dialog(textures, &assets.quit, dialog.focus);
+            canvas.faded(total).actions(textures, &dialog_actions(scheme));
+        } else {
+            for &(screen, opacity) in &layers {
+                canvas.faded(opacity).actions(textures, &actions(screen.view, scheme));
+            }
+        }
+        // the scheme icon, from the first frame until a moment after the first press
+        let steady = self.first_input.is_none_or(|at| now - at < SCHEME_ICON_AFTER_INPUT);
+        scheme_notice(&canvas.faded(total), textures, now, scheme, self.scheme_changed, steady);
+        let fresh = self.shown_at.is_some_and(|at| now - at < POINTER_FRESH);
+        pointer(ctx, &canvas, mouse, fresh, self.last_used.mouse);
+    }
+
+    /// the game's textures, uploaded the first time
+    fn textures<'a>(textures: &'a mut Option<Textures>, assets: &Assets, ctx: &egui::Context) -> &'a Textures {
+        textures.get_or_insert_with(|| Textures {
             atlas: upload(ctx, "rem3d menu atlas", &assets.atlas, TextureOptions::LINEAR),
             opt: FontTex {
                 texture: upload(ctx, "rem3d OpticalA", &assets.opt.0, TextureOptions::NEAREST),
@@ -342,76 +414,68 @@ impl TitleMenu {
             controller: upload(ctx, "rem3d controller", &controller_image(), TextureOptions::LINEAR),
             keyboard: upload(ctx, "rem3d keyboard", &keyboard_image(), TextureOptions::LINEAR),
             option: upload(ctx, "rem3d option atlas", &assets.option, TextureOptions::LINEAR),
-        });
+        })
+    }
 
-        let mut canvas = Canvas::new(ctx);
-        // the copyright line, the game's sprite (it was on the touch screen)
-        let (cw, ch) = (COPYRIGHT[2] * 3.2, COPYRIGHT[3] * 3.2);
-        canvas.sprite_halo(&textures.atlas, COPYRIGHT, 960.0 - cw / 2.0, 1032.0, cw, ch, 0.9);
-        let items: &[String] = match view {
-            VIEW_PRESS_START => std::slice::from_ref(&assets.press_start),
-            VIEW_NEW_GAME => &assets.new_game,
-            _ => &assets.list,
-        };
-        if !rows.is_empty() {
-            let [x, y, w, h] = rows[(cursor as usize).min(rows.len() - 1)];
-            canvas.hilite(&textures.atlas, x, y, w, h);
-            for (item, &[_, y, _, h]) in items.iter().zip(&rows) {
-                canvas.entry(&textures.opt, item, y, h);
-            }
-            canvas.selbox(x, y, w, h);
+    /// the options while the game shows them (options.rs), w/ the pointer and the scheme notice
+    fn paint_options(&mut self, ctx: &egui::Context, now: Instant, mouse: Mouse) {
+        let scheme = zakuro::input_scheme();
+        if self.scheme.is_some_and(|was| was != scheme) {
+            self.scheme_changed = Some(now);
         }
-        // the quit dialog over the dimmed title (mock 6_quit qa)
-        if let Some(dialog) = &self.dialog {
-            // the dim and the dialog fade in and out together; the bar switches to the dialog's
-            let opacity = dialog.opacity(now);
-            canvas.painter.set_opacity(opacity);
-            canvas.fill(0.0, 0.0, 1920.0, 1080.0, rgba(BLACK, DIALOG_DIM));
-            canvas.quit_dialog(textures, &assets.quit, dialog.focus);
-            canvas.painter.set_opacity(1.0);
-            canvas.actions(textures, &dialog_actions(scheme));
-        } else if !rows.is_empty() {
-            canvas.actions(textures, &actions(view, scheme));
+        self.scheme = Some(scheme);
+        let textures = Self::textures(&mut self.textures, &self.assets, ctx);
+        let canvas = Canvas::new(ctx);
+        // the title's menu, held through the game's pick, fades out under the options coming
+        let under = self.whole.opacity(now);
+        if under > 0.0 {
+            let [cx, cy, cw, ch] = copyright_place();
+            canvas.faded(under).sprite_halo(&textures.atlas, COPYRIGHT, cx, cy, cw, ch, 0.9);
         }
-        // the scheme icon, from the first frame until a moment after the first press; again w/
-        // the notice when the scheme changes, flashing at first, then fading out
-        let icon = if scheme == Scheme::Controller { &textures.controller } else { &textures.keyboard };
-        match self.scheme_changed.map(|at| now - at).filter(|&since| since < NOTICE_SHOWN + NOTICE_FADE) {
-            Some(since) => {
-                let fade = if since > NOTICE_SHOWN { 1.0 - (since - NOTICE_SHOWN).as_secs_f32() / NOTICE_FADE.as_secs_f32() } else { 1.0 };
-                // 25-100 %, 2.5 times a second
-                let flash = if since < NOTICE_FLASH { 0.625 + 0.375 * (since.as_secs_f32() * 2.5 * std::f32::consts::TAU).cos() } else { 1.0 };
-                canvas.scheme_icon(icon, fade, flash);
-                canvas.notice(&textures.eng, NOTICE_TEXT, fade);
-            }
-            None if self.first_input.is_none_or(|at| now - at < SCHEME_ICON_AFTER_INPUT) => canvas.scheme_icon(icon, 1.0, 1.0),
-            None => {}
+        for (screen, opacity) in self.screens.layers(now) {
+            draw_title_screen(&canvas.faded(opacity), textures, &self.assets, screen);
+            canvas.faded(opacity).actions(textures, &actions(screen.view, scheme));
         }
-        // over our menu the only pointer is ours: the OS cursor hides, ours shows at the mouse
-        // while it was used last; the OS cursor is back by itself when we stop hiding it (our
-        // menu gone, the game paused under zakuro's menu, over zakuro's windows: mouse() has no
-        // position there)
-        if let Some(at) = mouse.at.filter(|_| self.shown_at.is_some_and(|at| now - at < POINTER_FRESH)) {
-            ctx.set_cursor_icon(CursorIcon::None);
-            if self.last_used.mouse {
-                canvas.pointer(at.x, at.y);
+        let Some(view) = self.options.paint(ctx, &canvas, textures, now, mouse, scheme) else { return };
+        // the pointer: the mouse's while it moved last; a change it didn't ask for (a key, the
+        // controller) hides it
+        self.last_used.mouse(now, mouse, None);
+        if mouse.moved || mouse.click || mouse.rclick || mouse.pressed || mouse.wheel != 0 {
+            self.last_used.target = Some(view.key());
+        }
+        if scheme == Scheme::Controller || ctx.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))) {
+            self.last_used.key();
+        }
+        if let Some(last) = self.options_last.replace(view.key()) {
+            if last != view.key() && self.last_used.target != Some(view.key()) && !self.last_used.at.is_some_and(|at| now - at < MOUSE_DOING) {
+                self.last_used.key();
             }
         }
+        scheme_notice(&canvas, textures, now, scheme, self.scheme_changed, false);
+        pointer(ctx, &canvas, mouse, self.options.fresh(now, POINTER_FRESH), self.last_used.mouse);
     }
 
     /// the mouse this frame, in 1080p units: the window's, or a test run's
     fn mouse(&mut self, ctx: &egui::Context) -> Mouse {
         let canvas = Canvas::new(ctx);
         // over Zakuro's own windows the mouse is theirs
-        let (at, click, rclick) = if ctx.egui_wants_pointer_input() {
-            (None, false, false)
+        let mut mouse = if ctx.egui_wants_pointer_input() {
+            Mouse::default()
         } else {
-            ctx.input(|i| {
-                (i.pointer.latest_pos(), i.pointer.button_clicked(PointerButton::Primary), i.pointer.button_clicked(PointerButton::Secondary))
+            ctx.input(|i| Mouse {
+                at: i.pointer.latest_pos(),
+                moved: false,
+                click: i.pointer.button_clicked(PointerButton::Primary),
+                rclick: i.pointer.button_clicked(PointerButton::Secondary),
+                pressed: i.pointer.primary_pressed(),
+                down: i.pointer.primary_down(),
+                released: i.pointer.primary_released(),
+                wheel: i.raw.events.iter().map(|event| match event { egui::Event::MouseWheel { delta, .. } => delta.y.signum() as i32, _ => 0 }).sum(),
             })
         };
-        let at = at.map(|p| canvas.unit(p));
-        let mut mouse = Mouse { at, moved: at.is_some() && at != self.pointer, click, rclick };
+        let at = mouse.at.map(|p| canvas.unit(p));
+        mouse.at = at;
+        mouse.moved = at.is_some() && at != self.pointer;
         self.pointer = at;
         if let Some(scripted) = self.script.due() {
             if scripted.moved || scripted.click || scripted.rclick {
@@ -420,6 +484,35 @@ impl TitleMenu {
             mouse = scripted;
         }
         mouse
+    }
+}
+
+/// handoff 5: the scheme icon (steady: shown w/o a change, as the title does at first) and, after
+/// a change, the notice w/ the icon flashing, then fading out
+fn scheme_notice(canvas: &Canvas, textures: &Textures, now: Instant, scheme: Scheme, changed: Option<Instant>, steady: bool) {
+    let icon = if scheme == Scheme::Controller { &textures.controller } else { &textures.keyboard };
+    match changed.map(|at| now - at).filter(|&since| since < NOTICE_SHOWN + NOTICE_FADE) {
+        Some(since) => {
+            let fade = if since > NOTICE_SHOWN { 1.0 - (since - NOTICE_SHOWN).as_secs_f32() / NOTICE_FADE.as_secs_f32() } else { 1.0 };
+            // 25-100 %, 2.5 times a second
+            let flash = if since < NOTICE_FLASH { 0.625 + 0.375 * (since.as_secs_f32() * 2.5 * std::f32::consts::TAU).cos() } else { 1.0 };
+            canvas.scheme_icon(icon, fade, flash);
+            canvas.notice(&textures.eng, NOTICE_TEXT, fade);
+        }
+        None if steady => canvas.scheme_icon(icon, 1.0, 1.0),
+        None => {}
+    }
+}
+
+/// over our menus the only pointer is ours: the OS cursor hides, ours shows at the mouse while it
+/// was used last; the OS cursor is back by itself when we stop hiding it (our menu gone, the game
+/// paused under zakuro's menu, over zakuro's windows: mouse() has no position there)
+fn pointer(ctx: &egui::Context, canvas: &Canvas, mouse: Mouse, fresh: bool, mouse_last: bool) {
+    if let Some(at) = mouse.at.filter(|_| fresh) {
+        ctx.set_cursor_icon(CursorIcon::None);
+        if mouse_last {
+            canvas.pointer(at.x, at.y);
+        }
     }
 }
 
@@ -475,6 +568,12 @@ struct Mouse {
     moved: bool,
     click: bool,
     rclick: bool,
+    /// the left button went down, is down, came up this frame
+    pressed: bool,
+    down: bool,
+    released: bool,
+    /// wheel notches, up positive
+    wheel: i32,
 }
 
 /// the quit dialog's buttons
@@ -579,46 +678,112 @@ fn dialog_button_at(at: Pos2) -> Option<Choice> {
     dialog_buttons().into_iter().find(|(_, [x, y, w, h])| at.x >= *x && at.x < x + w && at.y >= *y && at.y < y + h).map(|(choice, _)| choice)
 }
 
-/// the dialog's actions bar: Select and Back
+/// the dialog's actions bar: Select and Back; on the keyboard also the circle pad's keys (WASD)
+/// moving the focus and the mouse's clicks
 fn dialog_actions(scheme: Scheme) -> Vec<(Prompt, &'static str)> {
-    [("A", "Select"), ("B", "Back")]
-        .into_iter()
-        .map(|(button, label)| {
-            let prompt = match scheme {
-                Scheme::Controller => Prompt::Button(button),
-                Scheme::Keyboard => Prompt::Key(key_name(button)),
-            };
-            (prompt, label)
-        })
-        .collect()
+    match scheme {
+        Scheme::Controller => vec![(menu_prompt("A", scheme), "Select"), (menu_prompt("B", scheme), "Back")],
+        Scheme::Keyboard => vec![(circle_keys(), "Move"), (keys(&["Enter", MOUSE_CLICK]), "Select"), (keys(&["Esc", MOUSE_RCLICK]), "Back")],
+    }
+}
+
+// the mouse on the actions bar, as keycaps (the game's art has no mouse glyphs): what each does
+// in our menus
+const MOUSE_CLICK: &str = "Click";
+const MOUSE_RCLICK: &str = "R-Click";
+const MOUSE_DRAG: &str = "Drag";
+const MOUSE_WHEEL: &str = "Wheel";
+
+/// keycaps side by side, one alone as a key
+fn keys(names: &[&str]) -> Prompt {
+    match names {
+        [one] => Prompt::Key((*one).to_owned()),
+        _ => Prompt::Keys(names.iter().map(|name| (*name).to_owned()).collect()),
+    }
+}
+
+/// the circle pad's keys (in menus they're the D-pad too): one keycap "WASD" when they're four
+/// letters, else a keycap each, up left down right
+fn circle_keys() -> Prompt {
+    let names = ["Circle pad up", "Circle pad left", "Circle pad down", "Circle pad right"].map(key_name);
+    if names.iter().all(|name| name.chars().count() == 1) {
+        Prompt::Key(names.concat())
+    } else {
+        Prompt::Keys(names.into())
+    }
 }
 
 /// a prompt on the actions bar: a controller button or a key
 #[derive(Clone, Debug, PartialEq)]
 enum Prompt {
+    /// a controller button: a disc for a face button's letter, a pill for LB / RB and the like
     Button(&'static str),
     Key(String),
+    /// keys side by side (Left Right: change)
+    Keys(Vec<String>),
+    /// the D-pad's left and right
+    DPadLeftRight,
+}
+
+/// the Xbox name of the controller button a console button is on (zakuro's bindings)
+fn pad_letter(button: &str) -> &'static str {
+    match zakuro::console_pad_button(button).as_deref() {
+        Some("South") => "A",
+        Some("East") => "B",
+        Some("West") => "X",
+        Some("North") => "Y",
+        Some("LeftTrigger") => "LB",
+        Some("RightTrigger") => "RB",
+        Some("LeftTrigger2") => "LT",
+        Some("RightTrigger2") => "RT",
+        Some("Select") => "View",
+        Some("Start") => "Menu",
+        Some("LeftThumb") => "LS",
+        Some("RightThumb") => "RS",
+        _ => match button {
+            // w/o zakuro's bindings (tests), its defaults
+            "A" => "B",
+            "B" => "A",
+            "X" => "Y",
+            "Y" => "X",
+            "L" => "LB",
+            "R" => "RB",
+            _ => "?",
+        },
+    }
 }
 
 /// the actions bar of a view, for the scheme in use: B quits on PRESS START and NEW GAME /
-/// CONTINUE, goes back on the list; keys are the ones zakuro has the console's buttons on
+/// CONTINUE, goes back on the list; on the keyboard the menus' own keys, Enter and Esc (zakuro's
+/// menu keys, whatever the game's bindings), w/ what else works there: the circle pad's keys
+/// (WASD) move on the rows, a left click chooses, a right click goes back on the list (it never
+/// quits). Always in the same order: Move, Select / Start, Back / Quit
 fn actions(view: u32, scheme: Scheme) -> Vec<(Prompt, &'static str)> {
     let (first, second) = match view {
-        // A starts too there (zakuro_menu_input_mark flag 1), and A is on Enter
-        VIEW_PRESS_START => (("A", "A", "Start"), ("B", "B", "Quit")),
-        VIEW_NEW_GAME => (("A", "A", "Select"), ("B", "B", "Quit")),
-        _ => (("A", "A", "Select"), ("B", "B", "Back")),
+        // A starts too there (zakuro_menu_input_mark flag 1)
+        VIEW_PRESS_START => ("Start", "Quit"),
+        VIEW_NEW_GAME => ("Select", "Quit"),
+        _ => ("Select", "Back"),
     };
-    [first, second]
-        .into_iter()
-        .map(|(button, console, label)| {
-            let prompt = match scheme {
-                Scheme::Controller => Prompt::Button(button),
-                Scheme::Keyboard => Prompt::Key(key_name(console)),
-            };
-            (prompt, label)
-        })
-        .collect()
+    if scheme == Scheme::Controller {
+        return [(menu_prompt("A", scheme), first), (menu_prompt("B", scheme), second)].into();
+    }
+    let mut bar = Vec::new();
+    if view != VIEW_PRESS_START {
+        bar.push((circle_keys(), "Move"));
+    }
+    bar.push((keys(&["Enter", MOUSE_CLICK]), first));
+    bar.push((if view == VIEW_LIST { keys(&["Esc", MOUSE_RCLICK]) } else { keys(&["Esc"]) }, second));
+    bar
+}
+
+/// a menu's A or B: the controller's, or the menus' fixed key (Enter, Esc)
+fn menu_prompt(button: &'static str, scheme: Scheme) -> Prompt {
+    match (scheme, button) {
+        (Scheme::Controller, _) => Prompt::Button(button),
+        (Scheme::Keyboard, "A") => Prompt::Key("Enter".into()),
+        (Scheme::Keyboard, _) => Prompt::Key("Esc".into()),
+    }
 }
 
 /// the key a console button is on, as a keycap says it
@@ -626,21 +791,51 @@ fn key_name(button: &str) -> String {
     let name = zakuro::console_key_name(button).unwrap_or_else(|| button.to_owned());
     match name.as_str() {
         "Escape" => "Esc".to_owned(),
-        "Backspace" => "Back".to_owned(),
+        "ShiftLeft" | "ShiftRight" => "Shift".to_owned(),
+        "ControlLeft" | "ControlRight" => "Ctrl".to_owned(),
+        "AltLeft" | "AltRight" => "Alt".to_owned(),
         _ => name,
     }
 }
 
-/// the rows of a view, x y w h in 1080p units, as drawn
+/// the rows of a view, x y w h in 1080p units, as drawn: every title screen has the same rows
+/// from the same first line (PRESS START on it too), so they line up from one to the next
 fn rows(view: u32, entries: u32) -> Vec<[f32; 4]> {
-    let (count, y0, w) = match view {
-        VIEW_PRESS_START => return vec![PRESS_START_ROW],
-        VIEW_NEW_GAME => (2, 790.0, 760.0),
-        VIEW_LIST => (3, 708.0, 900.0),
+    let count = match view {
+        VIEW_PRESS_START => 1,
+        VIEW_NEW_GAME => 2,
+        VIEW_LIST => 3,
         _ => return Vec::new(),
     };
     let n = (entries as usize).clamp(1, count);
-    (0..n).map(|i| [960.0 - w / 2.0, y0 + i as f32 * ROW_STEP, w, ROW_H]).collect()
+    (0..n).map(|i| [960.0 - ROW_W / 2.0, ROW_Y0 + i as f32 * ROW_STEP, ROW_W, ROW_H]).collect()
+}
+
+/// what a title screen draws from
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TitleScreen {
+    view: u32,
+    cursor: u32,
+    entries: u32,
+}
+
+/// a title screen's rows: the highlight, the entries, the selection box
+fn draw_title_screen(canvas: &Canvas, textures: &Textures, assets: &Assets, screen: TitleScreen) {
+    let rows = rows(screen.view, screen.entries);
+    if rows.is_empty() {
+        return;
+    }
+    let items: &[String] = match screen.view {
+        VIEW_PRESS_START => std::slice::from_ref(&assets.press_start),
+        VIEW_NEW_GAME => &assets.new_game,
+        _ => &assets.list,
+    };
+    let [x, y, w, h] = rows[(screen.cursor as usize).min(rows.len() - 1)];
+    canvas.hilite(&textures.atlas, x, y, w, h);
+    for (item, &[_, y, _, h]) in items.iter().zip(&rows) {
+        canvas.entry(&textures.opt, item, y, h);
+    }
+    canvas.selbox(x, y, w, h);
 }
 
 /// which row a point's on, none between or beside them
@@ -669,11 +864,14 @@ fn requests(rows: &[[f32; 4]], view: u32, cursor: u32, mouse: Mouse) -> (Option<
 }
 
 /// mouse events a test run makes by itself, read from REM3D_PRESS beside zakuro's presses:
-/// "ms:move=XxY" (1080p units), "ms:click", "ms:rclick", joinable w/ + ("ms:move=960x840+click")
+/// "ms:move=XxY" (1080p units), "ms:click", "ms:rclick", "ms:mdown" / "ms:mup" (the left button
+/// held, for drags; not "down" / "up": zakuro reads the same script, those are its D-pad), "ms:wheel=1" (up; -1 down), joinable w/ + ("ms:move=960x840+click")
 struct MouseScript {
     started: Instant,
     events: Vec<(u64, Mouse)>,
     at: Option<Pos2>,
+    /// the left button held ("mdown" ... "mup")
+    down: bool,
 }
 
 impl MouseScript {
@@ -695,6 +893,12 @@ impl MouseScript {
                     (event.click, any) = (true, true);
                 } else if part == "rclick" {
                     (event.rclick, any) = (true, true);
+                } else if part == "mdown" {
+                    (event.pressed, event.down, any) = (true, true, true);
+                } else if part == "mup" {
+                    (event.released, any) = (true, true);
+                } else if let Some(notches) = part.strip_prefix("wheel=").and_then(|n| n.parse::<i32>().ok()) {
+                    (event.wheel, any) = (notches, true);
                 }
             }
             if any {
@@ -702,7 +906,7 @@ impl MouseScript {
             }
         }
         events.sort_by_key(|&(ms, _)| ms);
-        MouseScript { started: Instant::now(), events, at: None }
+        MouseScript { started: Instant::now(), events, at: None, down: false }
     }
 
     /// the scripted mouse this frame, once it has made a move; events come due once each
@@ -711,7 +915,7 @@ impl MouseScript {
             return None;
         }
         let now = self.started.elapsed().as_millis() as u64;
-        let mut mouse = Mouse { at: self.at, ..Mouse::default() };
+        let mut mouse = Mouse { at: self.at, down: self.down, ..Mouse::default() };
         while self.events.first().is_some_and(|&(ms, _)| ms <= now) {
             let (_, event) = self.events.remove(0);
             if event.at.is_some() {
@@ -720,13 +924,22 @@ impl MouseScript {
             }
             mouse.click |= event.click;
             mouse.rclick |= event.rclick;
+            mouse.pressed |= event.pressed;
+            mouse.down |= event.pressed;
+            mouse.released |= event.released;
+            if event.released {
+                mouse.down = false;
+            }
+            mouse.wheel += event.wheel;
         }
         self.at = mouse.at;
+        self.down = mouse.down;
         self.at.map(|_| mouse)
     }
 }
 
 /// 1920x1080 units fitted to the window, centred
+#[derive(Clone)]
 struct Canvas {
     painter: egui::Painter,
     origin: Pos2,
@@ -746,6 +959,13 @@ impl Canvas {
         let origin = Pos2::new(screen.center().x - 960.0 * k, screen.center().y - 540.0 * k);
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("rem3d menus")));
         Canvas { painter, origin, k }
+    }
+
+    /// the same canvas drawing w/ its opacity times this
+    fn faded(&self, opacity: f32) -> Canvas {
+        let mut canvas = self.clone();
+        canvas.painter.multiply_opacity(opacity);
+        canvas
     }
 
     fn rect(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -892,21 +1112,54 @@ impl Canvas {
         self.painter.add(Shape::line(edge, Stroke::new(2.0 * self.k, Color32::from_rgba_unmultiplied(255, 250, 235, 140))));
     }
 
-    /// handoff 6.2: a button's prompt, a 13-point disc with its letter in OpticalA
-    fn prompt(&self, font: &FontTex, letter: &str, x: f32, y: f32) -> f32 {
-        let size = 13.0 * PT;
+    /// handoff 6.2: a button's prompt, a 13-point disc with its letter in OpticalA (a pill for LB
+    /// and the like), at any size at any size: a disc for a letter, a pill (LB, RB...) for longer names
+    fn prompt_sized(&self, textures: &Textures, letter: &str, x: f32, y: f32, size: f32) -> f32 {
+        self.prompt_font(&textures.opt, letter, x, y, size)
+    }
+
+    fn prompt_font(&self, font: &FontTex, letter: &str, x: f32, y: f32, size: f32) -> f32 {
         let border = (size / 13.0).max(2.0);
+        let scale = if size >= 36.0 { 2.0 } else { 1.5 };
+        if letter.chars().count() > 1 {
+            let w = (size * 1.45).max(font.font.width(letter) * scale + size * 0.5);
+            let r = (size * 0.3 * self.k).round().clamp(0.0, 255.0) as u8;
+            let rect = self.rect(x, y + size * 0.08, w, size * 0.84);
+            self.painter.rect(rect, r, rgba(FACE, 1.0), Stroke::new(2.0 * self.k, rgba(ACCENT_HI, 1.0)), egui::StrokeKind::Inside);
+            self.text(font, letter, x + w / 2.0 + 1.0, y + (size - 16.0 * scale) / 2.0 + 1.0, scale, rgba(ACCENT_HI, 1.0), Align::Center, false, false);
+            return w;
+        }
         let r = size / 2.0;
         self.painter.circle(self.pos(x + r, y + r), (r - border / 2.0) * self.k, rgba(INK, 1.0), Stroke::new(border * self.k, rgba(ACCENT_HI, 1.0)));
-        self.text(font, letter, x + r + 1.0, y + (size - 32.0) / 2.0 + 2.0, 2.0, rgba(ACCENT_HI, 1.0), Align::Center, false, false);
+        self.text(font, letter, x + r + 1.0, y + (size - 16.0 * scale) / 2.0 + scale, scale, rgba(ACCENT_HI, 1.0), Align::Center, false, false);
         size
+    }
+
+    /// any prompt at the actions bar's size; its width
+    fn prompt_any(&self, textures: &Textures, prompt: &Prompt, x: f32, y: f32) -> f32 {
+        let size = 13.0 * PT;
+        match prompt {
+            Prompt::Button(letter) => self.prompt_sized(textures, letter, x, y, size),
+            Prompt::Key(name) => self.keycap(&textures.eng, name, x, y),
+            Prompt::Keys(names) => {
+                let mut w = -PT;
+                for name in names {
+                    w += PT + self.keycap(&textures.eng, name, x + w + PT, y);
+                }
+                w
+            }
+            Prompt::DPadLeftRight => self.dpad(x, y, size, "leftright"),
+        }
     }
 
     /// handoff 6.2: a key's prompt, a rounded key w/ an ACCENT_HI to ACCENT rim, a FACE to INK face
     /// and its name in the accent, 13 points high, at least as wide; its width
     fn keycap(&self, font: &FontTex, name: &str, x: f32, y: f32) -> f32 {
-        let size = 13.0 * PT;
-        let scale = 2.0;
+        self.keycap_sized(font, name, x, y, 13.0 * PT, 2.0)
+    }
+
+    /// a keycap at any size and text scale; its width
+    fn keycap_sized(&self, font: &FontTex, name: &str, x: f32, y: f32, size: f32, scale: f32) -> f32 {
         let w = (font.font.width(name) * scale + 8.0 * PT).max(size);
         let rim = (size / 13.0).max(2.0);
         let radius = 3.0 * PT;
@@ -929,9 +1182,12 @@ impl Canvas {
     fn actions(&self, textures: &Textures, actions: &[(Prompt, &str)]) {
         let (h, pad, label_scale) = (18.0 * PT, 6.0 * PT, 2.5);
         let disc = 13.0 * PT;
+        let key = |name: &str| (textures.eng.font.width(name) * 2.0 + 8.0 * PT).max(disc);
         let width = |prompt: &Prompt| match prompt {
-            Prompt::Button(_) => disc,
-            Prompt::Key(name) => (textures.eng.font.width(name) * 2.0 + 8.0 * PT).max(disc),
+            Prompt::Button(letter) if letter.chars().count() > 1 => (disc * 1.45).max(textures.opt.font.width(letter) * 2.0 + disc * 0.5),
+            Prompt::Button(_) | Prompt::DPadLeftRight => disc,
+            Prompt::Key(name) => key(name),
+            Prompt::Keys(names) => names.iter().map(|name| key(name) + PT).sum::<f32>() - PT,
         };
         let mut w = pad;
         let mut parts = Vec::new();
@@ -945,10 +1201,7 @@ impl Canvas {
         self.fill(x, y + h - PT, w, PT, rgba(ACCENT_HI, 1.0));
         for (prompt, label, at) in parts {
             let top = y + (h - PT - disc) / 2.0;
-            let pw = match prompt {
-                Prompt::Button(letter) => self.prompt(&textures.opt, letter, x + at, top),
-                Prompt::Key(name) => self.keycap(&textures.eng, name, x + at, top),
-            };
+            let pw = self.prompt_any(textures, prompt, x + at, top);
             let top = y + (h - PT - 16.0 * label_scale) / 2.0 + 2.0;
             self.text(&textures.eng, label, x + at + pw + 3.0 * PT, top, label_scale, rgba(WHITE, 1.0), Align::Left, true, false);
         }
@@ -1186,6 +1439,25 @@ mod tests {
     }
 
     #[test]
+    fn every_title_screen_has_the_same_rows() {
+        // PRESS START, NEW GAME / CONTINUE (1 or 2 entries) and the list (2 or 3): one width,
+        // one height, one first line, so switching screens moves no row and no selection box
+        let screens = [(VIEW_PRESS_START, 1), (VIEW_NEW_GAME, 1), (VIEW_NEW_GAME, 2), (VIEW_LIST, 2), (VIEW_LIST, 3)];
+        let all: Vec<Vec<[f32; 4]>> = screens.iter().map(|&(view, entries)| rows(view, entries)).collect();
+        for (rows, &(_, entries)) in all.iter().zip(&screens) {
+            assert_eq!(rows.len(), entries as usize);
+            for (i, row) in rows.iter().enumerate() {
+                assert_eq!(*row, all[4][i], "row {i} lines up w/ the list's");
+            }
+            // clear of the logo (its foot ~665) and the copyright line / actions bar (from 1014)
+            assert!(rows[0][1] >= 690.0 && rows.last().map(|r| r[1] + r[3]).unwrap() <= 1000.0);
+            assert!(copyright_place()[1] >= 1014.0 && copyright_place()[0] > 1000.0);
+        }
+        assert_eq!(rows(VIEW_PRESS_START, 1)[0], [510.0, 708.0, 900.0, ROW_H]);
+        assert!(rows(0, 3).is_empty());
+    }
+
+    #[test]
     fn rows_hit_only_inside() {
         let list = rows(VIEW_LIST, 3);
         assert_eq!(list.len(), 3);
@@ -1231,10 +1503,10 @@ mod tests {
         assert_eq!(requests(&list, VIEW_LIST, 0, click(100.0, 100.0)), (None, None));
         assert_eq!(requests(&list, VIEW_LIST, 0, rclick(100.0, 100.0)), (None, None));
         let start = rows(VIEW_PRESS_START, 1);
-        assert_eq!(requests(&start, VIEW_PRESS_START, 0, click(545.0, 810.0)), (None, Some((PRESS_START, None))));
-        assert_eq!(requests(&start, VIEW_PRESS_START, 0, Mouse { moved: true, ..click(1375.0, 870.0) }), (None, Some((PRESS_START, None))));
-        assert_eq!(requests(&start, VIEW_PRESS_START, 0, rclick(960.0, 840.0)), (None, None));
-        assert_eq!(requests(&start, VIEW_PRESS_START, 0, click(960.0, 700.0)), (None, None));
+        assert_eq!(requests(&start, VIEW_PRESS_START, 0, click(515.0, 720.0)), (None, Some((PRESS_START, None))));
+        assert_eq!(requests(&start, VIEW_PRESS_START, 0, Mouse { moved: true, ..click(1405.0, 785.0) }), (None, Some((PRESS_START, None))));
+        assert_eq!(requests(&start, VIEW_PRESS_START, 0, rclick(960.0, 750.0)), (None, None));
+        assert_eq!(requests(&start, VIEW_PRESS_START, 0, click(960.0, 800.0)), (None, None));
     }
 
     #[test]
@@ -1274,10 +1546,16 @@ mod tests {
         assert_eq!(pad, vec![(Prompt::Button("A"), "Select"), (Prompt::Button("B"), "Quit")]);
         assert_eq!(actions(VIEW_LIST, Scheme::Controller)[1], (Prompt::Button("B"), "Back"));
         assert_eq!(actions(VIEW_PRESS_START, Scheme::Controller), vec![(Prompt::Button("A"), "Start"), (Prompt::Button("B"), "Quit")]);
-        // w/o zakuro running there are no bindings: the console's names stand in
-        let keys = actions(VIEW_PRESS_START, Scheme::Keyboard);
-        assert!(matches!(&keys[0].0, Prompt::Key(_)));
-        assert_eq!(keys[1].1, "Quit");
+        // the keyboard: the menus' own keys, whatever the game's bindings, and the mouse's clicks
+        let bar = actions(VIEW_PRESS_START, Scheme::Keyboard);
+        assert_eq!(bar, vec![(keys(&["Enter", MOUSE_CLICK]), "Start"), (Prompt::Key("Esc".into()), "Quit")]);
+        // the circle pad's keys move on the rows; a right click goes back on the list, never quits
+        let labels = |bar: Vec<(Prompt, &'static str)>| bar.into_iter().map(|(_, label)| label).collect::<Vec<_>>();
+        assert_eq!(labels(actions(VIEW_NEW_GAME, Scheme::Keyboard)), ["Move", "Select", "Quit"]);
+        assert_eq!(actions(VIEW_NEW_GAME, Scheme::Keyboard)[2].0, Prompt::Key("Esc".into()));
+        assert_eq!(actions(VIEW_LIST, Scheme::Keyboard)[2].0, keys(&["Esc", MOUSE_RCLICK]));
+        assert_eq!(dialog_actions(Scheme::Keyboard)[2], (keys(&["Esc", MOUSE_RCLICK]), "Back"));
+        assert_eq!(labels(dialog_actions(Scheme::Controller)), ["Select", "Back"]);
     }
 
     #[test]
@@ -1341,7 +1619,7 @@ mod tests {
         assert_eq!(script.events[2], (100, at(960.0, 850.0, true)));
         script.started -= Duration::from_millis(60);
         let first = script.due().unwrap();
-        assert_eq!(first, Mouse { at: Some(Pos2::new(1.0, 2.0)), moved: true, click: true, rclick: true });
+        assert_eq!(first, Mouse { at: Some(Pos2::new(1.0, 2.0)), moved: true, click: true, rclick: true, ..Mouse::default() });
         assert_eq!(script.due().unwrap(), at(1.0, 2.0, false));
         assert!(MouseScript::parse("30000:start").due().is_none());
     }

@@ -1,0 +1,759 @@
+From 53cc606b8d8f93fb750ffe8d9eaa343b76285f7a Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Thu, 10 Dec 2026 11:40:05 -0600
+Subject: [PATCH] Mouse buttons as bindings, fixed menu keys, ordered key
+ updates
+
+- Bind: a console button can be on a key or a mouse button ("MouseLeft" in
+  settings.toml); a bound mouse button presses it in gameplay only, and the
+  mouse then leaves the touch screen and tilt alone
+- Menus take Enter/Space as A, Esc/Backspace as B and the arrows as the D-pad
+  whatever the bindings, in the game's own menus too
+- Front ends list key updates, run in order, once each, moving only keys still
+  on their old place
+- console_bind / console_pad_button for front ends drawing the live bindings
+- Test scripts can press keyboard keys (key_w, key_enter, ...) through the
+  real keyboard path
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro/src/input.rs    |  76 +++++++++++-
+ crates/zakuro/src/lib.rs      | 168 ++++++++++++++++++++++---
+ crates/zakuro/src/menus.rs    |  14 ++-
+ crates/zakuro/src/settings.rs | 228 +++++++++++++++++++++++++---------
+ 4 files changed, 399 insertions(+), 87 deletions(-)
+
+diff --git a/crates/zakuro/src/input.rs b/crates/zakuro/src/input.rs
+index 03964e1..e56ae51 100644
+--- a/crates/zakuro/src/input.rs
++++ b/crates/zakuro/src/input.rs
+@@ -3,7 +3,7 @@
+ use winit::keyboard::{KeyCode, PhysicalKey};
+ use zakuro_core::services::hid::{InputState, PadState};
+ 
+-use crate::settings::Keys;
++use crate::settings::{Bind, Keys};
+ 
+ /// piles up key state between frames
+ #[derive(Default)]
+@@ -17,8 +17,25 @@ pub struct Keyboard {
+     touch: Option<(u16, u16)>,
+     /// how the mouse tilts the console, see InputState::tilt
+     tilt: [f32; 2],
++    /// a menu is up (a front end's or the game's on the touch screen): the menu keys work
++    menu: bool,
++    /// the buttons the menu keys hold
++    menu_buttons: PadState,
+ }
+ 
++/// the keys menus always take, whatever the bindings: Enter and Space select (A), Esc and
++/// Backspace go back (B), the arrows move (the D-pad)
++pub const MENU_KEYS: [(KeyCode, PadState); 8] = [
++    (KeyCode::Enter, PadState::A),
++    (KeyCode::Space, PadState::A),
++    (KeyCode::Escape, PadState::B),
++    (KeyCode::Backspace, PadState::B),
++    (KeyCode::ArrowUp, PadState::UP),
++    (KeyCode::ArrowDown, PadState::DOWN),
++    (KeyCode::ArrowLeft, PadState::LEFT),
++    (KeyCode::ArrowRight, PadState::RIGHT),
++];
++
+ impl Keyboard {
+     pub fn new(keys: Keys) -> Keyboard {
+         Keyboard { keys, ..Keyboard::default() }
+@@ -36,9 +53,18 @@ impl Keyboard {
+         self.c_stick = [false; 4];
+         self.touch = None;
+         self.tilt = [0.0; 2];
++        self.menu_buttons = PadState::default();
++    }
++
++    /// whether a menu is up, for the menu keys; they let go when it goes
++    pub fn set_menu(&mut self, menu: bool) {
++        if !menu {
++            self.menu_buttons = PadState::default();
++        }
++        self.menu = menu;
+     }
+ 
+-    fn button_for(&self, key: KeyCode) -> Option<PadState> {
++    fn button_for(&self, key: Bind) -> Option<PadState> {
+         let keys = &self.keys;
+         [
+             (keys.a, PadState::A),
+@@ -65,6 +91,24 @@ impl Keyboard {
+         let PhysicalKey::Code(code) = key else {
+             return;
+         };
++        if let Some(&(_, button)) = MENU_KEYS.iter().find(|(menu_key, _)| *menu_key == code) {
++            // in a menu a menu key is only that; letting go always lets go
++            if self.menu || !pressed {
++                self.menu_buttons.set(button, pressed && self.menu);
++            }
++            if self.menu && pressed {
++                return;
++            }
++        }
++        self.bind(Bind::Key(code), pressed);
++    }
++
++    /// a mouse button bound to a console button
++    pub fn mouse_button(&mut self, button: winit::event::MouseButton, pressed: bool) {
++        self.bind(Bind::Mouse(button), pressed);
++    }
++
++    fn bind(&mut self, code: Bind, pressed: bool) {
+         if let Some(button) = self.button_for(code) {
+             self.buttons.set(button, pressed);
+         }
+@@ -93,7 +137,7 @@ impl Keyboard {
+         let [up, down, left, right] = self.circle;
+         let [c_up, c_down, c_left, c_right] = self.c_stick;
+         InputState {
+-            buttons: self.buttons,
++            buttons: self.buttons | if self.menu { self.menu_buttons } else { PadState::default() },
+             circle_x: axis(right, left),
+             circle_y: axis(up, down),
+             c_stick_x: axis(c_right, c_left),
+@@ -110,13 +154,37 @@ mod tests {
+ 
+     #[test]
+     fn keys_press_the_buttons_they_are_bound_to() {
+-        let mut keyboard = Keyboard::new(Keys { a: KeyCode::KeyP, ..Keys::default() });
++        let mut keyboard = Keyboard::new(Keys { a: Bind::Key(KeyCode::KeyP), ..Keys::default() });
+         keyboard.key(PhysicalKey::Code(KeyCode::KeyP), true);
+         assert!(keyboard.state().buttons.contains(PadState::A));
+         keyboard.key(PhysicalKey::Code(KeyCode::KeyX), true);
+         assert!(!keyboard.state().buttons.contains(PadState::B), "X is no longer bound to anything");
+     }
+ 
++    #[test]
++    fn menu_keys_work_in_menus_only_and_mouse_buttons_press_theirs() {
++        let mut keyboard = Keyboard::new(Keys { select: Bind::Key(KeyCode::Backspace), start: Bind::Key(KeyCode::KeyP), y: Bind::Mouse(winit::event::MouseButton::Left), ..Keys::default() });
++        // in play Backspace is Select and Enter nothing
++        keyboard.key(PhysicalKey::Code(KeyCode::Backspace), true);
++        keyboard.key(PhysicalKey::Code(KeyCode::Enter), true);
++        assert_eq!(keyboard.state().buttons, PadState::SELECT);
++        keyboard.key(PhysicalKey::Code(KeyCode::Backspace), false);
++        keyboard.key(PhysicalKey::Code(KeyCode::Enter), false);
++        // in a menu Backspace is B, Enter A, the arrows the D-pad
++        keyboard.set_menu(true);
++        keyboard.key(PhysicalKey::Code(KeyCode::Backspace), true);
++        keyboard.key(PhysicalKey::Code(KeyCode::Enter), true);
++        keyboard.key(PhysicalKey::Code(KeyCode::ArrowLeft), true);
++        assert_eq!(keyboard.state().buttons, PadState::B | PadState::A | PadState::LEFT);
++        // the menu going lets them go
++        keyboard.set_menu(false);
++        assert_eq!(keyboard.state().buttons, PadState::default());
++        keyboard.mouse_button(winit::event::MouseButton::Left, true);
++        assert_eq!(keyboard.state().buttons, PadState::Y);
++        keyboard.mouse_button(winit::event::MouseButton::Left, false);
++        assert_eq!(keyboard.state().buttons, PadState::default());
++    }
++
+     #[test]
+     fn the_c_stick_keys_push_the_c_stick() {
+         let mut keyboard = Keyboard::new(Keys::default());
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 05bc077..e1d5186 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -21,10 +21,13 @@ use std::path::{Path, PathBuf};
+ use std::time::{Duration, Instant};
+ 
+ use winit::application::ApplicationHandler;
+-use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
++use winit::event::{ElementState, KeyEvent, WindowEvent};
+ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+ /// for a front end's menu key and key updates
+ pub use winit::keyboard::KeyCode;
++/// for a front end's bindings to mouse buttons
++pub use winit::event::MouseButton;
++pub use settings::Bind;
+ use winit::keyboard::PhysicalKey;
+ use winit::window::{Fullscreen, Window, WindowId};
+ 
+@@ -96,10 +99,24 @@ pub struct Frontend {
+     /// the key that opens Zakuro's menu over the game, Escape w/o one; Escape closes it either way
+     /// (w/ another key, Escape is free for the game's bindings)
+     pub menu_key: Option<KeyCode>,
+-    /// key bindings the front end changed since players saved their settings: a name, made once,
+-    /// and (button as the settings name it, old key, new key), each moved only while still on its
+-    /// old key
+-    pub key_update: Option<(String, Vec<(String, KeyCode, KeyCode)>)>,
++    /// key bindings the front end changed since players saved their settings, oldest first; each
++    /// made once, see KeyUpdate
++    pub key_updates: Vec<KeyUpdate>,
++}
++
++/// bindings a front end moved: a name (made once, kept in settings.toml's key_updates) and
++/// (console button as the settings name it, old binding, new binding), each moved only while still
++/// on its old binding, so a player's own choice stays
++#[derive(Debug, Clone)]
++pub struct KeyUpdate {
++    pub name: String,
++    pub changes: Vec<(String, Bind, Bind)>,
++}
++
++impl KeyUpdate {
++    pub fn new(name: &str, changes: &[(&str, Bind, Bind)]) -> KeyUpdate {
++        KeyUpdate { name: name.to_owned(), changes: changes.iter().map(|&(button, old, new)| (button.to_owned(), old, new)).collect() }
++    }
+ }
+ 
+ /// an on/off option of a front end's, handed to the game as an environment variable named by its key,
+@@ -190,7 +207,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         bring_saves(dir);
+     }
+ 
+-    set_console_keys(&settings.keys);
++    set_console_keys(&settings.keys, &settings.pad);
+     let gamepads = gamepad::Gamepads::new(settings.pad.clone());
+     // before any input, the controller's if one is plugged in, else the keyboard's
+     set_input_scheme(if gamepads.connected() { Scheme::Controller } else { Scheme::Keyboard });
+@@ -739,16 +756,37 @@ impl ApplicationHandler for App {
+                 self.key(event, consumed)
+             }
+             WindowEvent::MouseInput { state, button, .. } => {
+-                if state == ElementState::Pressed {
++                let pressed = state == ElementState::Pressed;
++                if pressed {
+                     set_input_scheme(Scheme::Keyboard);
+                 }
+-                if button == MouseButton::Left {
+-                    self.mouse_down = state == ElementState::Pressed && !self.pointer_taken(consumed);
++                // a binding waiting in the settings takes a mouse button too (not the left one,
++                // that's the click picking the binding)
++                if pressed && button != MouseButton::Left {
++                    if let Some(index) = self.menus.rebinding.take() {
++                        if let Some((_, bound)) = self.settings.keys.all_mut().into_iter().nth(index) {
++                            *bound = Bind::Mouse(button);
++                        }
++                        self.apply_settings();
++                        return;
++                    }
++                }
++                // a mouse button bound to a console button is that button in play: not over a
++                // front end's menu, the touch screen the game brought up, or Zakuro's windows
++                let bound = self.settings.keys.binds(Bind::Mouse(button));
++                if bound {
++                    let playing = !self.pointer_taken(consumed) && !self.menu_up && !self.touch_shown;
++                    if playing || !pressed {
++                        self.keyboard.mouse_button(button, pressed && playing);
++                    }
++                }
++                if button == MouseButton::Left && !(bound && !self.touch_shown) {
++                    self.mouse_down = pressed && !self.pointer_taken(consumed);
+                     self.touch();
+                 }
+-                if button == MouseButton::Right {
++                if button == MouseButton::Right && !bound {
+                     // over a front end's own menu the right button is that menu's (back)
+-                    let pressed = state == ElementState::Pressed && !self.pointer_taken(consumed) && !self.menu_up;
++                    let pressed = pressed && !self.pointer_taken(consumed) && !self.menu_up;
+                     self.tilting_from = pressed.then_some(self.cursor);
+                     self.tilt();
+                 }
+@@ -984,7 +1022,7 @@ impl App {
+             self.menus.rebinding = None;
+             if code != KeyCode::Escape {
+                 if let Some((_, key)) = self.settings.keys.all_mut().into_iter().nth(index) {
+-                    *key = code;
++                    *key = Bind::Key(code);
+                 }
+                 self.apply_settings();
+             }
+@@ -1176,7 +1214,7 @@ impl App {
+         self.apply_camera();
+         self.apply_microphone();
+         self.keyboard.set_keys(self.settings.keys.clone());
+-        set_console_keys(&self.settings.keys);
++        set_console_keys(&self.settings.keys, &self.settings.pad);
+         self.gamepads.set_buttons(self.settings.pad.clone());
+         self.apply_volume();
+         self.apply_layout();
+@@ -1646,6 +1684,19 @@ impl App {
+         let Some(game) = &mut self.game else { return };
+         let menu = self.menu_asked.asked();
+         self.menu_up = menu.is_some();
++        // the menu keys (Enter, Esc...) work in a front end's menus and the game's own ones it
++        // brought the touch screen up for
++        let touch_menu = self.touch_shown && frontend().is_some_and(|frontend| frontend.touch_by_game);
++        self.keyboard.set_menu(menu.is_some() || touch_menu);
++        // a test run's keyboard keys, thru the keyboard as real ones
++        if let Some(script) = &mut self.script {
++            for (key, pressed) in script.key_changes() {
++                if pressed {
++                    set_input_scheme(Scheme::Keyboard);
++                }
++                self.keyboard.key(winit::keyboard::PhysicalKey::Code(key), pressed);
++            }
++        }
+         let input = match &mut game.replay {
+             Some(replay) => replay.input(game.frame),
+             None => {
+@@ -2084,6 +2135,22 @@ const _: RendererKind = RendererKind::Software;
+ mod tests {
+     use super::*;
+ 
++    /// a test script's keyboard keys press and let go as keys do, once each
++    #[test]
++    fn script_keys_press_and_let_go() {
++        use winit::keyboard::KeyCode;
++        assert_eq!(script_key("key_w"), Some(KeyCode::KeyW));
++        assert_eq!(script_key("key_enter"), Some(KeyCode::Enter));
++        assert_eq!(script_key("key_left"), Some(KeyCode::ArrowLeft));
++        assert_eq!(script_key("w"), None);
++        assert_eq!(script_key("key_ww"), None);
++        let mut script = Script::parse("0:key_s+a,100000:key_d");
++        assert_eq!(script.key_changes(), vec![(KeyCode::KeyS, true)]);
++        assert_eq!(script.key_changes(), vec![]);
++        script.started -= std::time::Duration::from_millis(SCRIPT_HOLD_MS);
++        assert_eq!(script.key_changes(), vec![(KeyCode::KeyS, false)]);
++    }
++
+     /// a frame only goes unshown while the game runs behind w/ a presenter that waits for the display, a few in a row at most
+     #[test]
+     fn frames_go_unshown_only_when_showing_would_wait() {
+@@ -2193,15 +2260,32 @@ pub fn set_input_scheme(scheme: Scheme) {
+ /// the keys the console's buttons are on now, for a front end's prompts
+ static CONSOLE_KEYS: std::sync::Mutex<Option<settings::Keys>> = std::sync::Mutex::new(None);
+ 
+-fn set_console_keys(keys: &settings::Keys) {
++/// the controller's, as gilrs names its buttons
++static CONSOLE_PAD: std::sync::Mutex<Option<settings::PadButtons>> = std::sync::Mutex::new(None);
++
++fn set_console_keys(keys: &settings::Keys, pad: &settings::PadButtons) {
+     *CONSOLE_KEYS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(keys.clone());
++    *CONSOLE_PAD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(pad.clone());
+ }
+ 
+ /// the name of the key a console button is on ("A", "B", "Start", "Select", "D-pad up"...), as the
+-/// settings show it ("X", "Z", "Enter")
++/// settings show it ("X", "Z", "Enter", "Mouse left")
+ pub fn console_key_name(button: &str) -> Option<String> {
++    console_bind(button).map(menus::bind_name)
++}
++
++/// what a console button is on, by the settings' name for it (see console_key_name)
++pub fn console_bind(button: &str) -> Option<Bind> {
+     let mut keys = CONSOLE_KEYS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()?;
+-    let name = keys.all_mut().into_iter().find(|(name, _)| *name == button).map(|(_, key)| menus::key_name(*key));
++    let bind = keys.all_mut().into_iter().find(|(name, _)| *name == button).map(|(_, key)| *key);
++    bind
++}
++
++/// the controller button a console button is on, as gilrs names it ("South", "East",
++/// "LeftTrigger", "DPadUp"...); the circle pad is the left stick, the C stick the right one
++pub fn console_pad_button(button: &str) -> Option<String> {
++    let mut pad = CONSOLE_PAD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()?;
++    let name = pad.all_mut().into_iter().find(|(name, _)| *name == button).map(|(_, bound)| format!("{bound:?}"));
+     name
+ }
+ 
+@@ -2311,6 +2395,35 @@ pub extern "C" fn zakuro_menu_input_mark(flags: u32) {
+ struct Script {
+     started: Instant,
+     presses: Vec<(u64, Vec<String>)>,
++    /// the keyboard keys it held last frame, to press and let go of them as keys do
++    keys: Vec<winit::keyboard::KeyCode>,
++}
++
++/// a script's keyboard key, "key_w", "key_enter", "key_up"..., as a key
++fn script_key(name: &str) -> Option<winit::keyboard::KeyCode> {
++    use winit::keyboard::KeyCode;
++    let name = name.strip_prefix("key_")?;
++    Some(match name {
++        "enter" => KeyCode::Enter,
++        "space" => KeyCode::Space,
++        "esc" => KeyCode::Escape,
++        "backspace" => KeyCode::Backspace,
++        "up" => KeyCode::ArrowUp,
++        "down" => KeyCode::ArrowDown,
++        "left" => KeyCode::ArrowLeft,
++        "right" => KeyCode::ArrowRight,
++        letter if letter.len() == 1 => match letter.as_bytes()[0] {
++            b'a' => KeyCode::KeyA, b'b' => KeyCode::KeyB, b'c' => KeyCode::KeyC, b'd' => KeyCode::KeyD,
++            b'e' => KeyCode::KeyE, b'f' => KeyCode::KeyF, b'g' => KeyCode::KeyG, b'h' => KeyCode::KeyH,
++            b'i' => KeyCode::KeyI, b'j' => KeyCode::KeyJ, b'k' => KeyCode::KeyK, b'l' => KeyCode::KeyL,
++            b'm' => KeyCode::KeyM, b'n' => KeyCode::KeyN, b'o' => KeyCode::KeyO, b'p' => KeyCode::KeyP,
++            b'q' => KeyCode::KeyQ, b'r' => KeyCode::KeyR, b's' => KeyCode::KeyS, b't' => KeyCode::KeyT,
++            b'u' => KeyCode::KeyU, b'v' => KeyCode::KeyV, b'w' => KeyCode::KeyW, b'x' => KeyCode::KeyX,
++            b'y' => KeyCode::KeyY, b'z' => KeyCode::KeyZ,
++            _ => return None,
++        },
++        _ => return None,
++    })
+ }
+ 
+ /// how long a scripted press is held, a few frames so the game sees it
+@@ -2326,7 +2439,22 @@ impl Script {
+                 Some((ms, buttons.split('+').map(|button| button.trim().to_ascii_lowercase()).collect()))
+             })
+             .collect();
+-        Script { started: Instant::now(), presses }
++        Script { started: Instant::now(), presses, keys: Vec::new() }
++    }
++
++    /// the keyboard keys the script presses and lets go of since the last call: (key, pressed)
++    fn key_changes(&mut self) -> Vec<(winit::keyboard::KeyCode, bool)> {
++        let now = self.started.elapsed().as_millis() as u64;
++        let held: Vec<_> = self
++            .presses
++            .iter()
++            .filter(|(at, _)| now >= *at && now < at + SCRIPT_HOLD_MS)
++            .flat_map(|(_, buttons)| buttons.iter().filter_map(|button| script_key(button)))
++            .collect();
++        let mut changes: Vec<_> = self.keys.iter().filter(|key| !held.contains(key)).map(|&key| (key, false)).collect();
++        changes.extend(held.iter().filter(|key| !self.keys.contains(key)).map(|&key| (key, true)));
++        self.keys = held;
++        changes
+     }
+ 
+     /// the console's buttons and the controller's the script holds now
+@@ -2364,8 +2492,10 @@ impl Script {
+                     "pad_left" => pad.push(Button::DPadLeft),
+                     "pad_right" => pad.push(Button::DPadRight),
+                     // the mouse, for a front end's own menus, which read the script themselves
+-                    "click" | "rclick" => {}
+-                    mouse if mouse.starts_with("move=") => {}
++                    "click" | "rclick" | "mdown" | "mup" => {}
++                    mouse if mouse.starts_with("move=") || mouse.starts_with("wheel=") => {}
++                    // the keyboard's, see key_changes
++                    key if script_key(key).is_some() => {}
+                     other => log::warn!("the script's button {other} isn't one"),
+                 }
+             }
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index 500ff28..f40ed59 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -818,7 +818,7 @@ impl Menus {
+                 egui::Grid::new("controls").num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
+                     for (i, (name, key)) in settings.keys.all_mut().into_iter().enumerate() {
+                         ui.label(name);
+-                        let text = if self.rebinding == Some(i) { "press a key…".to_owned() } else { key_name(*key) };
++                        let text = if self.rebinding == Some(i) { "press a key…".to_owned() } else { bind_name(*key) };
+                         if ui.add_sized([110.0, 20.0], egui::Button::new(text)).clicked() {
+                             self.rebinding = Some(i);
+                             self.rebinding_pad = None;
+@@ -829,10 +829,10 @@ impl Menus {
+                     }
+                 });
+                 if ui.button("Default controls").clicked() {
+-                    settings.keys = Keys::default();
++                    settings.keys = Keys::front_end_default();
+                     self.rebinding = None;
+                 }
+-                ui.label(RichText::new("Drag with the right mouse button to tilt the console, for games that use the motion sensors.").weak());
++                ui.label(RichText::new("Drag with the right mouse button to tilt the console, for games that use the motion sensors (unless it is bound to a button above). A mouse button can be bound too: click the binding, then press the button.").weak());
+ 
+                 ui.separator();
+                 ui.heading("Controller");
+@@ -1175,6 +1175,14 @@ fn progress(ui: &mut egui::Ui, job: &Job) {
+ }
+ 
+ /// a key as a person would call it
++/// a binding as the settings show it: a key's name, "Mouse left" and the like
++pub fn bind_name(bind: crate::settings::Bind) -> String {
++    match bind {
++        crate::settings::Bind::Key(key) => key_name(key),
++        crate::settings::Bind::Mouse(button) => format!("Mouse {}", format!("{button:?}").to_lowercase()),
++    }
++}
++
+ pub fn key_name(key: KeyCode) -> String {
+     let name = format!("{key:?}");
+     for prefix in ["Key", "Digit", "Arrow"] {
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 6ce8d13..65b39de 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -323,71 +323,137 @@ impl MicrophoneSource {
+     }
+ }
+ 
++/// what a console button is on: a key, or a mouse button
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Bind {
++    Key(KeyCode),
++    Mouse(winit::event::MouseButton),
++}
++
++impl Bind {
++    const MOUSE: [(&'static str, winit::event::MouseButton); 5] = [
++        ("MouseLeft", winit::event::MouseButton::Left),
++        ("MouseRight", winit::event::MouseButton::Right),
++        ("MouseMiddle", winit::event::MouseButton::Middle),
++        ("MouseBack", winit::event::MouseButton::Back),
++        ("MouseForward", winit::event::MouseButton::Forward),
++    ];
++
++    /// the key, if it's on one
++    pub fn key(self) -> Option<KeyCode> {
++        match self {
++            Bind::Key(key) => Some(key),
++            Bind::Mouse(_) => None,
++        }
++    }
++}
++
++impl From<KeyCode> for Bind {
++    fn from(key: KeyCode) -> Bind {
++        Bind::Key(key)
++    }
++}
++
++// in settings.toml a key by its name ("KeyX"), a mouse button as "MouseLeft" and the like
++impl Serialize for Bind {
++    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
++        match self {
++            Bind::Key(key) => key.serialize(serializer),
++            Bind::Mouse(button) => match Bind::MOUSE.iter().find(|(_, b)| b == button) {
++                Some((name, _)) => serializer.serialize_str(name),
++                None => Err(serde::ser::Error::custom("a mouse button settings can't name")),
++            },
++        }
++    }
++}
++
++impl<'de> Deserialize<'de> for Bind {
++    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Bind, D::Error> {
++        use serde::de::IntoDeserializer;
++        let name = String::deserialize(deserializer)?;
++        if let Some((_, button)) = Bind::MOUSE.iter().find(|(n, _)| *n == name) {
++            return Ok(Bind::Mouse(*button));
++        }
++        let key: Result<KeyCode, serde::de::value::Error> = KeyCode::deserialize(name.as_str().into_deserializer());
++        key.map(Bind::Key).map_err(serde::de::Error::custom)
++    }
++}
++
+ /// the keys the console's buttons, circle pad and C stick are on
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+ #[serde(default)]
+ pub struct Keys {
+-    pub a: KeyCode,
+-    pub b: KeyCode,
+-    pub x: KeyCode,
+-    pub y: KeyCode,
+-    pub l: KeyCode,
+-    pub r: KeyCode,
+-    pub start: KeyCode,
+-    pub select: KeyCode,
+-    pub up: KeyCode,
+-    pub down: KeyCode,
+-    pub left: KeyCode,
+-    pub right: KeyCode,
+-    pub circle_up: KeyCode,
+-    pub circle_down: KeyCode,
+-    pub circle_left: KeyCode,
+-    pub circle_right: KeyCode,
+-    pub zl: KeyCode,
+-    pub zr: KeyCode,
+-    pub c_up: KeyCode,
+-    pub c_down: KeyCode,
+-    pub c_left: KeyCode,
+-    pub c_right: KeyCode,
++    pub a: Bind,
++    pub b: Bind,
++    pub x: Bind,
++    pub y: Bind,
++    pub l: Bind,
++    pub r: Bind,
++    pub start: Bind,
++    pub select: Bind,
++    pub up: Bind,
++    pub down: Bind,
++    pub left: Bind,
++    pub right: Bind,
++    pub circle_up: Bind,
++    pub circle_down: Bind,
++    pub circle_left: Bind,
++    pub circle_right: Bind,
++    pub zl: Bind,
++    pub zr: Bind,
++    pub c_up: Bind,
++    pub c_down: Bind,
++    pub c_left: Bind,
++    pub c_right: Bind,
+ }
+ 
+ impl Default for Keys {
+     fn default() -> Self {
+         Keys {
+-            a: KeyCode::KeyX,
+-            b: KeyCode::KeyZ,
+-            x: KeyCode::KeyS,
+-            y: KeyCode::KeyA,
+-            l: KeyCode::KeyQ,
+-            r: KeyCode::KeyW,
+-            start: KeyCode::Enter,
+-            select: KeyCode::Backspace,
+-            up: KeyCode::ArrowUp,
+-            down: KeyCode::ArrowDown,
+-            left: KeyCode::ArrowLeft,
+-            right: KeyCode::ArrowRight,
+-            circle_up: KeyCode::KeyI,
+-            circle_down: KeyCode::KeyK,
+-            circle_left: KeyCode::KeyJ,
+-            circle_right: KeyCode::KeyL,
+-            zl: KeyCode::Digit1,
+-            zr: KeyCode::Digit2,
+-            c_up: KeyCode::KeyT,
+-            c_down: KeyCode::KeyG,
+-            c_left: KeyCode::KeyF,
+-            c_right: KeyCode::KeyH,
++            a: Bind::Key(KeyCode::KeyX),
++            b: Bind::Key(KeyCode::KeyZ),
++            x: Bind::Key(KeyCode::KeyS),
++            y: Bind::Key(KeyCode::KeyA),
++            l: Bind::Key(KeyCode::KeyQ),
++            r: Bind::Key(KeyCode::KeyW),
++            start: Bind::Key(KeyCode::Enter),
++            select: Bind::Key(KeyCode::Backspace),
++            up: Bind::Key(KeyCode::ArrowUp),
++            down: Bind::Key(KeyCode::ArrowDown),
++            left: Bind::Key(KeyCode::ArrowLeft),
++            right: Bind::Key(KeyCode::ArrowRight),
++            circle_up: Bind::Key(KeyCode::KeyI),
++            circle_down: Bind::Key(KeyCode::KeyK),
++            circle_left: Bind::Key(KeyCode::KeyJ),
++            circle_right: Bind::Key(KeyCode::KeyL),
++            zl: Bind::Key(KeyCode::Digit1),
++            zr: Bind::Key(KeyCode::Digit2),
++            c_up: Bind::Key(KeyCode::KeyT),
++            c_down: Bind::Key(KeyCode::KeyG),
++            c_left: Bind::Key(KeyCode::KeyF),
++            c_right: Bind::Key(KeyCode::KeyH),
+         }
+     }
+ }
+ 
+ impl Keys {
+     /// is a console button on key
+-    pub fn binds(&self, key: KeyCode) -> bool {
++    pub fn binds(&self, key: impl Into<Bind>) -> bool {
++        let key = key.into();
+         self.clone().all_mut().into_iter().any(|(_, bound)| *bound == key)
+     }
+ 
++    /// the front end's own defaults (its first-run settings' keys), else Zakuro's
++    pub fn front_end_default() -> Keys {
++        crate::frontend()
++            .and_then(|frontend| frontend.defaults.as_deref())
++            .and_then(|defaults| toml::from_str::<Settings>(defaults).ok())
++            .map(|settings| settings.keys)
++            .unwrap_or_default()
++    }
++
+     /// every binding w/ the name it goes by, to show and change them
+-    pub fn all_mut(&mut self) -> [(&'static str, &mut KeyCode); 22] {
++    pub fn all_mut(&mut self) -> [(&'static str, &mut Bind); 22] {
+         [
+             ("A", &mut self.a),
+             ("B", &mut self.b),
+@@ -718,23 +784,31 @@ impl Settings {
+         settings
+     }
+ 
+-    /// moves the keys a front end's key update moves, once, each only if it's still on its old key;
+-    /// whether it did anything
++    /// makes the front end's key updates not made yet, in order, each once; a key moves only if
++    /// it's still on its old one; whether it did anything
+     fn update_keys(&mut self) -> bool {
+-        let Some((name, changes)) = crate::frontend().and_then(|frontend| frontend.key_update.clone()) else { return false };
+-        if self.key_updates.contains(&name) {
+-            return false;
+-        }
+-        for (button, old, new) in changes {
+-            if let Some((_, key)) = self.keys.all_mut().into_iter().find(|(label, _)| *label == button) {
+-                if *key == old {
+-                    log::info!("the {button} button's key moves from {old:?} to {new:?}");
+-                    *key = new;
++        let updates = crate::frontend().map(|frontend| frontend.key_updates.clone()).unwrap_or_default();
++        self.apply_key_updates(&updates)
++    }
++
++    pub(crate) fn apply_key_updates(&mut self, updates: &[crate::KeyUpdate]) -> bool {
++        let mut did = false;
++        for update in updates {
++            if self.key_updates.contains(&update.name) {
++                continue;
++            }
++            for (button, old, new) in &update.changes {
++                if let Some((_, key)) = self.keys.all_mut().into_iter().find(|(label, _)| label == button) {
++                    if key == old {
++                        log::info!("the {button} button moves from {old:?} to {new:?}");
++                        *key = *new;
++                    }
+                 }
+             }
++            self.key_updates.push(update.name.clone());
++            did = true;
+         }
+-        self.key_updates.push(name);
+-        true
++        did
+     }
+ 
+     /// the saved settings, or the defaults when there are none
+@@ -803,12 +877,44 @@ mod tests {
+     fn settings_come_back_as_they_were_saved() {
+         let mut settings =
+             Settings { games: Some("/games".into()), show_fps: true, layout: Screens::TopOnly, language: Language::German, ..Settings::default() };
+-        settings.keys.a = KeyCode::KeyK;
++        settings.keys.a = Bind::Key(KeyCode::KeyK);
++        settings.keys.y = Bind::Mouse(winit::event::MouseButton::Left);
+         settings.pad.a = Button::South;
+         let text = toml::to_string_pretty(&settings).unwrap();
+         assert_eq!(toml::from_str::<Settings>(&text).unwrap(), settings);
+     }
+ 
++    #[test]
++    fn key_updates_move_only_keys_still_on_their_old_place_and_run_once() {
++        use winit::event::MouseButton;
++        let first = crate::KeyUpdate::new("one", &[("A", KeyCode::KeyX.into(), KeyCode::Enter.into()), ("B", KeyCode::KeyZ.into(), KeyCode::Escape.into())]);
++        let second = crate::KeyUpdate::new("two", &[("A", KeyCode::Enter.into(), KeyCode::KeyE.into()), ("Y", KeyCode::KeyA.into(), Bind::Mouse(MouseButton::Left))]);
++        // an old settings file: both updates run, in order
++        let mut old = Settings::default();
++        assert!(old.apply_key_updates(&[first.clone(), second.clone()]));
++        assert_eq!(old.keys.a, Bind::Key(KeyCode::KeyE));
++        assert_eq!(old.keys.b, Bind::Key(KeyCode::Escape));
++        assert_eq!(old.keys.y, Bind::Mouse(MouseButton::Left));
++        // once only
++        old.keys.a = Bind::Key(KeyCode::Enter);
++        assert!(!old.apply_key_updates(&[first.clone(), second.clone()]));
++        assert_eq!(old.keys.a, Bind::Key(KeyCode::Enter));
++        // a key the player moved stays where they put it
++        let mut moved = Settings::default();
++        moved.keys.y = Bind::Key(KeyCode::KeyV);
++        moved.apply_key_updates(&[first, second]);
++        assert_eq!(moved.keys.y, Bind::Key(KeyCode::KeyV));
++        assert_eq!(moved.keys.a, Bind::Key(KeyCode::KeyE));
++        // a mouse button reads back
++        let text = toml::to_string_pretty(&moved.keys).unwrap();
++        assert!(text.contains("\"KeyE\""), "{text}");
++        let mut mouse = Keys::default();
++        mouse.r = Bind::Mouse(MouseButton::Right);
++        let text = toml::to_string_pretty(&mouse).unwrap();
++        assert!(text.contains("r = \"MouseRight\""), "{text}");
++        assert_eq!(toml::from_str::<Keys>(&text).unwrap(), mouse);
++    }
++
+     #[test]
+     fn a_value_this_build_does_not_know_keeps_the_others() {
+         let settings: Settings = toml::from_str("show_fps = true\nlayout = \"three_screens\"\nfilter = \"crt\"\n").unwrap();
+@@ -821,7 +927,7 @@ mod tests {
+     fn missing_fields_take_their_defaults() {
+         let settings: Settings = toml::from_str("show_fps = true\n[keys]\na = \"KeyK\"\n").unwrap();
+         assert!(settings.show_fps);
+-        assert_eq!(settings.keys.a, KeyCode::KeyK);
++        assert_eq!(settings.keys.a, Bind::Key(KeyCode::KeyK));
+         assert_eq!(settings.keys.b, Keys::default().b);
+         assert_eq!(settings.scale, 2);
+         assert_eq!(settings.layout, Screens::Stacked);
+-- 
+2.35.1.windows.2
+

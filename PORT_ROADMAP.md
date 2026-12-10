@@ -279,6 +279,82 @@ per mock 1; the game's own logic still runs them.
   `cargo test` in `launcher` checks the rows' hit-testing. The title's PRESS
   START is up about 22 s after launch. A window screenshot works even off screen (PrintWindow with
   PW_RENDERFULLCONTENT).
+- Options (2026-12-09, mock `screenshots/mock/m7/2_options.html` approved in full):
+  `launcher/src/menus/options.rs` draws the list, CONTROL, GAME (colour preview under the rows
+  while COLOR SETTING is focused), AUDIO (the game's 20-segment bars) and the DEFAULT dialog over
+  the game's own; the game still runs them, so it applies and saves. `overrides/menus.c` reads
+  uOptionSubMerce (vtable 0x87BB38, update vf8 0x4B3A1C, overridden): state +0x2B5 (1/2 list,
+  4-6 CONTROL, 7-9 GAME, A-C AUDIO, D-F dialog, 0x10 leaving; the middle one is idle), list
+  cursor +0x2B8, page row / dialog focus +0x2BC (2 after a cancel), and the cOptionMerceParameter
+  at +0x2C0: +0x2C4 aim type (1 FPS), +0x2C5 aim controls 0-3, +0x2C6 aim speed 0-4 (2 default),
+  +0x2C7 control type 0-3 = A-D, +0x2C8 auto save (1 ON), +0x2C9 colour 0-3, +0x2CC BGM and
+  +0x2D0 SFX words 0-20 (step 1, no wrap), +0x2D4 Details open. Pad: pressed +0x94 (A 0x2000,
+  B 0x4000, X 0x1000), repeat +0xA0 (up 0x10000000, right 0x20000000, down 0x40000000, left
+  0x80000000), the volumes step on held +0x8C. The game plays its own sounds (5 move, 3 cancel,
+  0x2E SFX step); X opens Details, B closes it. It hides the game's drawing and touch popup;
+  `REM3D_OWN_MENUS=0` keeps the game's (checked). Slots 12-19 carry view and the mouse's asks;
+  the mouse drives the game's input (`option_mouse`): a row is reached with up/down, a press is
+  injected until the game's state changes, a volume is set by writing target-1 and stepping once.
+  Details glyphs come from the live bindings (keyboard: keycaps and mouse; controller: Xbox
+  letters from zakuro's pad bindings). Entry points: the title's OPTIONS and the in-mission
+  pause menu's OPTIONS (RESUME / RESTART / OPTIONS / QUIT, checked 2026-12-10: the same unit
+  comes up, and ours already draws over it, since the launcher keys on the class). The class is
+  made by lookup (its class object 0x8E04A4, named "uOptionSubMerce", newInstance 0x6F6490 in
+  the table at 0x87BB24), so no code calls it directly; the mission select was not checked.
+  Closing the options back to the pause menu was not checked either.
+- Key map (2026-12-09, approved): circle pad WASD, R right mouse (hold), Y left mouse, B R,
+  A E, X Q, L Left Shift, D-pad 1/2/3/4, Start P, Select Backspace, ZL/ZR Z/C, C-stick TFGH.
+  zakuro binds can be mouse buttons (`Bind::Mouse`, "MouseLeft" in settings.toml); a bound mouse
+  button presses its console button only in gameplay (not over a menu or the touch popup), so in
+  gameplay the mouse no longer drives the touch screen or tilt when bound. Menus have fixed keys
+  apart from the bindings (zakuro `MENU_KEYS`): Enter/Space A, Esc/Backspace B, arrows the D-pad,
+  also for the game's own menus; our prompts say Enter / Esc. The user's settings move with the
+  key update "rem3d wasd and mouse (2026-12-09)" (only keys still on the previous defaults).
+  Mouse aiming is next; nothing here takes the mouse's motion.
+- Fades and row alignment (2026-12-10, the user: "add fade effects when displaying screens";
+  the title's rows jumped between NEW GAME / CONTINUE and the list). Every title screen now has
+  the same rows: 900 wide from y 708 (PRESS START on that line too), so rows and the selection
+  box stay put from one screen to the next. `launcher/src/menus/screens.rs` fades screens in and
+  out in 0.2 s (the handoff's panel fade). While the game leaves a screen (the title's states
+  14 and 22, its pick, a third of a second, and 23/24 until the options draw; the options' 3,
+  6, 9, C; `title_drawn` says bit 8 "leaving" and VIEW_NONE at once) the screen holds as it was,
+  w/o input, and crossfades w/ the next one when the game shows it, so there is never a moment
+  w/o a page; a menu closing (the options' 0x10, the title into the game) fades out. The help
+  line crossfades on its own w/ page changes and Details. Only the screen up takes input, none while the game leaves it. What is under the
+  screens (the options' backdrop, header and help strip, the title's copyright line) fades only
+  as the menu opens and closes, not between pages. Mid-fade screenshots checked for every pair.
+- Sounds, WASD and the keyboard's bar (2026-12-10, the user's test of the options):
+  - Dragging a volume bar now asks the game for each new value as the mouse crosses a segment
+    (the press jumps there at once), so the game steps it and plays its step sound once a change,
+    not on every move and not just on release. Run log: segments 10, 11, 12, 13, back to 11 gave
+    one 0x2E each, a move within segment 12 none.
+  - WASD already reaches the game's menus: the circle pad sets the same direction bits in
+    sPad (+0x8C/+0x94/+0xA0 0x10000000 up ... 0x80000000 left, plus 0x00010000-0x00080000 of
+    its own; the D-pad's own are 0x10-0x80), and the title and options play the same sound for
+    WASD as for the arrows on every screen and page (logged: title 0xD, options 5, SFX 0x2E, the
+    quit dialog's move through slot 11). Nothing changed there. The one silent case is BGM
+    VOLUME: the game plays no sound for a BGM step from any input (its code at 0x4B53A8 /
+    0x4B54F4 has no sound call; SFX's at 0x4B5468 / 0x4B55D8 plays 0x2E), so drag, wheel,
+    arrows and WASD are all silent there.
+  - Actions bar, keyboard and mouse only (the controller's is as it was): the circle pad's keys
+    as one keycap ("WASD", from the bindings) and the mouse as text keycaps (the game's art has
+    no mouse glyph): Click, R-Click, Drag, Wheel. Order: Move, Change / Adjust, Select / Start,
+    Details, Back / Quit. PRESS START: Enter Click Start, Esc Quit; NEW GAME / CONTINUE: WASD
+    Move, Enter Click Select, Esc Quit (right click never quits); title list, options list,
+    DEFAULT and quit dialogs: WASD Move, Enter Click Select, Esc R-Click Back; CONTROL / GAME:
+    WASD Move/Change, Left Right Click Change, (Details), Esc R-Click Back; Details open: Left
+    Right Click Change, Esc R-Click Back; AUDIO: WASD Move/Adjust, Left Right Wheel Drag Adjust,
+    Esc R-Click Back.
+  - The title's copyright line moved to the bottom right, on the bar's line, at 2.8x (was
+    centred at 3.2x): the keyboard's bar now reaches past the middle and ran into it. Waiting for
+    the user's OK.
+  - Tests: zakuro's script takes keyboard keys (`key_w`, `key_enter`, `key_esc`, `key_up`...),
+    pressed and let go through zakuro's keyboard as real ones (so the menu keys and bindings
+    apply). An override of 0x5AC1D8 (the game's sound call) logs every sound with its id and
+    caller into REM3D_MENU_DUMP's file.
+- Tests: `cargo test` in `launcher` (hit-testing, volume drag math, Details rows, the bar) and
+  zakuro (key updates, menu keys and mouse buttons). Script tokens for the mouse also take
+  `mdown`, `mup` (a drag; `down` / `up` are zakuro's D-pad in the same script), `wheel=1`/`-1`; a click on a volume needs `mdown+mup+click` like a real one.
 - Open: the intro's
   MT Framework logo still pops the touch screen up (title states 5-7, as before).
 
