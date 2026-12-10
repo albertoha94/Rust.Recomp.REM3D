@@ -1,6 +1,9 @@
 ﻿<#
 Builds the RE: The Mercenaries 3D port.
 
+Every build (but -Symbols) also extracts the game's data files (the RomFS) to build\romfs the
+first time; build\romfs\.extracted marks a finished extraction (delete build\romfs to redo it).
+
   .\build.ps1               rebuild rem3d.exe (after zakuro or Rust changes, ~3 min)
   .\build.ps1 -Recompile    also regenerate and recompile the game's code with 3dsrecomp,
                             with every override in overrides\ (~10 min)
@@ -39,6 +42,14 @@ Invoke-Step 'extract the code' { & $python -I "$root\tools\extract.py" $Rom "$ro
 Invoke-Step 'the game icon' { & $python -I "$root\tools\icon.py" "$root\build" }
 Invoke-Step 'recover symbols' { & $python -I "$root\tools\symbols.py" "$root\build" }
 if ($Symbols) { return }
+
+# the game's data files, read from disk by the port and our menus; only once, since a finished
+# extraction leaves a marker (a cut-short one doesn't, so it runs again over what's there)
+$romfs = "$root\build\romfs"
+if (-not (Test-Path "$romfs\.extracted")) {
+    Invoke-Step 'extract the data files (RomFS)' { & $python -I "$root\tools\romfs.py" $Rom $romfs }
+    Set-Content -Encoding ascii "$romfs\.extracted" (Split-Path -Leaf $Rom)
+}
 
 if ($Recompile -or -not (Test-Path "$root\port\code\librecomp.a")) {
     $env:CC = 'C:\Program Files\LLVM\bin\clang.exe'

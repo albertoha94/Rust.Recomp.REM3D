@@ -1,32 +1,171 @@
-# RE: The Mercenaries 3D — PC port
+# Resident Evil: The Mercenaries 3D Recomp
 
-Work toward a native PC version of *Resident Evil: The Mercenaries 3D* (3DS,
-USA Rev 1, title 0004000000035900). It is built with
-[3dsrecomp](https://github.com/fearkov/3dsrecomp) and
-[zakuro](https://github.com/fearkov/zakuro). See [PORT_ROADMAP.md](PORT_ROADMAP.md).
+A native PC port of **Resident Evil: The Mercenaries 3D** (3DS, USA, Rev 1, title 0004000000035900). The build
+recompiles the game's own ARM code on your computer, from your own copy of the game, with
+[3dsrecomp](https://github.com/fearkov/3dsrecomp), and runs it natively on [zakuro](https://github.com/fearkov/zakuro)
+for graphics, sound and the console's services. Written in Rust (launcher), with C patches to the game.
 
-No game code or data is in this repository. You need your own decrypted dump
-in `File/`.
+| System | Status |
+|---|---|
+| Windows | ✅ Runs |
+| Linux / macOS | ❌ The build script is Windows only |
+
+**This repository contains no part of the game.** You need your own decrypted dump: see "Installing it" below.
+
+## Features
+
+✅ Tested: checked in real runs, by script or by hand. ⚠️ Not tested yet: please report what you find. 🚧 In
+progress.
+
+### Main features
+
+| Feature | Status |
+|---|---|
+| Native recompiled game, from the title through the missions | ✅ Tested |
+| Full screen, top screen only: the touch screen never has to be called up; its menus pop up by themselves over a dimmed top screen | ✅ Tested |
+| Widescreen 16:9: a wider view of the stage | ✅ Tested |
+| HUD at the screen edges in widescreen | ✅ Tested |
+| Map and skills on the top screen during missions | ✅ Tested |
+| 60 fps, at the game's normal speed | ✅ Tested |
+| The game's files read straight from disk (easy to mod) | ✅ Tested |
+| Saves and settings in `%APPDATA%\REM3D` | ✅ Tested |
+
+### Menus
+
+| Feature | Status |
+|---|---|
+| Our own title menu, drawn from the game's art: PRESS START, NEW GAME / CONTINUE, THE MERCENARIES / OPTIONS | ✅ Tested |
+| Our own options menu: CONTROL (with Details showing your keys), GAME, AUDIO, DEFAULT; from the title and the pause menu | ✅ Tested |
+| Screens fade in and out, never pop | ✅ Tested |
+| Mouse: point at a row and click; drag, click or wheel the volume bars; right click goes back | ✅ Tested |
+| Actions bar (bottom left): what each key, mouse button or controller button does on the screen, for the device you last used | ✅ Tested |
+| B / Esc goes back; on the title it asks before quitting | ✅ Tested |
+
+### Controls
+
+| Feature | Status |
+|---|---|
+| Xbox controller | ✅ Tested |
+| Keyboard and mouse: W A S D, mouse buttons, rebindable (F2) | ✅ Tested |
+| Mouse aiming (hold the right button and the mouse aims) | 🚧 In progress |
+
+## Installing it
+
+There is no ready-made release yet: you build the port from your own copy of the game. It takes about 10 minutes.
+
+### 1. What you need
+
+- **The game:** a decrypted `.cci` (or `.3ds`) dump of *Resident Evil: The Mercenaries 3D*, **USA, Rev 1**, made
+  from your own cartridge.
+- **Tools** (install each, then open a new PowerShell window):
+  - [Rust](https://rustup.rs) (MSVC toolchain) and the Visual Studio Build Tools (C++)
+  - [LLVM](https://github.com/llvm/llvm-project/releases) installed in `C:\Program Files\LLVM` (clang and llvm-ar)
+  - [Python 3](https://www.python.org/downloads/) (on the PATH)
+  - [Git](https://git-scm.com/downloads)
+  - 3dsrecomp:
+
+    ```powershell
+    cargo install --git https://github.com/fearkov/3dsrecomp
+    ```
+
+### 2. Get the code
+
+```powershell
+git clone https://github.com/albertoha94/Rust.Recomp.REM3D.git
+```
+
+```powershell
+cd Rust.Recomp.REM3D
+```
+
+zakuro goes inside it, with this port's changes from `patches/` on a `rem3d` branch:
+
+```powershell
+git clone https://github.com/fearkov/zakuro.git zakuro
+```
+
+```powershell
+git -C zakuro checkout -b rem3d v0.2.33
+```
+
+```powershell
+git -C zakuro am ..\patches\0001*.patch ..\patches\0002*.patch ..\patches\0003*.patch ..\patches\0004*.patch ..\patches\0005*.patch ..\patches\0006*.patch
+```
+
+### 3. Put the game in
+
+Make a `File` folder in the project and copy your dump into it.
+
+### 4. Build
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build.ps1 -Recompile -Rom "File\<your dump>.cci"
+```
+
+The first build makes a Python environment in `.venv` (it installs `capstone`), pulls the code and the game's data
+files out of your dump (into `build\romfs`, which the port and its menus read from disk), recompiles the code and
+builds `rem3d.exe`.
+
+### 5. Play
+
+```powershell
+.\launcher\target\release\rem3d.exe
+```
+
+It finds the dump in `File` by itself (or asks once). **F2** opens the settings: the port's own options come first
+(widescreen, 60 fps, HUD at the edges, map and skills on the top screen), then controls, graphics and sound.
+
+**Never share what you build.** `File\`, `build\`, `port\` and `rem3d.exe` hold the game or are made from it: they
+are yours only. The same goes for saves, textures and dumps.
+
+## Controls
+
+Keyboard and mouse defaults, all rebindable in **F2** → controls. In missions, the game's own CONTROL page
+(OPTIONS → CONTROL → Details) shows what each one does in your control type.
+
+| 3DS button | Keyboard / mouse | Controller |
+|---|---|---|
+| Circle pad (move) | W A S D | left stick |
+| R (ready weapon, hold) | right mouse | RB / RT |
+| Y | left mouse | Y |
+| A | E | A |
+| B | R | B |
+| X | Q | X |
+| L | Left Shift | LB / LT |
+| D-pad up / right / down / left | 1 / 2 / 3 / 4 | D-pad |
+| ZL / ZR | Z / C | |
+| Start (pause) | P | Start |
+| Select | Backspace | Back |
+
+In every menu, **Enter** or **Space** selects, **Esc** or **Backspace** goes back, and the arrows or W A S D move.
+
+## Options for testing
+
+| Environment variable | |
+|---|---|
+| `REM3D_WINDOWED=1` | start in a window |
+| `REM3D_OWN_MENUS=0` | the game's own menus instead of ours |
+| `REM3D_ROMFS=<folder>` | where the extracted data files are (default `build\romfs`, or `romfs` beside `rem3d.exe`) |
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `build.ps1` | builds everything; see the header for the options |
-| `tools/extract.py` | pulls the executable code out of the dump into `build/` |
-| `tools/symbols.py` | recovers MT Framework classes and names functions, writing `build/classes.json` and `build/symbols.csv` |
+| `build.ps1` | builds everything, data files included; see its header for `-Recompile`, `-Overrides` and `-Symbols` |
+| `launcher/` | builds `rem3d.exe`: the game with zakuro as its engine, our menus, settings and icon |
+| `overrides/` | hand-written C replacing game functions (3dsrecomp overrides) |
+| `patches/` | our zakuro changes, also on the `rem3d` branch of the `zakuro/` clone |
+| `tools/extract.py`, `tools/romfs.py` | pull the code and the data files out of the dump |
+| `tools/symbols.py` | recovers MT Framework classes and names functions (`build/symbols.csv`) |
 | `tools/manual_symbols.csv` | names worked out by hand, which win over generated ones |
 | `tools/ghidra_import_symbols.py` | loads `symbols.csv` into Ghidra |
-| `overrides/` | hand-written C replacing game functions (3dsrecomp overrides) |
-| `launcher/` | builds rem3d.exe: the game with zakuro as its engine, its own settings and icon |
-| `patches/` | our zakuro changes, also on the `rem3d` branch of the `zakuro/` clone |
-| `zakuro/` | zakuro clone, branch `rem3d` (not tracked here) |
-| `port/`, `build/` | generated from the game (not tracked) |
+| `zakuro/`, `port/`, `build/`, `File/` | zakuro's clone, and everything made from the game (not tracked) |
 
-## Setup
+How the port works and what comes next: [PORT_ROADMAP.md](PORT_ROADMAP.md).
 
-1. Install Rust, LLVM (clang + llvm-ar), Python 3, and `cargo install --git https://github.com/fearkov/3dsrecomp`.
-2. Clone zakuro into `zakuro/`, create branch `rem3d`, and `git am patches/*.patch`.
-3. Put the decrypted `.cci` in `File/`.
-4. Run `.\build.ps1 -Recompile`.
-5. Run `port\target\release\rem3d.exe <path to the .cci>`.
+## Credits
+
+- [3dsrecomp](https://github.com/fearkov/3dsrecomp) recompiles the game's code; [zakuro](https://github.com/fearkov/zakuro)
+  runs it. Our changes to zakuro are in `patches/`, under zakuro's own licence.
+- Resident Evil: The Mercenaries 3D and everything in it belong to Capcom. This repository holds none of it, and it
+  is not affiliated with or endorsed by Capcom.
