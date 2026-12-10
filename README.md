@@ -163,9 +163,11 @@ In every menu, **Enter** or **Space** selects, **Esc** or **Backspace** goes bac
 
 How the port works and what comes next: [PORT_ROADMAP.md](PORT_ROADMAP.md).
 
-## Credits
+## Licences and credits
 
+- This project's code: MIT, see `LICENSE`.
 - [3dsrecomp](https://github.com/fearkov/3dsrecomp) recompiles the game's code; [zakuro](https://github.com/fearkov/zakuro)
-  runs it. Our changes to zakuro are in `patches/`, under zakuro's own licence.
+  (MIT) runs it. Our changes to zakuro are in `patches/`, under zakuro's licence.
+- Built at compile time, not stored here: the crates in `launcher/Cargo.lock`, under their own licences.
 - Resident Evil: The Mercenaries 3D and everything in it belong to Capcom. This repository holds none of it, and it
   is not affiliated with or endorsed by Capcom.
