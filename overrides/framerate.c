@@ -71,8 +71,11 @@ static void set_up(void) {
     delta_min = 1e9f;
 }
 
+void aim_game_frame(Context *ctx); /* aim.c: a mission in play, for zakuro's pointer hold */
+
 RECOMP_OVERRIDE(0x00609790) {
     uint32_t self = ctx->r[0];
+    aim_game_frame(ctx);
     if (!set_up_done) set_up();
     if (force_max > 0) mem_write32(ctx, self + 0x30, as_bits(force_max));
     if (force_base > 0) mem_write32(ctx, self + 0x2C, as_bits(force_base));

@@ -1,0 +1,1270 @@
+From 8b3658807a2b398a842d90caa135a83c2d4e72e5 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Sun, 13 Dec 2026 01:31:55 -0600
+Subject: [PATCH] Mouse aim motion; pointer hidden and held while a game is in
+ play
+
+- Raw mouse motion for front ends aiming with the mouse, only in play;
+  scaled by settings.toml's mouse_aim_sensitivity; motion the game
+  didn't take waits up to 3 frames (games reading the pad every other
+  frame at 30 fps)
+- zakuro_pointer_hold, reported every game frame: while in play the
+  pointer is hidden and held at the window's middle, checked every frame
+  and grabbed again if loose; let go when play ends, on focus loss, F1
+  pause, the F2 menu, front-end menus, the touch popup or close, and the
+  pointer clip is cleared after focus loss
+- Test scripts: mouse_left / mouse_right / mmove / ~ms holds / unfocus;
+  ZAKURO_SHOTS saves screenshots from the game's own image
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro-gpu/src/backend/vulkan.rs | 131 ++++++-
+ crates/zakuro/src/gui.rs                |  18 +-
+ crates/zakuro/src/lib.rs                | 464 +++++++++++++++++++-----
+ crates/zakuro/src/pointer.rs            | 379 +++++++++++++++++++
+ crates/zakuro/src/settings.rs           |   4 +
+ 5 files changed, 909 insertions(+), 87 deletions(-)
+ create mode 100644 crates/zakuro/src/pointer.rs
+
+diff --git a/crates/zakuro-gpu/src/backend/vulkan.rs b/crates/zakuro-gpu/src/backend/vulkan.rs
+index 38d3f09..41d06ac 100644
+--- a/crates/zakuro-gpu/src/backend/vulkan.rs
++++ b/crates/zakuro-gpu/src/backend/vulkan.rs
+@@ -137,6 +137,41 @@ pub struct VulkanPresenter {
+     stereo: Stereo,
+     /// set when the swapchain no longer matches the window
+     stale: bool,
++    /// ZAKURO_SHOTS: pictures of the window saved at set times, for test runs
++    shots: Option<Shots>,
++}
++
++/// ZAKURO_SHOTS="<path prefix>|ms,ms,..." saves what the window shows, as <prefix>-<ms>.png, at
++/// each time (ms after the presenter started; the first frame shown after it), read straight
++/// from the swapchain, so it works for a window off the screens or w/ the display asleep, where
++/// a capture thru the desktop gets nothing
++struct Shots {
++    prefix: String,
++    times: std::collections::VecDeque<u64>,
++    start: std::time::Instant,
++    /// the swapchain's images, and whether they can be copied from
++    images: Vec<vk::Image>,
++    copyable: bool,
++}
++
++impl Shots {
++    fn from_env() -> Option<Shots> {
++        let value = std::env::var("ZAKURO_SHOTS").ok()?;
++        let (prefix, times) = value.split_once('|')?;
++        let mut times: Vec<u64> = times.split(',').filter_map(|ms| ms.trim().parse().ok()).collect();
++        times.sort_unstable();
++        Some(Shots { prefix: prefix.to_owned(), times: times.into(), start: std::time::Instant::now(), images: Vec::new(), copyable: false })
++    }
++
++    /// the time of a shot due now, taken off the list
++    fn due(&mut self) -> Option<u64> {
++        let now = self.start.elapsed().as_millis() as u64;
++        let mut due = None;
++        while self.times.front().is_some_and(|&at| at <= now) {
++            due = self.times.pop_front();
++        }
++        due
++    }
+ }
+ 
+ impl VulkanPresenter {
+@@ -424,6 +459,7 @@ impl VulkanPresenter {
+             integer: false,
+             stereo: Stereo::default(),
+             stale: false,
++            shots: Shots::from_env(),
+         };
+ 
+         presenter.build_swapchain()?;
+@@ -493,6 +529,8 @@ impl VulkanPresenter {
+             log::info!("presenting in {} mode, of {}", name(present_mode), all.join(", "));
+         }
+ 
++        // the images get copied from for ZAKURO_SHOTS, when the surface lets them
++        let copyable = self.shots.is_some() && capabilities.supported_usage_flags.contains(vk::ImageUsageFlags::TRANSFER_SRC);
+         let old = self.swapchain;
+         let info = vk::SwapchainCreateInfoKHR::default()
+             .surface(self.surface)
+@@ -501,7 +539,7 @@ impl VulkanPresenter {
+             .image_color_space(self.surface_format.color_space)
+             .image_extent(extent)
+             .image_array_layers(1)
+-            .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
++            .image_usage(if copyable { vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC } else { vk::ImageUsageFlags::COLOR_ATTACHMENT })
+             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
+             .pre_transform(capabilities.current_transform)
+             .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
+@@ -522,6 +560,10 @@ impl VulkanPresenter {
+ 
+         let images = unsafe { self.swapchain_device.get_swapchain_images(swapchain) }
+             .map_err(vk_fail("getting swapchain images"))?;
++        if let Some(shots) = &mut self.shots {
++            shots.images = images.clone();
++            shots.copyable = copyable;
++        }
+ 
+         for image in images {
+             let view = unsafe {
+@@ -563,6 +605,87 @@ impl VulkanPresenter {
+         Ok(())
+     }
+ 
++    /// ZAKURO_SHOTS: copies the swapchain image just drawn (and not yet shown) to the host and
++    /// saves it; waits for the GPU, which only test runs do
++    fn save_shot(&mut self, image_index: u32, at: u64) -> Result<(), String> {
++        let Some(shots) = &self.shots else { return Ok(()) };
++        if !shots.copyable {
++            return Err("the window's images can't be copied from".into());
++        }
++        let image = *shots.images.get(image_index as usize).ok_or("no such image")?;
++        let path = format!("{}-{at}.png", shots.prefix);
++        let (width, height) = (self.extent.width, self.extent.height);
++        let size = width as u64 * height as u64 * 4;
++        let device = &self.device;
++        let fail = |what: &'static str| move |error: vk::Result| format!("{what}: {error:?}");
++        unsafe {
++            device.device_wait_idle().map_err(fail("waiting for the GPU"))?;
++            let buffer = device
++                .create_buffer(&vk::BufferCreateInfo::default().size(size).usage(vk::BufferUsageFlags::TRANSFER_DST).sharing_mode(vk::SharingMode::EXCLUSIVE), None)
++                .map_err(fail("a buffer"))?;
++            let requirements = device.get_buffer_memory_requirements(buffer);
++            let memory_type = find_memory_type(&self.memory_properties, requirements.memory_type_bits, vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT)
++                .ok_or("no host-visible memory")?;
++            let memory = device
++                .allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(requirements.size).memory_type_index(memory_type), None)
++                .map_err(fail("memory"))?;
++            let result = (|| -> Result<Vec<u8>, String> {
++                device.bind_buffer_memory(buffer, memory, 0).map_err(fail("binding"))?;
++                let commands = device
++                    .allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(self.command_pool).level(vk::CommandBufferLevel::PRIMARY).command_buffer_count(1))
++                    .map_err(fail("a command buffer"))?[0];
++                let range = vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1);
++                let barrier = |from: vk::ImageLayout, to: vk::ImageLayout| {
++                    vk::ImageMemoryBarrier::default()
++                        .src_access_mask(vk::AccessFlags::MEMORY_WRITE)
++                        .dst_access_mask(vk::AccessFlags::MEMORY_READ)
++                        .old_layout(from)
++                        .new_layout(to)
++                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
++                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
++                        .image(image)
++                        .subresource_range(range)
++                };
++                device.begin_command_buffer(commands, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).map_err(fail("recording"))?;
++                let all = vk::PipelineStageFlags::ALL_COMMANDS;
++                device.cmd_pipeline_barrier(commands, all, all, vk::DependencyFlags::empty(), &[], &[], &[barrier(vk::ImageLayout::PRESENT_SRC_KHR, vk::ImageLayout::TRANSFER_SRC_OPTIMAL)]);
++                let region = [vk::BufferImageCopy::default()
++                    .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
++                    .image_extent(vk::Extent3D { width, height, depth: 1 })];
++                device.cmd_copy_image_to_buffer(commands, image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, buffer, &region);
++                device.cmd_pipeline_barrier(commands, all, all, vk::DependencyFlags::empty(), &[], &[], &[barrier(vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR)]);
++                device.end_command_buffer(commands).map_err(fail("recording"))?;
++                let buffers = [commands];
++                device.queue_submit(self.queue, &[vk::SubmitInfo::default().command_buffers(&buffers)], vk::Fence::null()).map_err(fail("submitting"))?;
++                device.queue_wait_idle(self.queue).map_err(fail("waiting"))?;
++                device.free_command_buffers(self.command_pool, &buffers);
++                let mapped = device.map_memory(memory, 0, size, vk::MemoryMapFlags::empty()).map_err(fail("mapping"))? as *const u8;
++                let pixels = std::slice::from_raw_parts(mapped, size as usize).to_vec();
++                device.unmap_memory(memory);
++                Ok(pixels)
++            })();
++            device.destroy_buffer(buffer, None);
++            device.free_memory(memory, None);
++            let mut pixels = result?;
++            // the swapchain's BGRA to the PNG's RGBA, opaque
++            let bgra = matches!(self.surface_format.format, vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB);
++            for pixel in pixels.chunks_exact_mut(4) {
++                if bgra {
++                    pixel.swap(0, 2);
++                }
++                pixel[3] = 255;
++            }
++            let file = std::io::BufWriter::new(std::fs::File::create(&path).map_err(|error| format!("{path}: {error}"))?);
++            let mut encoder = png::Encoder::new(file, width, height);
++            encoder.set_color(png::ColorType::Rgba);
++            encoder.set_depth(png::BitDepth::Eight);
++            let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
++            writer.write_image_data(&pixels).map_err(|error| error.to_string())?;
++        }
++        log::info!("ZAKURO_SHOTS: saved {path}");
++        Ok(())
++    }
++
+     fn destroy_swapchain_resources(&mut self) {
+         unsafe {
+             for framebuffer in self.framebuffers.drain(..) {
+@@ -964,6 +1087,12 @@ impl Presenter for VulkanPresenter {
+                 .map_err(vk_fail("submitting"))?;
+         }
+ 
++        if let Some(at) = self.shots.as_mut().and_then(Shots::due) {
++            if let Err(error) = self.save_shot(image_index, at) {
++                log::warn!("ZAKURO_SHOTS: the picture at {at} ms wasn't saved: {error}");
++            }
++        }
++
+         let swapchains = [self.swapchain];
+         let indices = [image_index];
+         let present = vk::PresentInfoKHR::default()
+diff --git a/crates/zakuro/src/gui.rs b/crates/zakuro/src/gui.rs
+index c35a919..cb60a54 100644
+--- a/crates/zakuro/src/gui.rs
++++ b/crates/zakuro/src/gui.rs
+@@ -10,6 +10,11 @@ use zakuro_gpu::{Overlay, OverlayMesh, OverlayTexture, OverlayVertex};
+ pub struct Gui {
+     pub ctx: egui::Context,
+     state: egui_winit::State,
++    /// the OS pointer hidden whatever egui's own wants (the pointer held while a game aims w/
++    /// the mouse, see pointer.rs)
++    pub hide_cursor: bool,
++    /// it was hidden that way last frame
++    hid_cursor: bool,
+ }
+ 
+ impl Gui {
+@@ -24,7 +29,7 @@ impl Gui {
+             None,
+             Some(8192),
+         );
+-        Gui { ctx, state }
++        Gui { ctx, state, hide_cursor: false, hid_cursor: false }
+     }
+ 
+     /// hands egui an event, true when it wants it for itself
+@@ -45,7 +50,18 @@ impl Gui {
+     pub fn frame(&mut self, window: &Window, ui: impl FnMut(&mut egui::Ui)) -> Overlay {
+         let input = self.state.take_egui_input(window);
+         let mut output = self.ctx.run_ui(input, ui);
++        let wanted = output.platform_output.cursor_icon;
++        if self.hide_cursor {
++            output.platform_output.cursor_icon = egui::CursorIcon::None;
++        }
++        let shown_again = self.hid_cursor && !self.hide_cursor;
++        self.hid_cursor = self.hide_cursor;
+         self.state.handle_platform_output(window, output.platform_output);
++        // the pointer let go: shown as egui wants it now (hidden over a front end's menu w/ its
++        // own drawn pointer), whatever egui last set
++        if shown_again {
++            window.set_cursor_visible(wanted != egui::CursorIcon::None);
++        }
+         let pixels_per_point = output.pixels_per_point;
+         let size = window.inner_size();
+ 
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index e1d5186..6428283 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -10,6 +10,7 @@ mod input;
+ mod library;
+ mod menus;
+ mod microphone;
++mod pointer;
+ mod present;
+ mod pro_controller;
+ mod recompile;
+@@ -94,7 +95,10 @@ pub struct Frontend {
+     pub background: bool,
+     /// presses a test run makes by itself, "ms:button+button,..." w/ ms counted from the start, each
+     /// held a moment; the console's buttons (a b x y l r start select up down left right) or a
+-    /// controller's (pad_a pad_b pad_x pad_y pad_start pad_up pad_down pad_left pad_right)
++    /// controller's (pad_a pad_b pad_x pad_y pad_start pad_up pad_down pad_left pad_right), keyboard
++    /// keys (key_w, key_enter...), the mouse's buttons (mouse_left mouse_right) and its motion for
++    /// mouse aiming ("mmove=40x-10", counts right and down, spread over the hold), "unfocus" (a
++    /// background run's window acts as if it lost focus while it's held); "name~ms" holds one for ms
+     pub script: Option<String>,
+     /// the key that opens Zakuro's menu over the game, Escape w/o one; Escape closes it either way
+     /// (w/ another key, Escape is free for the game's bindings)
+@@ -258,6 +262,8 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         fast_forwarding: false,
+         // a background window never comes in front
+         focused: !frontend().is_some_and(|frontend| frontend.background),
++        pointer_held: None,
++        grab_focus: true,
+         next_shown: Instant::now(),
+         stop: false,
+         camera: None,
+@@ -583,6 +589,11 @@ struct App {
+     fast_forward_key: bool,
+     /// whether the window is in front, for --focus-pad
+     focused: bool,
++    /// the mouse pointer held (hidden, at the window's middle) while the game is in play, see pointer.rs
++    pointer_held: Option<pointer::Held>,
++    /// the window has focus, for holding the pointer (a background run's is pretend, see
++    /// Script::unfocused)
++    grab_focus: bool,
+     /// the game runs as fast as it can, its sound left out
+     fast_forwarding: bool,
+     /// when fast forward shows its next frame, on a grid at the console's frame rate
+@@ -735,11 +746,20 @@ impl ApplicationHandler for App {
+             _ => false,
+         };
+         match event {
+-            WindowEvent::CloseRequested => event_loop.exit(),
++            WindowEvent::CloseRequested => {
++                self.release_pointer("the window closes");
++                event_loop.exit();
++            }
+             // keys let go while another window has the keyboard never come
+-            WindowEvent::Focused(true) => self.focused = true,
++            WindowEvent::Focused(true) => {
++                self.focused = true;
++                self.grab_focus = true;
++            }
+             WindowEvent::Focused(false) => {
+                 self.focused = false;
++                // the pointer goes at once, not on the next frame
++                self.grab_focus = false;
++                self.release_pointer("the window lost focus");
+                 self.fast_forward_key = false;
+                 self.blow(false);
+                 self.keyboard.release();
+@@ -755,44 +775,10 @@ impl ApplicationHandler for App {
+                 }
+                 self.key(event, consumed)
+             }
+-            WindowEvent::MouseInput { state, button, .. } => {
+-                let pressed = state == ElementState::Pressed;
+-                if pressed {
+-                    set_input_scheme(Scheme::Keyboard);
+-                }
+-                // a binding waiting in the settings takes a mouse button too (not the left one,
+-                // that's the click picking the binding)
+-                if pressed && button != MouseButton::Left {
+-                    if let Some(index) = self.menus.rebinding.take() {
+-                        if let Some((_, bound)) = self.settings.keys.all_mut().into_iter().nth(index) {
+-                            *bound = Bind::Mouse(button);
+-                        }
+-                        self.apply_settings();
+-                        return;
+-                    }
+-                }
+-                // a mouse button bound to a console button is that button in play: not over a
+-                // front end's menu, the touch screen the game brought up, or Zakuro's windows
+-                let bound = self.settings.keys.binds(Bind::Mouse(button));
+-                if bound {
+-                    let playing = !self.pointer_taken(consumed) && !self.menu_up && !self.touch_shown;
+-                    if playing || !pressed {
+-                        self.keyboard.mouse_button(button, pressed && playing);
+-                    }
+-                }
+-                if button == MouseButton::Left && !(bound && !self.touch_shown) {
+-                    self.mouse_down = pressed && !self.pointer_taken(consumed);
+-                    self.touch();
+-                }
+-                if button == MouseButton::Right && !bound {
+-                    // over a front end's own menu the right button is that menu's (back)
+-                    let pressed = pressed && !self.pointer_taken(consumed) && !self.menu_up;
+-                    self.tilting_from = pressed.then_some(self.cursor);
+-                    self.tilt();
+-                }
+-            }
++            WindowEvent::MouseInput { state, button, .. } => self.mouse_button(button, state == ElementState::Pressed, consumed),
+             WindowEvent::CursorMoved { position, .. } => {
+-                if (position.x as f32, position.y as f32) != self.cursor {
++                // (the pointer moved to the window's middle to be held isn't the user's doing)
++                if (position.x as f32, position.y as f32) != self.cursor && self.pointer_held.is_none() {
+                     set_input_scheme(Scheme::Keyboard);
+                 }
+                 self.cursor = (position.x as f32, position.y as f32);
+@@ -804,6 +790,16 @@ impl ApplicationHandler for App {
+         }
+     }
+ 
++    /// the mouse's own motion (not the pointer's: it goes on at the screen's edge), for a game's
++    /// mouse aiming, only while the mouse is in play (see App::mouse_in_play)
++    fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: winit::event::DeviceId, event: winit::event::DeviceEvent) {
++        if let winit::event::DeviceEvent::MouseMotion { delta } = event {
++            if self.focused && self.mouse_in_play(false) {
++                mouse_aim_add(delta.0 as f32, delta.1 as f32);
++            }
++        }
++    }
++
+     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+         if let Some(window) = &self.window {
+             window.request_redraw();
+@@ -1101,6 +1097,101 @@ impl App {
+         consumed || self.game.is_none() || self.menus.menu_open || self.gui.as_ref().is_some_and(Gui::wants_pointer)
+     }
+ 
++    /// the mouse is the game's: not over a front end's menu, the touch screen the game brought
++    /// up, or Zakuro's windows
++    fn mouse_in_play(&self, consumed: bool) -> bool {
++        !self.pointer_taken(consumed) && !self.menu_up && !self.touch_shown
++    }
++
++    /// what decides whether the pointer is held now, see pointer::not_held
++    fn pointer_conditions(&self) -> pointer::Conditions {
++        let typing = self.game.as_ref().is_some_and(|game| game.system.keyboard_request().is_some());
++        let background = frontend().is_some_and(|frontend| frontend.background);
++        let (in_play, play_age) = pointer::asked();
++        pointer::Conditions {
++            focused: self.grab_focus && (background || self.focused),
++            running: self.game.is_some() && !self.paused && !self.menus.over_game() && !typing,
++            zakuro: self.pointer_taken(false),
++            frontend_menu: self.menu_up,
++            touch_shown: self.touch_shown,
++            in_play,
++            play_age,
++            closing: self.stop,
++        }
++    }
++
++    /// holds the pointer or lets it go, as the game is in play or not; every frame, so a missed
++    /// end of play can't keep it held
++    fn update_pointer(&mut self) {
++        let background = frontend().is_some_and(|frontend| frontend.background);
++        if background {
++            // a test run's pretend focus, see Script::unfocused
++            let focus = !self.script.as_ref().is_some_and(Script::unfocused);
++            if focus != self.grab_focus {
++                log::info!("mouse pointer: the window {} (test script)", if focus { "has focus again" } else { "lost focus" });
++                self.grab_focus = focus;
++            }
++        }
++        let conditions = self.pointer_conditions();
++        match (pointer::not_held(&conditions), self.pointer_held.is_some()) {
++            (None, false) => {
++                let Some(window) = &self.window else { return };
++                self.pointer_held = Some(pointer::hold(window, background));
++            }
++            (Some(why), true) => self.release_pointer(why),
++            (None, true) => {
++                // still held? (the OS can drop the clip; a hold can fail to take)
++                if let (Some(held), Some(window)) = (&mut self.pointer_held, &self.window) {
++                    pointer::verify(window, held);
++                }
++            }
++            _ => {}
++        }
++    }
++
++    /// lets the pointer go, if it's held
++    fn release_pointer(&mut self, why: &str) {
++        if let (Some(held), Some(window)) = (self.pointer_held.take(), &self.window) {
++            pointer::release(window, held, why);
++        }
++    }
++
++    /// a mouse button pressed or let go (consumed: egui took the event)
++    fn mouse_button(&mut self, button: MouseButton, pressed: bool, consumed: bool) {
++        if pressed {
++            set_input_scheme(Scheme::Keyboard);
++        }
++        // a binding waiting in the settings takes a mouse button too (not the left one,
++        // that's the click picking the binding)
++        if pressed && button != MouseButton::Left {
++            if let Some(index) = self.menus.rebinding.take() {
++                if let Some((_, bound)) = self.settings.keys.all_mut().into_iter().nth(index) {
++                    *bound = Bind::Mouse(button);
++                }
++                self.apply_settings();
++                return;
++            }
++        }
++        // a mouse button bound to a console button is that button in play
++        let bound = self.settings.keys.binds(Bind::Mouse(button));
++        if bound {
++            let playing = self.mouse_in_play(consumed);
++            if playing || !pressed {
++                self.keyboard.mouse_button(button, pressed && playing);
++            }
++        }
++        if button == MouseButton::Left && !(bound && !self.touch_shown) {
++            self.mouse_down = pressed && !self.pointer_taken(consumed);
++            self.touch();
++        }
++        if button == MouseButton::Right && !bound {
++            // over a front end's own menu the right button is that menu's (back)
++            let pressed = pressed && !self.pointer_taken(consumed) && !self.menu_up;
++            self.tilting_from = pressed.then_some(self.cursor);
++            self.tilt();
++        }
++    }
++
+     /// where the screens go now, the on demand layout showing the bottom screen over the top one while it's called up
+     fn screen_layout(&self) -> ScreenLayout {
+         match self.layout {
+@@ -1569,6 +1660,7 @@ impl App {
+ 
+     fn step(&mut self, event_loop: &ActiveEventLoop) {
+         if self.stop || QUIT.load(std::sync::atomic::Ordering::Relaxed) {
++            self.release_pointer("the window closes");
+             event_loop.exit();
+             return;
+         }
+@@ -1614,10 +1706,16 @@ impl App {
+             let start = Instant::now();
+             self.emulate();
+             self.spent.emulating.add(start.elapsed());
+-        } else if let Some(audio) = &self.audio {
+-            // the sound stops w/ the game, which isn't falling behind
+-            audio.hold();
++        } else {
++            // a game that doesn't run isn't in play, and won't say when it stops
++            pointer::stopped();
++            if let Some(audio) = &self.audio {
++                // the sound stops w/ the game, which isn't falling behind
++                audio.hold();
++            }
+         }
++        // the pointer held while the game aims w/ the mouse, checked every frame
++        self.update_pointer();
+ 
+         self.next_frame += FRAME_TIME;
+         if fast {
+@@ -1681,7 +1779,9 @@ impl App {
+ 
+     /// runs one frame of the game
+     fn emulate(&mut self) {
+-        let Some(game) = &mut self.game else { return };
++        if self.game.is_none() {
++            return;
++        }
+         let menu = self.menu_asked.asked();
+         self.menu_up = menu.is_some();
+         // the menu keys (Enter, Esc...) work in a front end's menus and the game's own ones it
+@@ -1697,6 +1797,21 @@ impl App {
+                 self.keyboard.key(winit::keyboard::PhysicalKey::Code(key), pressed);
+             }
+         }
++        // its mouse buttons and motion, thru the same paths as real ones
++        if let Some((buttons, motion)) = self.script.as_mut().map(Script::mouse_changes) {
++            for (button, pressed) in buttons {
++                self.mouse_button(button, pressed, false);
++            }
++            if motion != [0.0; 2] && self.mouse_in_play(false) {
++                mouse_aim_add(motion[0], motion[1]);
++            }
++        }
++        // the mouse's motion since the last frame is this frame's, for the game to take; what
++        // it didn't take waits a few frames (a game at 30 fps reads its pad every other one),
++        // then goes, so motion while it doesn't aim never piles up
++        mouse_aim_frame(self.settings.mouse_aim_sensitivity);
++        pointer::frame();
++        let Some(game) = &mut self.game else { return };
+         let input = match &mut game.replay {
+             Some(replay) => replay.input(game.frame),
+             None => {
+@@ -1971,7 +2086,9 @@ impl App {
+             .and_then(|path| std::fs::metadata(path).ok()?.modified().ok())
+             .map(ago);
+         let program_id = self.program_id();
++        let hide_cursor = self.pointer_held.as_ref().is_some_and(pointer::Held::hides);
+         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
++        gui.hide_cursor = hide_cursor;
+         let show_fps = self.settings.show_fps;
+         let game = self.game.as_ref().map(|game| (game.name.clone(), game.fps, game.system.recompiled.is_some()));
+         let fast = self.fast_forwarding;
+@@ -2151,6 +2268,64 @@ mod tests {
+         assert_eq!(script.key_changes(), vec![(KeyCode::KeyS, false)]);
+     }
+ 
++    /// "~ms" holds a script's button that long; its mouse buttons press and let go once each,
++    /// and its motion comes spread over the hold, all of it in the end
++    #[test]
++    fn script_holds_and_mouse_motion() {
++        use winit::event::MouseButton;
++        assert_eq!(script_hold("r~3000"), ("r", 3000));
++        assert_eq!(script_hold("r"), ("r", SCRIPT_HOLD_MS));
++        assert_eq!(script_motion("mmove=40x-10"), Some([40.0, -10.0]));
++        assert_eq!(script_motion("move=40x10"), None);
++        let mut script = Script::parse("0:r~1000+mouse_right~1000+mmove=100x-50~1000");
++        assert!(script.held().0.contains(zakuro_core::services::hid::PadState::R));
++        let (buttons, first) = script.mouse_changes();
++        assert_eq!(buttons, vec![(MouseButton::Right, true)]);
++        // half way thru: about half the motion in all
++        script.started -= std::time::Duration::from_millis(500);
++        let (buttons, half) = script.mouse_changes();
++        assert!(buttons.is_empty());
++        let so_far = first[0] + half[0];
++        assert!((45.0..=60.0).contains(&so_far), "{so_far}");
++        // past the hold: the rest, and the button lets go
++        script.started -= std::time::Duration::from_millis(1000);
++        let (buttons, rest) = script.mouse_changes();
++        assert_eq!(buttons, vec![(MouseButton::Right, false)]);
++        assert!((first[0] + half[0] + rest[0] - 100.0).abs() < 0.01);
++        assert!((first[1] + half[1] + rest[1] + 50.0).abs() < 0.01);
++        assert!(!script.held().0.contains(zakuro_core::services::hid::PadState::R));
++        assert_eq!(script.mouse_changes().1, [0.0; 2]);
++    }
++
++    /// the mouse's motion is the frame's that begins after it, once, times the sensitivity; motion
++    /// the game doesn't take waits MOUSE_AIM_KEEP frames, then goes
++    #[test]
++    fn mouse_aim_motion_is_one_frames() {
++        let take = || {
++            let (mut x, mut y) = (0.0f32, 0.0f32);
++            zakuro_mouse_aim_take(&mut x, &mut y);
++            [x, y]
++        };
++        mouse_aim_frame(1.0);
++        take();
++        mouse_aim_add(10.0, -4.0);
++        mouse_aim_add(2.0, 0.0);
++        assert_eq!(take(), [0.0, 0.0], "not before its frame begins");
++        mouse_aim_frame(0.5);
++        assert_eq!(take(), [6.0, -2.0]);
++        assert_eq!(take(), [0.0, 0.0], "once");
++        mouse_aim_add(8.0, 8.0);
++        mouse_aim_frame(1.0);
++        mouse_aim_add(2.0, 0.0);
++        mouse_aim_frame(1.0);
++        assert_eq!(take(), [10.0, 8.0], "a frame that didn't take it passes it on");
++        mouse_aim_add(8.0, 8.0);
++        for _ in 0..MOUSE_AIM_KEEP + 2 {
++            mouse_aim_frame(1.0);
++        }
++        assert_eq!(take(), [0.0, 0.0], "but not for long");
++    }
++
+     /// a frame only goes unshown while the game runs behind w/ a presenter that waits for the display, a few in a row at most
+     #[test]
+     fn frames_go_unshown_only_when_showing_would_wait() {
+@@ -2391,12 +2566,100 @@ pub extern "C" fn zakuro_menu_input_mark(flags: u32) {
+     MENU_INPUT_MARK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+ }
+ 
++/// the mouse's motion for a game's mouse aiming, in the mouse's own counts: what came since the
++/// last frame began, and what the frame running now may take (zakuro_mouse_aim_take)
++static MOUSE_AIM: std::sync::Mutex<MouseAim> =
++    std::sync::Mutex::new(MouseAim { coming: [0.0; 2], frame: [0.0; 2], untaken: 0 });
++
++/// frames motion waits for the game to take it: a game at 30 fps reads its pad every other
++/// frame, and one running behind skips a few; older motion goes, so none turns the aim later on
++const MOUSE_AIM_KEEP: u32 = 3;
++
++struct MouseAim {
++    coming: [f32; 2],
++    frame: [f32; 2],
++    /// frames since the game last took the motion
++    untaken: u32,
++}
++
++fn mouse_aim_add(dx: f32, dy: f32) {
++    let mut aim = MOUSE_AIM.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++    aim.coming[0] += dx;
++    aim.coming[1] += dy;
++}
++
++/// a frame begins: the motion since the last one, times the sensitivity, is its, w/ what the
++/// last frames didn't take if it's recent
++fn mouse_aim_frame(sensitivity: f32) {
++    let mut aim = MOUSE_AIM.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++    let sensitivity = if sensitivity.is_finite() { sensitivity.max(0.0) } else { 1.0 };
++    if aim.frame != [0.0; 2] {
++        aim.untaken += 1;
++    }
++    if aim.untaken > MOUSE_AIM_KEEP {
++        aim.frame = [0.0; 2];
++        aim.untaken = 0;
++    }
++    aim.frame[0] += aim.coming[0] * sensitivity;
++    aim.frame[1] += aim.coming[1] * sensitivity;
++    aim.coming = [0.0; 2];
++}
++
++/// for a recompiled game's C patches: the mouse's motion this frame (right and down, in the
++/// mouse's counts times settings.toml's mouse_aim_sensitivity), once; 0 after that, and while
++/// the mouse isn't the game's (over a menu, the touch screen, Zakuro's windows). The patch
++/// decides whether the game aims and turns it into the game's aim
++#[no_mangle]
++pub extern "C" fn zakuro_mouse_aim_take(dx: *mut f32, dy: *mut f32) {
++    let mut aim = MOUSE_AIM.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++    let [x, y] = std::mem::take(&mut aim.frame);
++    aim.untaken = 0;
++    // SAFETY: the C patch hands two floats of its own
++    unsafe {
++        if !dx.is_null() {
++            *dx = x;
++        }
++        if !dy.is_null() {
++            *dy = y;
++        }
++    }
++}
++
+ /// presses a test run makes by itself, see Frontend::script
+ struct Script {
+     started: Instant,
+     presses: Vec<(u64, Vec<String>)>,
+     /// the keyboard keys it held last frame, to press and let go of them as keys do
+     keys: Vec<winit::keyboard::KeyCode>,
++    /// the mouse buttons it held last frame, same way
++    mouse: Vec<winit::event::MouseButton>,
++    /// the ms its mouse motion was given up to, see mouse_changes
++    moved_to: u64,
++}
++
++/// a script's button and how long it's held: "r" a moment (SCRIPT_HOLD_MS), "r~3000" 3 s
++fn script_hold(button: &str) -> (&str, u64) {
++    match button.split_once('~') {
++        Some((name, ms)) => (name, ms.trim().parse().unwrap_or(SCRIPT_HOLD_MS)),
++        None => (button, SCRIPT_HOLD_MS),
++    }
++}
++
++/// a script's mouse button, "mouse_left" / "mouse_right", pressed thru zakuro like a real one
++/// (the launcher's "click" / "mdown" are its menus' own)
++fn script_mouse(name: &str) -> Option<winit::event::MouseButton> {
++    match name {
++        "mouse_left" => Some(winit::event::MouseButton::Left),
++        "mouse_right" => Some(winit::event::MouseButton::Right),
++        _ => None,
++    }
++}
++
++/// a script's mouse motion, "mmove=40x-10": right 40 counts and up 10, spread evenly over the
++/// time it's held
++fn script_motion(name: &str) -> Option<[f32; 2]> {
++    let (x, y) = name.strip_prefix("mmove=")?.split_once('x')?;
++    Some([x.trim().parse().ok()?, y.trim().parse().ok()?])
+ }
+ 
+ /// a script's keyboard key, "key_w", "key_enter", "key_up"..., as a key
+@@ -2439,18 +2702,50 @@ impl Script {
+                 Some((ms, buttons.split('+').map(|button| button.trim().to_ascii_lowercase()).collect()))
+             })
+             .collect();
+-        Script { started: Instant::now(), presses, keys: Vec::new() }
++        Script { started: Instant::now(), presses, keys: Vec::new(), mouse: Vec::new(), moved_to: 0 }
++    }
++
++    /// the buttons held at a time (ms from the start), by name
++    fn held_at(&self, now: u64) -> impl Iterator<Item = &str> {
++        self.presses.iter().flat_map(move |(at, buttons)| {
++            buttons.iter().map(|button| script_hold(button)).filter(move |(_, hold)| now >= *at && now < at + hold).map(|(name, _)| name)
++        })
++    }
++
++    /// the mouse buttons pressed and let go of since the last call, and the mouse's motion since then
++    fn mouse_changes(&mut self) -> (Vec<(winit::event::MouseButton, bool)>, [f32; 2]) {
++        let now = self.started.elapsed().as_millis() as u64;
++        let held: Vec<_> = self.held_at(now).filter_map(script_mouse).collect();
++        let mut changes: Vec<_> = self.mouse.iter().filter(|button| !held.contains(button)).map(|&button| (button, false)).collect();
++        changes.extend(held.iter().filter(|button| !self.mouse.contains(button)).map(|&button| (button, true)));
++        self.mouse = held;
++        // each move's share of the time since the last call
++        let from = self.moved_to.min(now);
++        let mut motion = [0.0f32; 2];
++        for (at, buttons) in &self.presses {
++            for (name, hold) in buttons.iter().map(|button| script_hold(button)) {
++                let Some(delta) = script_motion(name) else { continue };
++                let hold = hold.max(1);
++                let overlap = (now.min(at + hold)).saturating_sub(from.max(*at));
++                let share = overlap as f32 / hold as f32;
++                motion[0] += delta[0] * share;
++                motion[1] += delta[1] * share;
++            }
++        }
++        self.moved_to = now;
++        (changes, motion)
++    }
++
++    /// "unfocus" held: a background run's window acts as if it lost focus (the pointer it would hold goes)
++    fn unfocused(&self) -> bool {
++        let now = self.started.elapsed().as_millis() as u64;
++        self.held_at(now).any(|button| button == "unfocus")
+     }
+ 
+     /// the keyboard keys the script presses and lets go of since the last call: (key, pressed)
+     fn key_changes(&mut self) -> Vec<(winit::keyboard::KeyCode, bool)> {
+         let now = self.started.elapsed().as_millis() as u64;
+-        let held: Vec<_> = self
+-            .presses
+-            .iter()
+-            .filter(|(at, _)| now >= *at && now < at + SCRIPT_HOLD_MS)
+-            .flat_map(|(_, buttons)| buttons.iter().filter_map(|button| script_key(button)))
+-            .collect();
++        let held: Vec<_> = self.held_at(now).filter_map(script_key).collect();
+         let mut changes: Vec<_> = self.keys.iter().filter(|key| !held.contains(key)).map(|&key| (key, false)).collect();
+         changes.extend(held.iter().filter(|key| !self.keys.contains(key)).map(|&key| (key, true)));
+         self.keys = held;
+@@ -2464,40 +2759,39 @@ impl Script {
+         let now = self.started.elapsed().as_millis() as u64;
+         let mut console = PadState::empty();
+         let mut pad = Vec::new();
+-        for (at, buttons) in &self.presses {
+-            if now < *at || now >= at + SCRIPT_HOLD_MS {
+-                continue;
+-            }
+-            for button in buttons {
+-                match button.as_str() {
+-                    "a" => console |= PadState::A,
+-                    "b" => console |= PadState::B,
+-                    "x" => console |= PadState::X,
+-                    "y" => console |= PadState::Y,
+-                    "l" => console |= PadState::L,
+-                    "r" => console |= PadState::R,
+-                    "start" => console |= PadState::START,
+-                    "select" => console |= PadState::SELECT,
+-                    "up" => console |= PadState::UP,
+-                    "down" => console |= PadState::DOWN,
+-                    "left" => console |= PadState::LEFT,
+-                    "right" => console |= PadState::RIGHT,
+-                    "pad_a" => pad.push(Button::South),
+-                    "pad_b" => pad.push(Button::East),
+-                    "pad_x" => pad.push(Button::West),
+-                    "pad_y" => pad.push(Button::North),
+-                    "pad_start" => pad.push(Button::Start),
+-                    "pad_up" => pad.push(Button::DPadUp),
+-                    "pad_down" => pad.push(Button::DPadDown),
+-                    "pad_left" => pad.push(Button::DPadLeft),
+-                    "pad_right" => pad.push(Button::DPadRight),
+-                    // the mouse, for a front end's own menus, which read the script themselves
+-                    "click" | "rclick" | "mdown" | "mup" => {}
+-                    mouse if mouse.starts_with("move=") || mouse.starts_with("wheel=") => {}
+-                    // the keyboard's, see key_changes
+-                    key if script_key(key).is_some() => {}
+-                    other => log::warn!("the script's button {other} isn't one"),
+-                }
++        for button in self.held_at(now) {
++            match button {
++                "a" => console |= PadState::A,
++                "b" => console |= PadState::B,
++                "x" => console |= PadState::X,
++                "y" => console |= PadState::Y,
++                "l" => console |= PadState::L,
++                "r" => console |= PadState::R,
++                "start" => console |= PadState::START,
++                "select" => console |= PadState::SELECT,
++                "up" => console |= PadState::UP,
++                "down" => console |= PadState::DOWN,
++                "left" => console |= PadState::LEFT,
++                "right" => console |= PadState::RIGHT,
++                "pad_a" => pad.push(Button::South),
++                "pad_b" => pad.push(Button::East),
++                "pad_x" => pad.push(Button::West),
++                "pad_y" => pad.push(Button::North),
++                "pad_start" => pad.push(Button::Start),
++                "pad_up" => pad.push(Button::DPadUp),
++                "pad_down" => pad.push(Button::DPadDown),
++                "pad_left" => pad.push(Button::DPadLeft),
++                "pad_right" => pad.push(Button::DPadRight),
++                // the mouse, for a front end's own menus, which read the script themselves
++                "click" | "rclick" | "mdown" | "mup" => {}
++                mouse if mouse.starts_with("move=") || mouse.starts_with("wheel=") => {}
++                // the window losing focus, pretend, see unfocused
++                "unfocus" => {}
++                // zakuro's own mouse, see mouse_changes
++                mouse if script_mouse(mouse).is_some() || script_motion(mouse).is_some() => {}
++                // the keyboard's, see key_changes
++                key if script_key(key).is_some() => {}
++                other => log::warn!("the script's button {other} isn't one"),
+             }
+         }
+         (console, pad)
+diff --git a/crates/zakuro/src/pointer.rs b/crates/zakuro/src/pointer.rs
+new file mode 100644
+index 0000000..5e474e9
+--- /dev/null
++++ b/crates/zakuro/src/pointer.rs
+@@ -0,0 +1,379 @@
++//! the mouse pointer held while a game is in play: hidden, at the window's middle
++//! (CursorGrabMode::Locked; Confined where that's all there is), so a click never leaves the game
++//! and the mouse's own motion still aims; let go and shown, where it is (the middle), the moment
++//! play stops or anything else takes the mouse (focus, menus, the touch screen...). The game's
++//! patch says when it's in play (zakuro_pointer_hold), every game frame
++
++use winit::dpi::PhysicalPosition;
++use winit::window::{CursorGrabMode, Window};
++
++/// what decides whether the pointer is held, gathered each frame
++#[derive(Clone, Copy, Debug, Default)]
++pub struct Conditions {
++    /// the window has the keyboard and mouse (a background test run pretends, see Script::unfocused)
++    pub focused: bool,
++    /// the game runs: not paused, not under Zakuro's menu, not waiting on its keyboard
++    pub running: bool,
++    /// Zakuro's own menu or windows have the pointer
++    pub zakuro: bool,
++    /// a front end's own menu is up
++    pub frontend_menu: bool,
++    /// the touch screen popped up over the top one
++    pub touch_shown: bool,
++    /// the game said it's in play (zakuro_pointer_hold)
++    pub in_play: bool,
++    /// frames since the game last said whether it is
++    pub play_age: u32,
++    /// the window is closing
++    pub closing: bool,
++}
++
++/// how many frames a game's "in play" holds w/o being said again: one at 30 fps runs a game
++/// frame every other one, and a game's frame can stall a few (RE:M3D at a mission's message
++/// pages: let go and held again in the same moment w/ 3); past this, play whose end went unsaid
++/// ends
++pub const PLAY_FRESH: u32 = 10;
++
++/// why the pointer isn't held, None when it is
++pub fn not_held(c: &Conditions) -> Option<&'static str> {
++    if c.closing {
++        Some("the window closes")
++    } else if !c.focused {
++        Some("the window lost focus")
++    } else if !c.running {
++        Some("the game doesn't run (paused, Zakuro's menu, the game's keyboard)")
++    } else if c.zakuro {
++        Some("Zakuro's menu or windows have the pointer")
++    } else if c.frontend_menu {
++        Some("the front end's menu is up")
++    } else if c.touch_shown {
++        Some("the touch screen is up")
++    } else if c.in_play && c.play_age > PLAY_FRESH {
++        Some("the game stopped saying it's in play")
++    } else if !c.in_play {
++        Some("the game isn't in play")
++    } else {
++        None
++    }
++}
++
++/// the game's "in play" (zakuro_pointer_hold), and frames since it said so
++static HOLD: std::sync::Mutex<(bool, u32)> = std::sync::Mutex::new((false, 0));
++
++/// for a recompiled game's C patches: whether the game is in play now (a mission, w/ the player
++/// in control), said every game frame, so zakuro hides the pointer and holds it at the window's
++/// middle while it is; one not said again for a few frames ends by itself
++#[no_mangle]
++pub extern "C" fn zakuro_pointer_hold(in_play: i32) {
++    *HOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = (in_play != 0, 0);
++}
++
++/// a frame of the game begins
++pub fn frame() {
++    let mut hold = HOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++    hold.1 = hold.1.saturating_add(1);
++}
++
++/// the game stopped running: not in play (it says so again when it is)
++pub fn stopped() {
++    HOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).0 = false;
++}
++
++/// the game's "in play" and its age in frames
++pub fn asked() -> (bool, u32) {
++    *HOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
++}
++
++/// the pointer held
++pub struct Held {
++    /// where it's held, on the screen (Windows)
++    held_at: Option<(i32, i32)>,
++    /// the clip rectangle holding it (Windows), let go of by hand when winit can't (unfocused)
++    clip: Option<os::Rect>,
++    /// the background test run's: nothing done to the real pointer
++    dry: bool,
++    /// frames since it was last (re)held, and what the last check found (clip ours, pointer showing)
++    since: u32,
++    checked: Option<(bool, bool)>,
++    /// times it was held again after a check found it loose
++    again: u32,
++}
++
++/// frames between tries to hold a pointer found loose
++const RETRY_FRAMES: u32 = 10;
++
++impl Held {
++    /// the pointer is really hidden (not a background run's pretend hold)
++    pub fn hides(&self) -> bool {
++        !self.dry
++    }
++}
++
++fn screen(position: Option<(i32, i32)>) -> String {
++    position.map_or("unknown".into(), |(x, y)| format!("{x},{y}"))
++}
++
++/// holds the pointer: hidden, at the window's middle. dry (a background run) only logs, the real
++/// pointer is the user's
++pub fn hold(window: &Window, dry: bool) -> Held {
++    let before = os::cursor();
++    if dry {
++        log::info!("mouse pointer: would hold it at the window's middle and hide it, play began; pointer at {} (background run: left alone)", screen(before));
++        return Held { held_at: None, clip: None, dry, since: 0, checked: None, again: 0 };
++    }
++    let (mode, moved, middle) = grab(window);
++    let held_at = os::cursor();
++    let clip = os::clip();
++    let size = window.inner_size();
++    log::info!(
++        "mouse pointer: held ({mode}), hidden, play began; was at {}, moved to the window's middle {:.0},{:.0}{}, now at {}, clip {:?}, showing {:?}, window client at {:?} {}x{}",
++        screen(before),
++        middle.x,
++        middle.y,
++        if moved { "" } else { " (couldn't move it)" },
++        screen(held_at),
++        clip,
++        os::showing(),
++        window.inner_position().ok().map(|p| (p.x, p.y)),
++        size.width,
++        size.height
++    );
++    Held { held_at, clip, dry, since: 0, checked: None, again: 0 }
++}
++
++/// the pointer to the window's middle, held there and hidden: (how, moved, the middle)
++fn grab(window: &Window) -> (&'static str, bool, PhysicalPosition<f64>) {
++    let size = window.inner_size();
++    let middle = PhysicalPosition::new((size.width / 2) as f64, (size.height / 2) as f64);
++    let moved = window.set_cursor_position(middle).is_ok();
++    let mode = match window.set_cursor_grab(CursorGrabMode::Locked) {
++        Ok(()) => "locked",
++        Err(_) => match window.set_cursor_grab(CursorGrabMode::Confined) {
++            Ok(()) => "confined",
++            Err(error) => {
++                log::warn!("mouse pointer: can't be held: {error}");
++                "not held"
++            }
++        },
++    };
++    window.set_cursor_visible(false);
++    (mode, moved, middle)
++}
++
++/// every frame it's held: is it still? The clip must be the one it got (a small one, the pointer
++/// can't move), and the pointer not showing over the window; one found loose (the clip dropped
++/// or never taken, the pointer shown) is held again, every RETRY_FRAMES frames until it holds
++pub fn verify(window: &Window, held: &mut Held) {
++    if held.dry || !os::CHECKS {
++        return;
++    }
++    held.since = held.since.saturating_add(1);
++    let clip = os::clip();
++    let clip_ok = clip.is_some_and(os::small) && clip == held.clip;
++    let showing = os::showing();
++    let shown = showing.is_some_and(|(showing, cursor)| showing && cursor);
++    let state = (clip_ok, shown);
++    if held.checked != Some(state) {
++        log::info!(
++            "mouse pointer: check after {} frames: clip {:?} ({}), pointer at {}, showing {:?}",
++            held.since,
++            clip,
++            if clip_ok { "held" } else { "NOT held" },
++            screen(os::cursor()),
++            showing
++        );
++        held.checked = Some(state);
++    }
++    if (clip_ok && !shown) || held.since < RETRY_FRAMES {
++        return;
++    }
++    held.again += 1;
++    if shown && clip_ok {
++        // winit thinks it's hidden already: let it show and hide it again
++        window.set_cursor_visible(true);
++        window.set_cursor_visible(false);
++    } else {
++        let _ = window.set_cursor_grab(CursorGrabMode::None);
++        grab(window);
++    }
++    held.clip = os::clip();
++    held.held_at = os::cursor();
++    held.since = 0;
++    if held.again <= 20 || held.again % 100 == 0 {
++        log::info!(
++            "mouse pointer: held again ({} time{}): clip now {:?}, pointer at {}, showing {:?}",
++            held.again,
++            if held.again == 1 { "" } else { "s" },
++            held.clip,
++            screen(held.held_at),
++            os::showing()
++        );
++    }
++}
++
++/// lets it go where it is (the window's middle, where it was held): shown (by the GUI, see
++/// Gui::hide_cursor)
++pub fn release(window: &Window, held: Held, why: &str) {
++    if held.dry {
++        log::info!("mouse pointer: would let go and show it at the window's middle ({why}; background run: left alone)");
++        return;
++    }
++    let _ = window.set_cursor_grab(CursorGrabMode::None);
++    // winit only lets go of the clip while the window has focus; one that lost it lets go here,
++    // if the clip is still ours
++    let mut cleared_by_hand = false;
++    if held.clip.is_some() && os::clip() == held.clip {
++        os::unclip();
++        cleared_by_hand = true;
++    }
++    log::info!(
++        "mouse pointer: let go, shown ({why}); held at {}, now at {}, clip {:?}{}",
++        screen(held.held_at),
++        screen(os::cursor()),
++        os::clip(),
++        if cleared_by_hand { " (cleared by hand)" } else { "" }
++    );
++}
++
++#[cfg(windows)]
++mod os {
++    #[repr(C)]
++    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++    pub struct Rect {
++        left: i32,
++        top: i32,
++        right: i32,
++        bottom: i32,
++    }
++
++    #[repr(C)]
++    #[derive(Default)]
++    struct Point {
++        x: i32,
++        y: i32,
++    }
++
++    #[link(name = "user32")]
++    extern "system" {
++        fn GetCursorPos(point: *mut Point) -> i32;
++        fn GetClipCursor(rect: *mut Rect) -> i32;
++        fn ClipCursor(rect: *const Rect) -> i32;
++        fn GetSystemMetrics(index: i32) -> i32;
++        fn GetCursorInfo(info: *mut CursorInfo) -> i32;
++    }
++
++    #[repr(C)]
++    struct CursorInfo {
++        size: u32,
++        flags: u32,
++        cursor: isize,
++        position: Point,
++    }
++
++    /// whether the pointer checks work here
++    pub const CHECKS: bool = true;
++
++    /// the pointer showing (CURSOR_SHOWING), and w/ a cursor image (not SetCursor(NULL))
++    pub fn showing() -> Option<(bool, bool)> {
++        let mut info = CursorInfo { size: std::mem::size_of::<CursorInfo>() as u32, flags: 0, cursor: 0, position: Point::default() };
++        // SAFETY: a CURSORINFO of our own, its size set
++        (unsafe { GetCursorInfo(&mut info) } != 0).then_some((info.flags & 1 != 0, info.cursor != 0))
++    }
++
++    /// a clip the pointer can't move in (Locked's 1x1)
++    pub fn small(rect: Rect) -> bool {
++        rect.right - rect.left <= 2 && rect.bottom - rect.top <= 2
++    }
++
++    /// the pointer on the screen
++    pub fn cursor() -> Option<(i32, i32)> {
++        let mut point = Point::default();
++        // SAFETY: a POINT of our own
++        (unsafe { GetCursorPos(&mut point) } != 0).then_some((point.x, point.y))
++    }
++
++    /// the rectangle the pointer is held in, None when it's the whole desktop (not held)
++    pub fn clip() -> Option<Rect> {
++        let mut rect = Rect::default();
++        // SAFETY: a RECT of our own
++        if unsafe { GetClipCursor(&mut rect) } == 0 {
++            return None;
++        }
++        // SM_XVIRTUALSCREEN 76, SM_YVIRTUALSCREEN 77, SM_CXVIRTUALSCREEN 78, SM_CYVIRTUALSCREEN 79
++        // SAFETY: plain values
++        let desktop = unsafe {
++            let (x, y) = (GetSystemMetrics(76), GetSystemMetrics(77));
++            Rect { left: x, top: y, right: x + GetSystemMetrics(78), bottom: y + GetSystemMetrics(79) }
++        };
++        (rect != desktop).then_some(rect)
++    }
++
++    pub fn unclip() {
++        // SAFETY: null lets go
++        unsafe { ClipCursor(std::ptr::null()) };
++    }
++}
++
++#[cfg(not(windows))]
++mod os {
++    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
++    pub struct Rect;
++
++    pub fn cursor() -> Option<(i32, i32)> {
++        None
++    }
++    pub fn clip() -> Option<Rect> {
++        None
++    }
++    pub fn unclip() {}
++    pub const CHECKS: bool = false;
++    pub fn showing() -> Option<(bool, bool)> {
++        None
++    }
++    pub fn small(_: Rect) -> bool {
++        true
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn playing() -> Conditions {
++        Conditions { focused: true, running: true, in_play: true, ..Default::default() }
++    }
++
++    /// held only while the game is in play and nothing else has the mouse
++    #[test]
++    fn held_only_while_aiming_in_play() {
++        assert_eq!(not_held(&playing()), None);
++        assert!(not_held(&Conditions { in_play: false, ..playing() }).is_some());
++        assert!(not_held(&Conditions { focused: false, ..playing() }).is_some());
++        assert!(not_held(&Conditions { running: false, ..playing() }).is_some());
++        assert!(not_held(&Conditions { zakuro: true, ..playing() }).is_some());
++        assert!(not_held(&Conditions { frontend_menu: true, ..playing() }).is_some());
++        assert!(not_held(&Conditions { touch_shown: true, ..playing() }).is_some());
++        assert!(not_held(&Conditions { closing: true, ..playing() }).is_some());
++    }
++
++    /// play the game stops saying ends a few frames later, even w/o the game saying it ended
++    #[test]
++    fn an_unsaid_play_end_lets_go() {
++        for age in 0..=PLAY_FRESH {
++            assert_eq!(not_held(&Conditions { play_age: age, ..playing() }), None, "{age}");
++        }
++        assert!(not_held(&Conditions { play_age: PLAY_FRESH + 1, ..playing() }).is_some());
++    }
++
++    /// what the game says is fresh for its frame and a few after, and goes when the game stops
++    #[test]
++    fn the_games_word_ages() {
++        zakuro_pointer_hold(1);
++        assert_eq!(asked(), (true, 0));
++        frame();
++        frame();
++        assert_eq!(asked(), (true, 2));
++        stopped();
++        assert!(!asked().0);
++    }
++}
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 65b39de..354ce15 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -640,6 +640,9 @@ pub struct Settings {
+     pub background: Option<PathBuf>,
+     /// how much of it shows, 0 to 1
+     pub background_opacity: f32,
++    /// how far the mouse moves a game's aim (one w/ mouse aiming, zakuro_mouse_aim_take), 1 the
++    /// game's own choice; only in settings.toml
++    pub mouse_aim_sensitivity: f32,
+     pub keys: Keys,
+     pub pad: PadButtons,
+     /// the enhancements turned on, by name, for each game by its title id
+@@ -692,6 +695,7 @@ impl Default for Settings {
+             show_fps: false,
+             background: None,
+             background_opacity: 0.35,
++            mouse_aim_sensitivity: 1.0,
+             keys: Keys::default(),
+             pad: PadButtons::default(),
+             enhancements: std::collections::BTreeMap::new(),
+-- 
+2.35.1.windows.2
+

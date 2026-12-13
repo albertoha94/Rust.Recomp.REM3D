@@ -1,0 +1,220 @@
+/* Mouse aiming (M7 key map, 2026-12-10): while the game aims, the mouse's
+ * motion moves the aim, in proportion, on top of the circle pad's.
+ *
+ * How the game aims. sGamePad (the sPad at *0x8BE7D8) keeps a PadData per
+ * player at +0x140 (0x78 each): +4 mAimStickType (bit 1 inverts Y, bit 2 X:
+ * the options' AIM CONTROLS), +5 mControlType (0-3, TYPE A-D), +6 mAimSpeedType
+ * (AIM SPEED, 0-4), +8 mMoveAnalog, +0x10 mRotateAnalog, +0x18 mAimAnalog,
+ * +0x2C mAccelTime. Its update (0x3D1A54, twin 0x4D40F8) makes mAimAnalog each
+ * frame: TYPE A, B, D from the circle pad (dead zone, inversion, the speed
+ * table at 0x8BF1A8 {0.6 0.8 1 1.2 1.4}, a ramp over mAccelTime, hand jiggle);
+ * TYPE C from the face buttons held (A right, Y left, X up, B down). The
+ * player (uPlayer, its pad read at 0x4193E8 / twin 0x5875A4) then asks
+ * getAimVector (0x6E012C, twin 0x6F8804: the code is in the binary twice,
+ * byte for byte, with the same globals; missions run the second, the title and
+ * hub the first) for the aim this frame and keeps it in
+ * its mAimAnalog (+0xE30 / +0xE38), which the aim states turn into rotation.
+ *
+ * getAimVector gives mAimAnalog only while the game aims, else nothing:
+ *   TYPE A, B, D: R held (sPad +0x8C 0x200) and L not (0x100; L + circle pad
+ *                 strafes, or moves while aiming), see 0x6E0748;
+ *   TYPE C:       always (the face buttons turn the player too), and the game
+ *                 aims while L is held.
+ * This override is that function again, adding the mouse's motion when the
+ * game aims (TYPE C: L held) for the local player (index 0): the motion this
+ * frame, from zakuro (raw counts times settings.toml's mouse_aim_sensitivity),
+ * times the game's AIM SPEED, divided by the frame's mDeltaTime (sMain at
+ * *0x8BE7C0, +0x5C: 0.5 at 60 fps), since the game turns by aim x delta, so
+ * the same motion turns as far at any frame rate. AIM CONTROLS' inversion
+ * applies as it does to the stick. No ramp, no dead zone: still mouse, no aim.
+ * When the game doesn't aim, the motion is dropped (zakuro also drops what a
+ * frame didn't take), so nothing piles up for the next aim.
+ * The OS pointer is hidden and held all through a mission in play (not only
+ * while aiming): see aim_game_frame below.
+ *
+ * REM3D_AIM_LOG=<file> logs each frame the local player aims or the mouse
+ * moves: type, R/L held, the touch screen touched, whether it aims, the
+ * mouse's counts, the game's own aim, ours, and the player's facing (yaw from
+ * its quaternion, +0x50).
+ * REM3D_AIM_SCALE=<x> sets the aim a count gives (default MOUSE_AIM), for
+ * tuning; REM3D_AIM_TYPE=<0-3> plays as CONTROL TYPE A-D whatever the options
+ * say (it writes the PadData's type each frame), for testing each.
+ */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "overrides.h"
+
+/* zakuro, see crates/zakuro/src/lib.rs */
+void zakuro_mouse_aim_take(float *dx, float *dy);
+void zakuro_pointer_hold(int in_play);
+
+#define GAMEPAD_PTR 0x008BE7D8u /* -> sGamePad (sPad) */
+#define MAIN_PTR 0x008BE7C0u    /* -> sMain */
+#define SPEED_TABLE 0x008BF1A8u /* AIM SPEED's factors */
+#define ZERO_VEC 0x008BE588u    /* (0, 0) */
+
+#define PAD_L 0x100u
+#define PAD_R 0x200u
+#define PAD_TOUCH 0x1000000u /* the touch screen touched (sPad::Pad::vf8 0x473DEC) */
+
+/* the aim one count of the mouse gives at 30 fps steps (mDeltaTime 1), at the
+ * default sensitivity and AIM SPEED. Measured 2026-12-10 (TYPE A, 60 fps): 0.02
+ * turned 0.084 degrees a count (200 counts 16.8, 400 counts 33.8 in half a
+ * second or 34.1 in a whole one); 0.012 makes it 0.05, about 40 degrees an inch
+ * at 800 DPI (checked: 200 / 400 / 800 counts turned 10.0 / 19.9 / 40.7 at
+ * 60 fps, 9.7 / 20.3 / 41.1 at 30). The circle pad turns about 70 degrees in
+ * its first second. */
+#define MOUSE_AIM 0.012f
+
+static float as_float(uint32_t bits) { float f; memcpy(&f, &bits, 4); return f; }
+static uint32_t as_bits(float f) { uint32_t b; memcpy(&b, &f, 4); return b; }
+
+static int set_up_done;
+static FILE *aim_log;
+static float aim_scale = MOUSE_AIM;
+static int force_type = -1;
+static unsigned frame;
+static unsigned aim_reads; /* player 0's aim reads since the game's last frame */
+
+static void set_up(void) {
+    set_up_done = 1;
+    const char *path = getenv("REM3D_AIM_LOG");
+    if (path && *path) aim_log = fopen(path, "w");
+    const char *scale = getenv("REM3D_AIM_SCALE");
+    if (scale && *scale) aim_scale = (float)atof(scale);
+    const char *type = getenv("REM3D_AIM_TYPE");
+    if (type && *type >= '0' && *type <= '3') force_type = *type - '0';
+}
+
+/* the player's facing in degrees, from its quaternion (x y z w at +0x50; +0x40 is where it is) */
+static float yaw_of(Context *ctx, uint32_t unit) {
+    if (unit < 0x100000u || unit >= 0x40000000u) return 0;
+    float x = as_float(mem_read32(ctx, unit + 0x50)), y = as_float(mem_read32(ctx, unit + 0x54));
+    float z = as_float(mem_read32(ctx, unit + 0x58)), w = as_float(mem_read32(ctx, unit + 0x5C));
+    return atan2f(2 * (w * y + x * z), 1 - 2 * (x * x + y * y)) * 57.29578f;
+}
+
+/* getAimVector(out, sGamePad, player) */
+static void aim_vector(Context *ctx, uint32_t which) {
+    if (!set_up_done) set_up();
+    uint32_t out = ctx->r[0], pad = ctx->r[1], player = ctx->r[2];
+    float x = as_float(mem_read32(ctx, ZERO_VEC)), y = as_float(mem_read32(ctx, ZERO_VEC + 4));
+    if (player == 0) aim_reads++;
+    if (mem_read8(ctx, pad + 0x2A8)) {
+        uint32_t game = mem_read32(ctx, GAMEPAD_PTR);
+        if (force_type >= 0) {
+            mem_write8(ctx, pad + 0x140 + player * 0x78 + 5, (uint8_t)force_type);
+            mem_write8(ctx, game + 0x140 + player * 0x78 + 5, (uint8_t)force_type);
+        }
+        uint32_t held = mem_read32(ctx, game + player * 0x90 + 0x8C);
+        uint32_t own = game + 0x140 + player * 0x78; /* the PadData 0x6E0748 reads */
+        uint32_t data = pad + 0x140 + player * 0x78;
+        uint8_t own_type = mem_read8(ctx, own + 5), type = mem_read8(ctx, data + 5);
+        int four = own_type == 0 || own_type == 1 || own_type == 3;
+        /* 0x6E0748: the aim button */
+        int aim = mem_read8(ctx, game + 0x2A8) && mem_read8(ctx, game + 0x2A9) &&
+                  ((four && (held & PAD_R)) || (own_type == 2 && (held & PAD_L)));
+        int strafe = mem_read8(ctx, game + 0x2A8) && four && (held & PAD_L);
+        int gives = 0;   /* the game's aim goes thru */
+        int aiming = 0;  /* and the game aims: the mouse's too */
+        switch (type) {
+        case 0: case 1: case 3: gives = aiming = aim && !strafe; break;
+        case 2: gives = 1; aiming = aim; break;
+        default: break;
+        }
+        if (gives) {
+            x = as_float(mem_read32(ctx, data + 0x18));
+            y = as_float(mem_read32(ctx, data + 0x1C));
+        }
+        if (player == 0) {
+            float mx = 0, my = 0;
+            zakuro_mouse_aim_take(&mx, &my);
+            float gx = x, gy = y, ax = 0, ay = 0;
+            if (aiming && (mx != 0 || my != 0)) {
+                uint32_t main = mem_read32(ctx, MAIN_PTR);
+                float delta = main ? as_float(mem_read32(ctx, main + 0x5C)) : 1.0f;
+                if (!(delta > 0.05f && delta < 4.0f)) delta = 1.0f;
+                uint8_t speed_type = mem_read8(ctx, data + 6);
+                float speed = speed_type < 5 ? as_float(mem_read32(ctx, SPEED_TABLE + speed_type * 4)) : 1.0f;
+                if (!(speed > 0 && speed < 10)) speed = 1.0f;
+                float k = aim_scale * speed / delta;
+                ax = mx * k;
+                ay = -my * k; /* the mouse's down is the stick's -y */
+                uint8_t invert = mem_read8(ctx, data + 4);
+                if (invert & 2) ax = -ax;
+                if (invert & 1) ay = -ay;
+                x += ax;
+                y += ay;
+            }
+            if (aim_log && (aim || mx != 0 || my != 0 || gx != 0 || gy != 0 || frame % 60 == 0)) {
+                fprintf(aim_log,
+                        "%6u %s type %u R %u L %u touch %u aims %d | mouse %7.1f %7.1f | game %6.3f %6.3f | ours %6.3f %6.3f | out %6.3f %6.3f | yaw %8.3f\n",
+                        frame, which == 0x006E012Cu ? "a" : "b", type, !!(held & PAD_R), !!(held & PAD_L), !!(held & PAD_TOUCH), aiming, mx, my, gx, gy, ax,
+                        ay, x, y, yaw_of(ctx, ctx->r[4]));
+                fflush(aim_log);
+            }
+            frame++;
+        }
+    }
+    mem_write32(ctx, out, as_bits(x));
+    mem_write32(ctx, out + 4, as_bits(y));
+}
+
+/* A mission in play, checked once a game frame (sMain::vf7, see framerate.c),
+ * for zakuro to hide the OS pointer and hold it at the window's middle while
+ * it is (zakuro_pointer_hold, see zakuro's pointer.rs), so a click never leaves
+ * the game. The player's step runs (it reads its aim, getAimVector for player
+ * 0, every step whether it aims or not; not on the title, the mission select
+ * or loading) and sGamePad +0x2A8 says the game takes the pad: 0 in the pause
+ * menu, time up and its CONTINUE? / results, but also in the message pages a
+ * mission starts with ("Defeat all the enemies..."). So a mission's start
+ * counts as play until the pad is first taken: from the step's first run to
+ * then, it's held whatever +0x2A8 says; after, +0x2A8 decides. +0x2A9 (0 under
+ * MISSION START, the player can't act yet) doesn't: MISSION START is play too
+ * (2026-12-13, the user: the pointer wasn't held at the start of play; their
+ * log let it go for MISSION START, and it was never held over the pages).
+ * Measured by REM3D_PLAY_LOG=<file>, which logs each change. */
+#define PLAY_FRESH 3 /* game frames w/o an aim read that still count */
+static FILE *play_log;
+static int play_set_up;
+static unsigned game_frame, last_key = 0xFFFFFFFFu, quiet_reads = PLAY_FRESH + 1;
+static int pad_taken; /* the pad was taken since the step began running: past the start pages */
+void aim_game_frame(Context *ctx) {
+    if (!play_set_up) {
+        play_set_up = 1;
+        const char *p = getenv("REM3D_PLAY_LOG");
+        if (p && *p) play_log = fopen(p, "w");
+    }
+    game_frame++;
+    if (aim_reads) quiet_reads = 0;
+    else if (quiet_reads <= PLAY_FRESH) quiet_reads++;
+    aim_reads = 0;
+    uint32_t pad = mem_read32(ctx, GAMEPAD_PTR);
+    unsigned takes = pad ? mem_read8(ctx, pad + 0x2A8) : 0, acts = pad ? mem_read8(ctx, pad + 0x2A9) : 0;
+    unsigned stepping = quiet_reads <= PLAY_FRESH;
+    if (!stepping) pad_taken = 0;
+    else if (takes) pad_taken = 1;
+    int in_play = stepping && (takes || !pad_taken);
+    zakuro_pointer_hold(in_play);
+    uint32_t key = takes | acts << 8 | stepping << 16 | (unsigned)pad_taken << 24;
+    if (play_log && key != last_key) {
+        fprintf(play_log, "%7.2f s %7u pad %u acts %u player step %u taken %d -> in play %d\n", (double)clock() / CLOCKS_PER_SEC, game_frame,
+                takes, acts, stepping, pad_taken, in_play);
+        fflush(play_log);
+        last_key = key;
+    }
+}
+
+RECOMP_OVERRIDE(0x006E012C) { /* getAimVector, sGamePad's */
+    aim_vector(ctx, 0x006E012Cu);
+    RETURN_TO(ctx->r[14]);
+}
+
+RECOMP_OVERRIDE(0x006F8804) { /* its twin */
+    aim_vector(ctx, 0x006F8804u);
+    RETURN_TO(ctx->r[14]);
+}

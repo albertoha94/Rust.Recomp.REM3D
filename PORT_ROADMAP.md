@@ -153,7 +153,7 @@ on the taskbar, muted, and the controller left alone.
 Built on M4:
 - single-screen HUD layout, menus redesigned per screen
 - 60 fps, which needs the game's timing logic made framerate-independent
-- mouse aiming
+- mouse aiming (done in M7, 2026-12-10)
 - rebindable controls in-game
 
 ### M7: Our own menus, from the game's art (chosen 2026-12-06)
@@ -310,7 +310,102 @@ per mock 1; the game's own logic still runs them.
   apart from the bindings (zakuro `MENU_KEYS`): Enter/Space A, Esc/Backspace B, arrows the D-pad,
   also for the game's own menus; our prompts say Enter / Esc. The user's settings move with the
   key update "rem3d wasd and mouse (2026-12-09)" (only keys still on the previous defaults).
-  Mouse aiming is next; nothing here takes the mouse's motion.
+  Mouse aiming: see the next entry.
+- Mouse aiming (2026-12-10, last part of the approved key map). While the game aims, the mouse's
+  motion moves the aim on top of the circle pad's, in proportion; otherwise the motion is dropped.
+  - How the game aims: sGamePad's PadData (+0x140 + player x 0x78; +5 mControlType TYPE A-D, +6
+    mAimSpeedType, +4 mAimStickType inversion bits, +0x18 mAimAnalog) is filled each frame by
+    0x3D1A54 / 0x4D40F8: TYPE A, B, D from the circle pad (dead zone, AIM SPEED table 0x8BF1A8
+    {0.6 0.8 1 1.2 1.4}, ramp, hand jiggle), TYPE C from the face buttons held. The player asks
+    getAimVector (0x6E012C, twin 0x6F8804; in missions the second copy runs, via the pad read
+    0x5875A4) which gives mAimAnalog only while it aims: TYPE A, B, D while R is held and L is
+    not (L + pad strafes); TYPE C always (aims while L is held).
+  - `overrides/aim.c` is getAimVector again for both copies: for player 0, while aiming (A/B/D:
+    R held and L not; C: L held) it adds the mouse's counts x `MOUSE_AIM` (0.012) x AIM SPEED /
+    mDeltaTime, with AIM CONTROLS' inversion, no ramp or dead zone. zakuro collects raw motion
+    (`DeviceEvent::MouseMotion`, only while focused and in play: not over a menu, our menus or the
+    touch popup), multiplies it by settings.toml's `mouse_aim_sensitivity` (default 1, no menu
+    option) and hands each frame's motion out once (`zakuro_mouse_aim_take`); motion the game
+    doesn't take waits up to 3 frames (`MOUSE_AIM_KEEP`: at 30 fps the game reads its pad every
+    other frame, and a hitch skips some; dropping at once lost half the motion at 30 fps and a
+    hitch frame's at 60), then goes, so nothing piles up for the next aim and a still mouse
+    never turns.
+  - Measured in a mission (TYPE A, default 0.012, the facing at +0x50): 60 fps 200 / 400 / 800
+    counts turned 10.0 / 19.9 / 40.7 degrees, 30 fps (REM3D_60FPS=0) 9.7 / 20.3 / 41.1: linear,
+    the same at either frame rate and however fast the move (0.02 gave 33.8 for 400 counts in
+    half a second, 34.1 in a whole one). About 0.05 degrees a count, 40 an inch at 800 DPI; the
+    circle pad turns about 70 degrees in its first second. When a move turns back, the facing held
+    still for about 26 frames before it turned (likely the aim crossing its own range first; the
+    stick wasn't compared). Mouse up/down moves the laser (pitch), not the
+    facing. TYPE B, C (REM3D_AIM_TYPE=2: L held aims, R fires, D-pad left reloads: 20 -> 17 -> 20
+    in shots), D checked by log and shots; L held with R in TYPE B gives no aim, as the game does;
+    motion with the aim button up never turned the player; the touch bit (0x1000000) was never set
+    in any run.
+  - TYPE C's reload is D-pad left (0x6E0D88: pressed 0x80, no aim needed), key 4 in the defaults,
+    so the options' Details row "4" is right.
+  - Test switches: REM3D_AIM_LOG=<file> (each aiming / moving frame: type, R, L, touch, counts, the
+    game's aim, ours, the facing from +0x50), REM3D_AIM_SCALE=<x>, REM3D_AIM_TYPE=<0-3>. zakuro's
+    script: `mouse_left`, `mouse_right`, `mmove=DXxDY` (raw counts, spread over the hold) and
+    `token~ms` holds (`r~3000`). `ZAKURO_SHOTS="<prefix>|ms,ms"` saves the swapchain as PNGs
+    (works hidden and with the display asleep, when PrintWindow gives white).
+  - The pointer in play (2026-12-10). First approved as "hide and lock the pointer while
+    aiming"; the user tested it (their zakuro.log: 36 holds, each let go when the aim ended) and
+    could still click out of the game between aims, so: "keep it centered and hidden always
+    while in gameplay". Now all through a mission in play the OS pointer is hidden and held at
+    the window's middle (winit `CursorGrabMode::Locked`, on Windows a 1x1 `ClipCursor`;
+    `Confined` where Locked isn't there), aiming or not. Mouse aiming still needs the aim button
+    held; motion while not aiming is still dropped.
+  - "In play" comes from the game, once a game frame (sMain::vf7, `framerate.c` calls aim.c's
+    `aim_game_frame`): the player's step runs (it reads its aim, getAimVector for player 0, every
+    step whether it aims or not; never on the title, mission select or loading), and sGamePad
+    +0x2A8 says the game takes the pad (0 in the pause menu, time up and its CONTINUE? / results
+    screens, but also the message pages a mission starts with). So from the step's first run
+    until the pad is first taken (the start pages) counts as play too; after that +0x2A8
+    decides. +0x2A9 (0 under MISSION START) is ignored: MISSION START is play.
+    Measured with `REM3D_PLAY_LOG=<file>` (logs each change): loading no step; start pages
+    46.5-58.7 s pad 0 (held); play; MISSION START 60.0-61.9 acts 0 (held); pause pad 0 then no
+    step; resume; time up (2:00 idle) pad 0 with the step still running; QUIT -> YES no step.
+    aim.c reports it to zakuro (`zakuro_pointer_hold`).
+  - Fix 2026-12-13 (the user: "at the start of the gameplay the pointer does not lock in ...
+    after the first aim the issue is fixed"). Their log (fullscreen 1920x1080) showed every hold
+    really took (clip 960,540-961,541 = the middle), but the first version counted neither the
+    start pages (~10 s, never held) nor MISSION START (let go 55.1-57.0 s) as play, so the pointer
+    was free and shown over the game's first seconds; by their first aim play had settled. Now
+    both are held. A game frame can stall a few emulated frames at the pages, which let go and
+    held again in the same moment, so "in play" now lasts 10 frames w/o being said (was 3).
+    Every frame it's held zakuro also checks the hold (`pointer::verify`): the clip must still be
+    its own 1x1 one and the pointer not showing (GetCursorInfo); if not, it logs "check ... NOT
+    held" and holds again every 10 frames until it takes ("held again (n times)"). No loss
+    was seen in any run.
+  - zakuro (`crates/zakuro/src/pointer.rs`, `App::update_pointer`) checks every frame: held only
+    while the game said "in play" within 3 frames and the window has focus, the game runs (not
+    F1 / Zakuro's menu), Zakuro's menu or windows don't have the pointer, our menus and the touch
+    popup aren't up, and the window isn't closing. Focus loss and closing let go in the event
+    itself. Letting go shows it where it is, the window's middle (where it was held, so it never
+    jumps; menus then start their drawn pointer in the middle, as RE4 does); the pointer is moved
+    to the middle when play begins. Hidden goes thru egui (`Gui::hide_cursor`), so after letting
+    go the pointer is what our menus want. If the window lost focus, winit can't let go of the
+    clip, so zakuro clears it itself when it's still its own. The move to the middle doesn't
+    switch the control scheme to the keyboard. Aim motion is raw device motion, unchanged by
+    the hold (300 counts still taken in full).
+  - Checked 2026-12-13, one visible windowed muted run with an outside monitor polling
+    GetClipCursor / GetCursorInfo every 100 ms, nothing pressed in play: from 46.66 s (the start
+    pages) the clip was the 1x1 at the window's middle and the pointer hidden, unchanged through
+    MISSION START, 6 s of idle play and the first aim (68 s), until the pause (72.19 s: desktop
+    clip, shown); zakuro's own check agreed. Hidden run: held from the pages through MISSION
+    START, let go at pause, held at resume, let go at time up (122 s).
+  - Checked before: hidden runs (zakuro only logs "would hold / would let go" there) at play start,
+    MISSION START (let go, held after), script `unfocus` (let go, held again), pause (let go),
+    resume (held), the second pause with the touch screen up (let go), QUIT -> YES (let go, never
+    held on the main menu); at 30 fps no flapping. One short visible, muted, windowed run (854x480,
+    client at 60,83): held (locked) with clip 487,323-488,324 = the client's middle, let go at
+    MISSION START and the pause with the clip back to the whole desktop, and the desktop clip
+    after the process was stopped.
+  - Needs the user's hands: clicking during play (not aiming) must stay in the game; Alt+Tab
+    and the pause free the pointer at the window's middle; our options from the pause, the F2
+    menu and the touch popup show it; a mission's results screens show it. The controller's
+    play also hides the mouse pointer (harmless). Not felt by hand yet: the default sensitivity
+    is from measurements only.
 - Fades and row alignment (2026-12-10, the user: "add fade effects when displaying screens";
   the title's rows jumped between NEW GAME / CONTINUE and the list). Every title screen now has
   the same rows: 900 wide from y 708 (PRESS START on that line too), so rows and the selection

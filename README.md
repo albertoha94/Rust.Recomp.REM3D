@@ -14,8 +14,7 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 
 ## Features
 
-✅ Tested: checked in real runs, by script or by hand. ⚠️ Not tested yet: please report what you find. 🚧 In
-progress.
+✅ Tested: checked in real runs, by script or by hand. ⚠️ Not tested yet: please report what you find.
 
 ### Main features
 
@@ -47,7 +46,8 @@ progress.
 |---|---|
 | Xbox controller | ✅ Tested |
 | Keyboard and mouse: W A S D, mouse buttons, rebindable (F2) | ✅ Tested |
-| Mouse aiming (hold the right button and the mouse aims) | 🚧 In progress |
+| Mouse aiming: hold the right button and the mouse aims, the same at 30 and 60 fps; the game's AIM SPEED applies | ✅ Tested |
+| In missions the pointer is hidden and held in the window, so a click never leaves the game; it comes back on pause, menus and Alt+Tab | ✅ Tested |
 
 ## Installing it
 
@@ -89,7 +89,7 @@ git -C zakuro checkout -b rem3d v0.2.33
 ```
 
 ```powershell
-git -C zakuro am ..\patches\0001*.patch ..\patches\0002*.patch ..\patches\0003*.patch ..\patches\0004*.patch ..\patches\0005*.patch ..\patches\0006*.patch
+git -C zakuro am ..\patches\0001*.patch ..\patches\0002*.patch ..\patches\0003*.patch ..\patches\0004*.patch ..\patches\0005*.patch ..\patches\0006*.patch ..\patches\0007*.patch
 ```
 
 ### 3. Put the game in
