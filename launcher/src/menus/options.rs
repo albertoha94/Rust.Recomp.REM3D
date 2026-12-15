@@ -521,10 +521,6 @@ impl OptionsMenu {
         mark != 0 && self.shown_at.is_some_and(|at| now - at < STALE) && View::read().is_some()
     }
 
-    pub(super) fn fresh(&self, now: Instant, within: Duration) -> bool {
-        self.shown_at.is_some_and(|at| now - at < within)
-    }
-
     /// takes the mouse and draws; the view, for the caller's pointer and scheme bookkeeping
     pub(super) fn paint(&mut self, ctx: &egui::Context, canvas: &Canvas, textures: &Textures, now: Instant, mouse: Mouse, scheme: Scheme) -> Option<View> {
         let view = View::read()?;

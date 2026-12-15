@@ -146,8 +146,11 @@ fn main() {
     if std::env::var_os("REM3D_OWN_MENUS").is_none_or(|value| value != "0") {
         match menus::load() {
             Ok(assets) => {
-                let mut title = menus::TitleMenu::new(assets);
-                zakuro::set_frontend_painter(move |ctx| title.paint(ctx));
+                // the menus under Zakuro's, and our pointer over everything (on every screen)
+                let title = std::sync::Arc::new(std::sync::Mutex::new(menus::TitleMenu::new(assets)));
+                let menus = title.clone();
+                zakuro::set_frontend_painter(move |ctx| menus.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).paint(ctx));
+                zakuro::set_frontend_top_painter(move |ctx, held| title.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).paint_pointer(ctx, held));
             }
             Err(error) => {
                 eprintln!("[rem3d] the game's own menus stay: {error}");

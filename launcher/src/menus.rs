@@ -12,9 +12,10 @@
 //! The mouse: hovering a row (when the mouse moved) moves the game's cursor there, a left click
 //! on a row chooses it (A; Start on PRESS START), a right click on a list's row goes back (B).
 //! Nothing happens off the rows. The game does the moving and choosing: we leave the request in
-//! a zakuro slot and overrides/menus.c presses the game's own pad bits for it. Over our menu the
-//! OS cursor is hidden and the pointer drawn at the mouse instead, while the mouse was the last
-//! thing used (a controller or key press hides it until the mouse moves again).
+//! a zakuro slot and overrides/menus.c presses the game's own pad bits for it. In the window the
+//! OS cursor is hidden on every screen, ours or the game's (not only over our menus), and the
+//! pointer drawn at the mouse instead, over everything, while the mouse was the last thing used
+//! (a controller or key press hides it until the mouse moves again); see paint_pointer.
 //!
 //! B (and Backspace, the handoff's backtrack) on PRESS START and NEW GAME / CONTINUE asks
 //! "Quit game?" (approved mock 6_quit.html qa: the options DEFAULT dialog's look, focus on No);
@@ -80,9 +81,6 @@ const SLOT_DIALOG_OPEN: usize = 10;
 const STALE: Duration = Duration::from_millis(500);
 /// the scheme icon stays this long after the first press
 const SCHEME_ICON_AFTER_INPUT: Duration = Duration::from_millis(2500);
-/// the pointer and the hidden OS cursor only while the game shows the menu this lately (not
-/// while zakuro's menu pauses it)
-const POINTER_FRESH: Duration = Duration::from_millis(150);
 /// a menu change this soon after a click or move is the mouse's doing
 const MOUSE_DOING: Duration = Duration::from_millis(2000);
 /// a cursor change this soon after the menu changed is the game setting the new menu up (NEW GAME
@@ -393,8 +391,6 @@ impl TitleMenu {
         // the scheme icon, from the first frame until a moment after the first press
         let steady = self.first_input.is_none_or(|at| now - at < SCHEME_ICON_AFTER_INPUT);
         scheme_notice(&canvas.faded(total), textures, now, scheme, self.scheme_changed, steady);
-        let fresh = self.shown_at.is_some_and(|at| now - at < POINTER_FRESH);
-        pointer(ctx, &canvas, mouse, fresh, self.last_used.mouse);
     }
 
     /// the game's textures, uploaded the first time
@@ -452,7 +448,25 @@ impl TitleMenu {
             }
         }
         scheme_notice(&canvas, textures, now, scheme, self.scheme_changed, false);
-        pointer(ctx, &canvas, mouse, self.options.fresh(now, POINTER_FRESH), self.last_used.mouse);
+    }
+
+    /// the pointer, over everything (zakuro's top painter, after Zakuro's own menus and windows):
+    /// on every screen, wherever the mouse is in the window, except while it's held for play
+    pub fn paint_pointer(&mut self, ctx: &egui::Context, held: bool) {
+        let canvas = Canvas::on_top(ctx);
+        // a test run's scripted mouse, else the window's (none outside it)
+        let at = match self.script.at {
+            Some(at) => Some(at),
+            None => ctx.input(|i| i.pointer.hover_pos()).map(|p| canvas.unit(p)),
+        };
+        let wanted = ctx.output(|o| o.cursor_icon);
+        let (hide_os, draw) = top_pointer(held, at, wanted, zakuro::mouse_used_last());
+        if hide_os {
+            ctx.set_cursor_icon(CursorIcon::None);
+        }
+        if let Some(at) = draw {
+            canvas.pointer(at.x, at.y);
+        }
     }
 
     /// the mouse this frame, in 1080p units: the window's, or a test run's
@@ -480,6 +494,7 @@ impl TitleMenu {
         if let Some(scripted) = self.script.due() {
             if scripted.moved || scripted.click || scripted.rclick {
                 zakuro::set_input_scheme(Scheme::Keyboard);
+                zakuro::set_mouse_used_last(true);
             }
             mouse = scripted;
         }
@@ -504,16 +519,19 @@ fn scheme_notice(canvas: &Canvas, textures: &Textures, now: Instant, scheme: Sch
     }
 }
 
-/// over our menus the only pointer is ours: the OS cursor hides, ours shows at the mouse while it
-/// was used last; the OS cursor is back by itself when we stop hiding it (our menu gone, the game
-/// paused under zakuro's menu, over zakuro's windows: mouse() has no position there)
-fn pointer(ctx: &egui::Context, canvas: &Canvas, mouse: Mouse, fresh: bool, mouse_last: bool) {
-    if let Some(at) = mouse.at.filter(|_| fresh) {
-        ctx.set_cursor_icon(CursorIcon::None);
-        if mouse_last {
-            canvas.pointer(at.x, at.y);
-        }
+/// in the window the only pointer is ours, on every screen (our menus, the game's, the touch
+/// screen up, Zakuro's menu and windows): the OS cursor hides, ours shows at the mouse (1080p
+/// units) while the mouse was used last. Not while the pointer is held for play (pointer.rs hides
+/// it), nor outside the window (at None: the OS cursor is the OS's there). Where Zakuro's windows
+/// ask egui for a cursor of their own (a text field's I-beam, a window's resize arrows), that
+/// one shows instead: ours would hide what the edge or field does. Returns (hide the OS cursor,
+/// where to draw ours)
+fn top_pointer(held: bool, at: Option<Pos2>, wanted: CursorIcon, mouse_last: bool) -> (bool, Option<Pos2>) {
+    let Some(at) = at.filter(|_| !held) else { return (false, None) };
+    if !matches!(wanted, CursorIcon::Default | CursorIcon::None) {
+        return (false, None);
     }
+    (true, Some(at).filter(|_| mouse_last))
 }
 
 /// whether the mouse or the controller / keyboard was used last: the pointer shows for the mouse
@@ -542,6 +560,8 @@ impl LastUsed {
 
     fn key(&mut self) {
         self.mouse = false;
+        // the pointer everywhere follows it (paint_pointer)
+        zakuro::set_mouse_used_last(false);
     }
 
     /// the menu or its cursor changed: the mouse's doing when it's the row the mouse asked for,
@@ -555,7 +575,7 @@ impl LastUsed {
         let recent = self.at.is_some_and(|at| now - at < MOUSE_DOING);
         let mouse = recent && if from.0 == to.0 { self.target == Some(to) } else { true };
         if !mouse {
-            self.mouse = false;
+            self.key();
         }
     }
 }
@@ -959,6 +979,13 @@ impl Canvas {
         let origin = Pos2::new(screen.center().x - 960.0 * k, screen.center().y - 540.0 * k);
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("rem3d menus")));
         Canvas { painter, origin, k }
+    }
+
+    /// the same units on the topmost layer, over Zakuro's windows too (the pointer)
+    fn on_top(ctx: &egui::Context) -> Canvas {
+        let mut canvas = Canvas::new(ctx);
+        canvas.painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::new("rem3d pointer")));
+        canvas
     }
 
     /// the same canvas drawing w/ its opacity times this
@@ -1507,6 +1534,24 @@ mod tests {
         assert_eq!(requests(&start, VIEW_PRESS_START, 0, Mouse { moved: true, ..click(1405.0, 785.0) }), (None, Some((PRESS_START, None))));
         assert_eq!(requests(&start, VIEW_PRESS_START, 0, rclick(960.0, 750.0)), (None, None));
         assert_eq!(requests(&start, VIEW_PRESS_START, 0, click(960.0, 800.0)), (None, None));
+    }
+
+    #[test]
+    fn pointer_everywhere_but_play() {
+        let at = Some(Pos2::new(960.0, 540.0));
+        // any screen, the mouse used last: the OS cursor hides, ours draws at the mouse
+        assert_eq!(top_pointer(false, at, CursorIcon::Default, true), (true, at));
+        // our menus already asked for none
+        assert_eq!(top_pointer(false, at, CursorIcon::None, true), (true, at));
+        // a key or the controller used last: neither shows
+        assert_eq!(top_pointer(false, at, CursorIcon::Default, false), (true, None));
+        // held for play: pointer.rs hides it, we draw none
+        assert_eq!(top_pointer(true, at, CursorIcon::Default, true), (false, None));
+        // outside the window: the OS's
+        assert_eq!(top_pointer(false, None, CursorIcon::Default, true), (false, None));
+        // a text field or a window's edge in Zakuro's windows: egui's cursor
+        assert_eq!(top_pointer(false, at, CursorIcon::Text, true), (false, None));
+        assert_eq!(top_pointer(false, at, CursorIcon::ResizeHorizontal, true), (false, None));
     }
 
     #[test]

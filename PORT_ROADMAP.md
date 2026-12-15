@@ -210,16 +210,16 @@ per mock 1; the game's own logic still runs them.
   byte changes (input is ignored while animations play), for at most 90 frames. So the game
   plays its move sound and keeps its cursor; +0x188 isn't touched (it's only set entering
   state 19). While our menu is up zakuro keeps mouse clicks off the touch screen and the right
-  button from tilting. zakuro never hides the OS cursor, so it shows as before.
+  button from tilting.
 - No pointer arrow on the rows (the user, 2026-12-09: with the mouse it only confused); this
   overrides the handoff's "pointer always shown" for this port. Selection box and band stay.
   The handoff's pointer is the mouse cursor instead (the user, 2026-12-09): over our menu the OS
   cursor is hidden (egui `CursorIcon::None`) and the pointer drawn with its tip at the mouse,
   while the mouse was the last thing used. A key press, or a cursor / menu change the mouse
   didn't ask for (the controller), hides it until the mouse moves again; a cursor change within
-  300 ms of a menu change is the game setting the menu up and doesn't count. The OS cursor
-  comes back by itself when our menu goes, when the game pauses under zakuro's menu (no game
-  frame for 150 ms) and over zakuro's windows.
+  300 ms of a menu change is the game setting the menu up and doesn't count. Since 2026-12-13
+  the drawn pointer is the mouse cursor on every screen, not only our menus (see "The pointer
+  everywhere" below).
 - Backtrack (the user, 2026-12-09; the handoff's top-menu rule): B on PRESS START and NEW GAME /
   CONTINUE is Quit (the bar says so), on the list B still goes back to PRESS START as the game
   does. `overrides/menus.c` `title_quit` takes the B out of sPad +0x94 in states 10-13 before the
@@ -406,6 +406,32 @@ per mock 1; the game's own logic still runs them.
     menu and the touch popup show it; a mission's results screens show it. The controller's
     play also hides the mouse pointer (harmless). Not felt by hand yet: the default sensitivity
     is from measurements only.
+  - The pointer everywhere (2026-12-13, the user: "Why i only see the custom pointer that we have
+    on the title screen only? It should be everywhere"). Our drawn orange pointer (same art, size
+    and tip as before) is now the mouse cursor on every screen in the window: our title, options
+    and quit dialog, the game's main menu, mission select, loading, pause and its other menus,
+    the touch popup, and Zakuro's F2 menu and windows. The OS cursor is hidden in the window;
+    outside it the OS's is untouched. Still not in play: there the pointer is held and hidden
+    (pointer.rs, unchanged). It shows while the mouse was used last (a move in the window or a
+    mouse button) and hides after a key press or the controller (and, over our menus, a cursor
+    change the mouse didn't ask for, as before), until the mouse moves again.
+    Over Zakuro's windows, where egui asks for a cursor of its own (a text field's I-beam, a
+    window's resize arrows, `CursorIcon` other than Default), that OS cursor shows instead of
+    ours, so fields and edges still say what they do; everywhere else ours.
+    How: zakuro has a second front-end hook, `set_frontend_top_painter`, called at the end of the
+    egui frame (after Zakuro's menus, so it sees the cursor their widgets asked for) with whether
+    the pointer is held; zakuro keeps `mouse_used_last()` (set by real mouse moves / buttons,
+    cleared by key presses and the controller; `set_mouse_used_last` for the launcher's scripted
+    mouse and its menus). `launcher/src/menus.rs` `paint_pointer` draws on egui's topmost layer
+    (`Order::Debug`), the rule itself is `top_pointer` (unit test `pointer_everywhere_but_play`).
+    Test scripts: zakuro's script key `key_f2` opens / closes Zakuro's menu (also while it
+    pauses the game).
+    Checked in one hidden, muted run (scratch data copy, ZAKURO_SHOTS, scripted `move=`): title,
+    main menu, mission select, Zakuro's menu over mission select, main menu again, loading, the
+    start pages and play (none: held), the pause on the touch popup, `pad_down` there (gone),
+    a mouse move (back). Needs the user's hands: that the Windows pointer really is hidden in
+    the window on those screens and normal outside it (a hidden run can't show the OS cursor),
+    and the F2 windows' text fields / resize edges showing the OS cursor.
 - Fades and row alignment (2026-12-10, the user: "add fade effects when displaying screens";
   the title's rows jumped between NEW GAME / CONTINUE and the list). Every title screen now has
   the same rows: 900 wide from y 708 (PRESS START on that line too), so rows and the selection

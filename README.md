@@ -48,6 +48,7 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | Keyboard and mouse: W A S D, mouse buttons, rebindable (F2) | ✅ Tested |
 | Mouse aiming: hold the right button and the mouse aims, the same at 30 and 60 fps; the game's AIM SPEED applies | ✅ Tested |
 | In missions the pointer is hidden and held in the window, so a click never leaves the game; it comes back on pause, menus and Alt+Tab | ✅ Tested |
+| A pointer of our own, in the game's style, on every screen outside missions while you use the mouse | ✅ Tested |
 
 ## Installing it
 
@@ -89,7 +90,7 @@ git -C zakuro checkout -b rem3d v0.2.33
 ```
 
 ```powershell
-git -C zakuro am ..\patches\0001*.patch ..\patches\0002*.patch ..\patches\0003*.patch ..\patches\0004*.patch ..\patches\0005*.patch ..\patches\0006*.patch ..\patches\0007*.patch
+git -C zakuro am ..\patches\0001*.patch ..\patches\0002*.patch ..\patches\0003*.patch ..\patches\0004*.patch ..\patches\0005*.patch ..\patches\0006*.patch ..\patches\0007*.patch ..\patches\0008*.patch
 ```
 
 ### 3. Put the game in

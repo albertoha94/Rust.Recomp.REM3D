@@ -1,0 +1,173 @@
+From 7ea0bd2d61436c76d4cf10fa0a0fe2d94b72ce0f Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Mon, 14 Dec 2026 21:57:14 -0600
+Subject: [PATCH] Front end top painter and mouse-used-last, for a pointer
+ drawn everywhere
+
+- set_frontend_top_painter runs after Zakuro's menus each frame: it sees
+  the cursor egui's widgets asked for, and whether the pointer is held
+- mouse_used_last / set_mouse_used_last: the mouse against keys and
+  controller
+- Test scripts: key_f2 opens and closes Zakuro's menu, and script keys
+  also run while it pauses the game
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro/src/lib.rs | 71 +++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 62 insertions(+), 9 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 6428283..9c68d8a 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -772,6 +772,7 @@ impl ApplicationHandler for App {
+             WindowEvent::KeyboardInput { event, .. } => {
+                 if event.state == ElementState::Pressed {
+                     set_input_scheme(Scheme::Keyboard);
++                    set_mouse_used_last(false);
+                 }
+                 self.key(event, consumed)
+             }
+@@ -780,6 +781,7 @@ impl ApplicationHandler for App {
+                 // (the pointer moved to the window's middle to be held isn't the user's doing)
+                 if (position.x as f32, position.y as f32) != self.cursor && self.pointer_held.is_none() {
+                     set_input_scheme(Scheme::Keyboard);
++                    set_mouse_used_last(true);
+                 }
+                 self.cursor = (position.x as f32, position.y as f32);
+                 self.touch();
+@@ -1160,6 +1162,7 @@ impl App {
+     fn mouse_button(&mut self, button: MouseButton, pressed: bool, consumed: bool) {
+         if pressed {
+             set_input_scheme(Scheme::Keyboard);
++            set_mouse_used_last(true);
+         }
+         // a binding waiting in the settings takes a mouse button too (not the left one,
+         // that's the click picking the binding)
+@@ -1707,6 +1710,7 @@ impl App {
+             self.emulate();
+             self.spent.emulating.add(start.elapsed());
+         } else {
++            self.script_keys();
+             // a game that doesn't run isn't in play, and won't say when it stops
+             pointer::stopped();
+             if let Some(audio) = &self.audio {
+@@ -1777,6 +1781,25 @@ impl App {
+         }
+     }
+ 
++    /// a test run's keyboard keys, thru the keyboard as real ones; also while the game is paused
++    /// under Zakuro's menu, so the script's menu key can close it
++    fn script_keys(&mut self) {
++        let Some(script) = &mut self.script else { return };
++        for (key, pressed) in script.key_changes() {
++            if pressed {
++                set_input_scheme(Scheme::Keyboard);
++                set_mouse_used_last(false);
++                // the menu key opens and closes Zakuro's menu, as a real press does (see key)
++                if self.game.is_some() && Some(key) == frontend().and_then(|frontend| frontend.menu_key) {
++                    self.menus.menu_open = !self.menus.menu_open;
++                    self.keyboard.release();
++                    continue;
++                }
++            }
++            self.keyboard.key(winit::keyboard::PhysicalKey::Code(key), pressed);
++        }
++    }
++
+     /// runs one frame of the game
+     fn emulate(&mut self) {
+         if self.game.is_none() {
+@@ -1788,15 +1811,7 @@ impl App {
+         // brought the touch screen up for
+         let touch_menu = self.touch_shown && frontend().is_some_and(|frontend| frontend.touch_by_game);
+         self.keyboard.set_menu(menu.is_some() || touch_menu);
+-        // a test run's keyboard keys, thru the keyboard as real ones
+-        if let Some(script) = &mut self.script {
+-            for (key, pressed) in script.key_changes() {
+-                if pressed {
+-                    set_input_scheme(Scheme::Keyboard);
+-                }
+-                self.keyboard.key(winit::keyboard::PhysicalKey::Code(key), pressed);
+-            }
+-        }
++        self.script_keys();
+         // its mouse buttons and motion, thru the same paths as real ones
+         if let Some((buttons, motion)) = self.script.as_mut().map(Script::mouse_changes) {
+             for (button, pressed) in buttons {
+@@ -2087,6 +2102,7 @@ impl App {
+             .map(ago);
+         let program_id = self.program_id();
+         let hide_cursor = self.pointer_held.as_ref().is_some_and(pointer::Held::hides);
++        let pointer_held = self.pointer_held.is_some();
+         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
+         gui.hide_cursor = hide_cursor;
+         let show_fps = self.settings.show_fps;
+@@ -2138,6 +2154,12 @@ impl App {
+             }
+             actions.extend(menus.compiler_offer(ui.ctx()));
+             menus.message(ui.ctx());
++            // over everything, last: a front end's own pointer (it sees the cursor egui's widgets asked for)
++            if game.is_some() {
++                if let Some(painter) = FRONTEND_TOP_PAINTER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
++                    painter(ui.ctx(), pointer_held);
++                }
++            }
+         });
+         self.library.changed = false;
+         for action in actions {
+@@ -2392,6 +2414,19 @@ pub fn set_frontend_painter(painter: impl FnMut(&egui::Context) + Send + 'static
+     *FRONTEND_PAINTER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(painter));
+ }
+ 
++/// draws over everything a front end wants on top (its own mouse pointer), w/ the window's egui
++/// context and whether the pointer is held for play (see pointer.rs)
++type FrontendTopPainter = Box<dyn FnMut(&egui::Context, bool) + Send>;
++static FRONTEND_TOP_PAINTER: std::sync::Mutex<Option<FrontendTopPainter>> = std::sync::Mutex::new(None);
++
++/// has a front end draw over everything, Zakuro's menus and windows too, every frame a game runs,
++/// after them all, so it sees the cursor icon their widgets asked for (`ctx.output`) and can draw
++/// its own pointer instead of the OS one (paint on a top layer, egui::Order::Debug); the bool is
++/// true while the pointer is held for play (hidden at the window's middle: draw none then)
++pub fn set_frontend_top_painter(painter: impl FnMut(&egui::Context, bool) + Send + 'static) {
++    *FRONTEND_TOP_PAINTER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(painter));
++}
++
+ /// values a recompiled game's C patches hand its front end (zakuro_frontend_set), by slot
+ static FRONTEND_VALUES: [std::sync::atomic::AtomicU32; 32] = [const { std::sync::atomic::AtomicU32::new(0) }; 32];
+ 
+@@ -2430,6 +2465,23 @@ pub fn input_scheme() -> Scheme {
+ /// for a front end's own input zakuro doesn't see (a test run's scripted mouse, say)
+ pub fn set_input_scheme(scheme: Scheme) {
+     SCHEME_CONTROLLER.store(scheme == Scheme::Controller, std::sync::atomic::Ordering::Relaxed);
++    if scheme == Scheme::Controller {
++        set_mouse_used_last(false);
++    }
++}
++
++static MOUSE_LAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// the mouse was used last (moved in the window, a button pressed), not a key or the controller:
++/// a front end's drawn pointer shows then (none before the mouse first moves)
++pub fn mouse_used_last() -> bool {
++    MOUSE_LAST.load(std::sync::atomic::Ordering::Relaxed)
++}
++
++/// for a front end's own input zakuro doesn't see (a test run's scripted mouse), or a change it
++/// knows came from the controller or the keyboard (a menu's cursor the mouse didn't move)
++pub fn set_mouse_used_last(mouse: bool) {
++    MOUSE_LAST.store(mouse, std::sync::atomic::Ordering::Relaxed);
+ }
+ 
+ /// the keys the console's buttons are on now, for a front end's prompts
+@@ -2675,6 +2727,7 @@ fn script_key(name: &str) -> Option<winit::keyboard::KeyCode> {
+         "down" => KeyCode::ArrowDown,
+         "left" => KeyCode::ArrowLeft,
+         "right" => KeyCode::ArrowRight,
++        "f2" => KeyCode::F2,
+         letter if letter.len() == 1 => match letter.as_bytes()[0] {
+             b'a' => KeyCode::KeyA, b'b' => KeyCode::KeyB, b'c' => KeyCode::KeyC, b'd' => KeyCode::KeyD,
+             b'e' => KeyCode::KeyE, b'f' => KeyCode::KeyF, b'g' => KeyCode::KeyG, b'h' => KeyCode::KeyH,
+-- 
+2.35.1.windows.2
+
