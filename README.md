@@ -52,22 +52,26 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 
 ## Installing it
 
-There is no ready-made release yet: you build the port from your own copy of the game. It takes about 10 minutes.
+There is no ready-made release yet: you build the port from your own copy of the game. The build takes about
+10 minutes on a fast PC, plus the downloads.
 
 ### 1. What you need
 
 - **The game:** a decrypted `.cci` (or `.3ds`) dump of *Resident Evil: The Mercenaries 3D*, **USA, Rev 1**, made
   from your own cartridge.
-- **Tools** (install each, then open a new PowerShell window):
-  - [Rust](https://rustup.rs) (MSVC toolchain) and the Visual Studio Build Tools (C++)
+- **About 5 GB of free disk space**, plus the tools.
+- **Tools:**
+  - [Rust](https://rustup.rs) 1.95 or newer (MSVC toolchain; `rustup update` if yours is older) and the Visual
+    Studio Build Tools (C++)
   - [LLVM](https://github.com/llvm/llvm-project/releases) installed in `C:\Program Files\LLVM` (clang and llvm-ar)
   - [Python 3](https://www.python.org/downloads/) (on the PATH)
   - [Git](https://git-scm.com/downloads)
-  - 3dsrecomp:
 
-    ```powershell
-    cargo install --git https://github.com/fearkov/3dsrecomp
-    ```
+Then open a **new** PowerShell window, so it finds them, and install 3dsrecomp (the version this port is tested with):
+
+```powershell
+cargo install --git https://github.com/fearkov/3dsrecomp --rev d143f2c51834bd89f32c0ac79465f1855d7d6f8e
+```
 
 ### 2. Get the code
 
@@ -90,7 +94,7 @@ git -C zakuro checkout -b rem3d v0.2.33
 ```
 
 ```powershell
-git -C zakuro am ..\patches\0001*.patch ..\patches\0002*.patch ..\patches\0003*.patch ..\patches\0004*.patch ..\patches\0005*.patch ..\patches\0006*.patch ..\patches\0007*.patch ..\patches\0008*.patch
+git -C zakuro -c user.name=player -c user.email=player@localhost am (Get-ChildItem patches\*.patch).FullName
 ```
 
 ### 3. Put the game in
@@ -113,25 +117,28 @@ builds `rem3d.exe`.
 .\launcher\target\release\rem3d.exe
 ```
 
-It finds the dump in `File` by itself (or asks once). **F2** opens the settings: the port's own options come first
-(widescreen, 60 fps, HUD at the edges, map and skills on the top screen), then controls, graphics and sound.
+It finds the dump in `File` by itself (or asks once). **F2** opens zakuro's menu; choose **Settings** there. The
+port's own options come first (widescreen, 60 fps, HUD at the edges, map and skills on the top screen) and take
+effect the next time the game starts. Graphics, sound and controls are further down.
+
+**Keep the dump and `build\romfs`** after building: the game reads both every time it runs.
 
 **Never share what you build.** `File\`, `build\`, `port\` and `rem3d.exe` hold the game or are made from it: they
 are yours only. The same goes for saves, textures and dumps.
 
 ## Controls
 
-Keyboard and mouse defaults, all rebindable in **F2** → controls. In missions, the game's own CONTROL page
-(OPTIONS → CONTROL → Details) shows what each one does in your control type.
+Keyboard and mouse defaults, all rebindable in **F2** → **Settings** → controls. In missions, the game's own
+CONTROL page (OPTIONS → CONTROL → Details) shows what each one does in your control type.
 
-| 3DS button | Keyboard / mouse | Controller |
+| 3DS button | Keyboard / mouse | Xbox controller |
 |---|---|---|
 | Circle pad (move) | W A S D | left stick |
 | R (ready weapon, hold) | right mouse | RB / RT |
-| Y | left mouse | Y |
-| A | E | A |
-| B | R | B |
-| X | Q | X |
+| Y | left mouse | X |
+| A | E | B |
+| B | R | A |
+| X | Q | Y |
 | L | Left Shift | LB / LT |
 | D-pad up / right / down / left | 1 / 2 / 3 / 4 | D-pad |
 | ZL / ZR | Z / C | |
@@ -139,6 +146,7 @@ Keyboard and mouse defaults, all rebindable in **F2** → controls. In missions,
 | Select | Backspace | Back |
 
 In every menu, **Enter** or **Space** selects, **Esc** or **Backspace** goes back, and the arrows or W A S D move.
+On an Xbox controller, **A** selects and **B** goes back.
 
 ## Options for testing
 

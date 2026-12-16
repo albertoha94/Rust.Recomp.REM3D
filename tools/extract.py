@@ -3,16 +3,23 @@
 Writes build/code.bin, the decompressed .code laid out the way the 3DS maps
 it (text, then ro, then data, each page aligned from 0x00100000),
 build/icon.smdh, the game's icon (tools/icon.py), and
-build/layout.json with the segment addresses.
+build/layout.json with the segment addresses. Any other game, or other code
+than USA Rev 1's, is turned down before anything is written.
 
 usage: python tools/extract.py <rom.cci> [build dir]
 """
+import hashlib
 import json
 import struct
 import sys
 from pathlib import Path
 
 MEDIA = 0x200
+PROGRAM_ID = "0004000000035900"
+# the decompressed .code of USA Rev 1, which the overrides' addresses are for. The code itself, since
+# the cartridge header's version (1.1.0, card revision 1) isn't in every kind of dump
+CODE_SHA256 = "374f6878d5c032c9a40be8cd9d138aab4c47a5a70f5202c0e7afea8457fcea2b"
+WANTED = "this port needs Resident Evil: The Mercenaries 3D, USA, Rev 1"
 
 
 def blz_decompress(c: bytes) -> bytes:
@@ -47,9 +54,8 @@ def blz_decompress(c: bytes) -> bytes:
 def main() -> None:
     rom = Path(sys.argv[1])
     build = Path(sys.argv[2] if len(sys.argv) > 2 else "build")
-    build.mkdir(parents=True, exist_ok=True)
     with rom.open("rb") as f:
-        ncsd = f.read(0x200)
+        ncsd = f.read(0x400)
         if ncsd[0x100:0x104] != b"NCSD":
             sys.exit("not an NCSD (.cci/.3ds) image")
         part0 = struct.unpack_from("<I", ncsd, 0x120)[0] * MEDIA
@@ -57,6 +63,9 @@ def main() -> None:
         ncch = f.read(0x200)
         if ncch[0x100:0x104] != b"NCCH":
             sys.exit("partition 0 is not an NCCH")
+        program_id = ncch[0x118:0x120][::-1].hex().upper()
+        if program_id != PROGRAM_ID:
+            sys.exit(f"wrong game: {rom.name} is title {program_id}, not {PROGRAM_ID}; {WANTED}")
         if not ncch[0x18F] & 4:
             sys.exit("the dump is encrypted; decrypt it first")
         f.seek(part0 + 0x200)
@@ -85,7 +94,12 @@ def main() -> None:
             sys.exit("no .code in the ExeFS")
     if compressed:
         code = blz_decompress(code)
-    program_id = ncch[0x118:0x120][::-1].hex().upper()
+    if hashlib.sha256(code).hexdigest() != CODE_SHA256:
+        version, revision = struct.unpack_from("<HH", ncsd, 0x310)
+        sys.exit(f"wrong revision: {rom.name} is the right game, but its code isn't Rev 1's (or is modified or "
+                 f"damaged); its header says version {version >> 10}.{version >> 4 & 63}.{version & 15}, "
+                 f"card revision {revision}; {WANTED}")
+    build.mkdir(parents=True, exist_ok=True)
     (build / "code.bin").write_bytes(code)
     if icon:
         (build / "icon.smdh").write_bytes(icon)
