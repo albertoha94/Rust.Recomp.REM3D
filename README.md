@@ -147,6 +147,7 @@ CONTROL page (OPTIONS → CONTROL → Details) shows what each one does in your 
 
 In every menu, **Enter** or **Space** selects, **Esc** or **Backspace** goes back, and the arrows or W A S D move.
 On an Xbox controller, **A** selects and **B** goes back.
+In CHARACTER SELECT, **Z** / **C** / **F** / **Q** (Xbox **LB** / **RB** / **X** / **Y**) open weapons, skills, costumes and the profile.
 
 ## Options for testing
 

@@ -3,9 +3,10 @@
 //! (overrides/menus.c): it hands us its phase, the focused button and what the screen shows, and
 //! we ask it for a button to focus and for A and B, so the game moves, sounds and chooses.
 //!
-//! MISSION SELECT is ours too (hub/select.rs). Its other sub-screens are the game's own, the touch screen popped up over the dimmed top one. Ours
-//! stays up till a sub-screen has drawn and is back as soon as it starts to leave, so the game's
-//! old main menu never shows between them.
+//! MISSION SELECT (hub/select.rs) and CHARACTER SELECT (hub/person.rs) are ours too. Its other
+//! sub-screens are the game's own, the touch screen popped up over the dimmed top one. Ours stays
+//! up till a sub-screen has drawn and is back as soon as it starts to leave, so the game's old main
+//! menu never shows between them.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -18,10 +19,12 @@ use super::{rgba, Canvas, Mouse, Textures, BLACK};
 
 mod art;
 mod draw;
+mod person;
 mod select;
 
 use art::{Art, Pictures};
 use draw::{Heat, Layout, Scene};
+use person::Person;
 use select::Select;
 
 // what overrides/menus.c hands over (hub_show), by zakuro slot
@@ -74,6 +77,8 @@ pub(super) enum Phase {
     Leaving,
     /// MISSION SELECT, ours, is up or on its way
     Select,
+    /// CHARACTER SELECT, the same
+    Person,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +88,14 @@ pub(super) struct Skill {
     /// 1-3
     pub level: u8,
     pub owned: bool,
+}
+
+impl Skill {
+    /// three slots, a byte each (SLOT_HUB_SKILLS)
+    fn unpack(skills: u32) -> [Option<Skill>; 3] {
+        let [a, b, c, _] = skills.to_le_bytes();
+        [a, b, c].map(|skill| (skill & 31 < 30).then_some(Skill { id: skill & 31, level: (skill >> 5 & 3) + 1, owned: skill >> 7 != 0 }))
+    }
 }
 
 /// what the game's main menu shows
@@ -120,7 +133,6 @@ impl View {
     }
 
     fn unpack(state: u32, character: u32, skills: u32, mission: u32, record: u32, scores: [u32; 2]) -> View {
-        let skills = skills.to_le_bytes();
         let [rank_solo, rank_duo, medals, medals_all] = record.to_le_bytes();
         let [level, number, star, _] = mission.to_le_bytes();
         View {
@@ -129,6 +141,7 @@ impl View {
                 2 => Phase::Ready,
                 3 => Phase::Leaving,
                 4 => Phase::Select,
+                5 => Phase::Person,
                 _ => Phase::None,
             },
             focus: BUTTONS.get((state >> 8 & 0xFF) as usize).copied(),
@@ -136,10 +149,7 @@ impl View {
             character: (character & 7) as u8,
             outfit: character >> 3 & 1 != 0,
             weapons: (character >> 8 & 0xFF) as u8,
-            skills: [0, 1, 2].map(|i| {
-                let skill = skills[i];
-                (skill & 31 < 30).then_some(Skill { id: skill & 31, level: (skill >> 5 & 3) + 1, owned: skill >> 7 != 0 })
-            }),
+            skills: Skill::unpack(skills),
             level,
             number,
             star: star != 0,
@@ -279,6 +289,7 @@ pub(super) struct HubMenu {
     messages: HashMap<String, String>,
     art: Art,
     select: Select,
+    person: Person,
     /// the message that a level was opened, and which, held while it fades out
     notice: Fade,
     notice_level: usize,
@@ -306,6 +317,7 @@ impl HubMenu {
     pub(super) fn load(romfs: &Path, messages: HashMap<String, String>) -> Result<HubMenu, String> {
         Ok(HubMenu {
             select: Select::new(&messages),
+            person: Person::new(&messages),
             notice: Fade::default(),
             notice_level: 0,
             messages,
@@ -352,6 +364,8 @@ impl HubMenu {
         let ready = self.art.prepare(view.stage(), view.weapons as usize, view.person());
         self.follow(now, &view, ready);
         self.select.update(now, view.phase == Phase::Select && matches!(self.show, Show::In(..)), canvas, mouse);
+        let up = view.phase == Phase::Person && matches!(self.show, Show::In(..));
+        self.person.update(now, up, (view.person(), view.weapons.min(8) as usize, view.skills), &mut self.art, canvas, mouse);
         let level = zakuro::frontend_value(SLOT_NOTICE) as usize;
         let notice = level > 0 && matches!(self.show, Show::In(since, _) if now - since >= PART);
         self.notice.set(now, notice);
@@ -395,11 +409,11 @@ impl HubMenu {
             (Phase::Leaving, Show::In(..)) => self.show = Show::Leaving(now, view.focus),
             (Phase::Leaving, _) => {}
             // only once its pictures are made, over black till then
-            (Phase::Opening | Phase::Ready | Phase::Select, Show::In(_, black)) if self.view.is_none() => {
+            (Phase::Opening | Phase::Ready | Phase::Select | Phase::Person, Show::In(_, black)) if self.view.is_none() => {
                 self.show = Show::In(now, black);
             }
-            (Phase::Opening | Phase::Ready | Phase::Select, Show::In(..)) => {}
-            (Phase::Opening | Phase::Ready | Phase::Select, _) => {
+            (Phase::Opening | Phase::Ready | Phase::Select | Phase::Person, Show::In(..)) => {}
+            (Phase::Opening | Phase::Ready | Phase::Select | Phase::Person, _) => {
                 self.view = None;
                 self.show = Show::In(now, view.from_black);
                 if view.from_black {
@@ -452,6 +466,7 @@ impl HubMenu {
         let (layout, own) = Layout::new(canvas);
         let own = own.faded(look.menu);
         self.art.warm(&ctx);
+        self.art.warm_people(&ctx);
         let open = self.select.open(now);
         let over: Vec<_> = if open > 0.0 { self.select.stages(now).into_iter().map(|(stage, opacity)| (self.art.back(&ctx, stage), opacity * open)).collect() } else { Vec::new() };
         draw::backdrop(&own, pictures, &over);
@@ -476,6 +491,18 @@ impl HubMenu {
             }
             return;
         }
+        let open = self.person.open(now);
+        if open > 0.0 {
+            // CHARACTER SELECT: the left side slides off, the character stays
+            if open < 1.0 {
+                scene.panels(&own.faded(1.0 - open).moved(-700.0 * open));
+            }
+            self.person.paint(&own, &scene, &mut self.art, now, scheme);
+            for (actions, opacity) in self.person.actions(now, scheme) {
+                low(&own.faded(opacity), &layout).actions(textures, &actions);
+            }
+            return;
+        }
         scene.character(&halves.moved(600.0 * apart));
         scene.panels(&halves.moved(-660.0 * apart));
         let notice = self.notice.opacity(now);
@@ -487,7 +514,7 @@ impl HubMenu {
             let label = if self.notice_level == 6 { "level_ex_open".to_owned() } else { format!("level_{}_open", self.notice_level) };
             let over = own.faded(notice);
             over.painter.rect_filled(ctx.content_rect(), 0.0, rgba(BLACK, 0.62));
-            draw::message(&over, &layout, textures, self.messages.get(&label).map_or(&label, |text| text));
+            draw::message(&over, &layout, textures, &draw::message_lines(self.messages.get(&label).map_or(&label, |text| text)));
             let mut actions = super::actions(super::VIEW_LIST, scheme);
             low(&over, &layout).actions(textures, &actions.split_off(actions.len() - 1));
         }

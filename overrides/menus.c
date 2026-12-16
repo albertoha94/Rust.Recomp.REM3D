@@ -139,8 +139,10 @@ static int continue_answered, continue_after;     /* answered, frames since */
 
 /* every game frame (aim.c's aim_game_frame) */
 static void hub_notice_frame(Context *ctx);
+static void person_game_frame(Context *ctx);
 void continue_frame(Context *ctx) {
     hub_notice_frame(ctx);
+    person_game_frame(ctx);
     static int shown, gone_from, gone; /* the black set; what was left of it when the unit went, frames since */
     int black = 0;
     if (continue_drawn) {
@@ -903,15 +905,15 @@ RECOMP_OVERRIDE(0x004B3A1C) { /* uOptionSubMerce::vf8, its update */
  * press from the one beside it, so the game moves, highlights and sounds as it
  * would. A choice and Back are the game's own A and B.
  *
- * MISSION SELECT is ours too (HUB_SELECT, see its notes below). The other
- * sub-screens are the game's own. So that its old main menu never shows
+ * MISSION SELECT and CHARACTER SELECT are ours too (HUB_SELECT, HUB_PERSON, see
+ * their notes below). The other sub-screens are the game's own. So that its old main menu never shows
  * between them and ours, ours stays up (HUB_LEAVING) until the sub-screen's
  * touch menu has drawn, and is back (HUB_OPENING) as soon as the sub-screen
  * starts to leave, 0.2-0.8 s before the flow is back on 1. They start to leave:
  * - MISSION SELECT: Back on the levels, its sound (3) played from 0x4CAD38, or
  *   a mission picked, its sound (9) from 0x4CB684; sMission has the new one
  *   only a few frames later, so the launcher is told it from here
- * - CHARACTER SELECT: the top screen's +0x17C goes from 2 to 0, Back or a pick,
+ * - CHARACTER SELECT, the game's (from DUO): the top screen's +0x17C goes from 2 to 0, Back or a pick,
  *   w/ 0 in its +0x188 (its weapon and skill panels put 3 and 2 there)
  * - DUO: its Back's sound, from 0x4C4FA4
  * - MEDAL: the top screen's +0x17C from 6 to 0 */
@@ -928,7 +930,7 @@ enum {
     SLOT_HUB_FOCUS = 30, /* button + 1 */
     SLOT_HUB_PRESS = 31, /* OPT_A or OPT_B | (button + 1) << 8, 0 the one focused */
 };
-enum { HUB_NONE, HUB_OPENING, HUB_READY, HUB_LEAVING, HUB_SELECT };
+enum { HUB_NONE, HUB_OPENING, HUB_READY, HUB_LEAVING, HUB_SELECT, HUB_PERSON };
 enum { HUB_START, HUB_MISSION, HUB_CHARACTER, HUB_DUO, HUB_MEDAL, HUB_BACK };
 #define HUB_FROM_BLACK 0x10000u /* it opens from a black screen, not from a sub-screen */
 #define HUB_WAIT_MS 2000u        /* for a sub-screen to draw, or to leave after it started */
@@ -965,8 +967,10 @@ static int select_ours(Context *ctx) {
     return own_menus_on() && hub_flow && mem_read32(ctx, hub_flow + 0x20) == 4 && mem_read32(ctx, hub_flow + 0x24) != 6;
 }
 
+static int person_hides_touch(Context *ctx, uint32_t unit, uint32_t vtable);
 static int hub_hides_touch(Context *ctx, uint32_t unit) {
     uint32_t vtable = mem_read32(ctx, unit);
+    if (person_hides_touch(ctx, unit, vtable)) return 1;
     return own_menus_on() && (vtable == HUB_SUB_VTABLE || (vtable == MISSION_SUB_VTABLE && select_ours(ctx)));
 }
 
@@ -977,12 +981,13 @@ static void hub_log(Context *ctx, const char *what, uint32_t a, uint32_t b) {
     fflush(dump_log);
 }
 
+static int person_picked; /* the character chosen in CHARACTER SELECT, + 1 */
 static void hub_data(Context *ctx) {
     static const uint8_t first[] = {0, 3, 6, 11, 16, 21};
     uint32_t save = mem_read32(ctx, SAVE_PTR), skills = mem_read32(ctx, SKILL_PTR);
     uint32_t missions = mem_read32(ctx, MISSION_PTR), medals = mem_read32(ctx, ACHIEVEMENT_PTR);
     if (!save || !skills || !missions || !medals) return;
-    uint32_t who = mem_read8(ctx, save + 0x1C) & 15;
+    uint32_t who = person_picked ? (uint32_t)person_picked - 1 : mem_read8(ctx, save + 0x1C) & 15;
     zakuro_frontend_set(SLOT_HUB_CHARACTER, who | (uint32_t)mem_read8(ctx, save + 0x20 + who) << 8);
     uint32_t packed = 0;
     for (uint32_t i = 0; i < 3; i++) {
@@ -1232,6 +1237,489 @@ static int select_input(Context *ctx, uint32_t sub) {
     return 0;
 }
 
+#define CUTIN_PTR 0x008B5C58u
+static uint32_t cutin_message; /* the last message uGUI_CutIn showed */
+
+/* CHARACTER SELECT (approved design: mock 8_hub_flows, flows 3 and 4), drawn by
+ * launcher/src/menus/hub/person.rs.
+ *
+ * The flow's state 5 (cMerceMainCharacterSelectState) makes a uGUI_CharacterSelectSub at its +8,
+ * whose update, vf8 0x4D0F00, calls the step in the member pointer at +0x178 (+0x17C 0), none
+ * while its animations play: 0x4CE900 the characters, 0x4CE224 the weapon sets, 0x4CD60C the
+ * skills. A step does nothing while the chosen button's animation (+0x2A4) plays, a message is up
+ * or the top screen (+0x17C: 2 characters, 4 sets, 3 skills) isn't there yet.
+ *
+ * - Characters: +0x188 the one focused, 0-7 (-1 on the way out), +0x18C 1 for the second outfits,
+ *   +0x18D the profile shows, +0x180 what was chosen (2 the sets, 4 the skills, 6 the character).
+ *   A puts it on (0x4E7C2C, sound 9) and leaves, B leaves (3); Y (0x8000) goes to the other
+ *   outfits (0x37), X (0x1000) the profile (0x37, 0x38), L (0x100) the sets, R (0x200) the skills.
+ *   The last three need the one focused unlocked (sProgress +0x1C + character, + 8 for the second
+ *   outfits). B leaves w/ the profile open too; Ours closes the profile first.
+ * - Sets: +0x1B8 the one focused, +0x1C0 a byte each, whether the character may take it: its own
+ *   and those bought (sProgress +0x2C). The others say ACCESS DENIED, and, while the one whose set
+ *   it is is unlocked (the ninth always), the price (0x816AAC: 10, the ninth 15) and "Use Play
+ *   Coins?", a message after the other: +0x1BC is how far that is, 0 not started, 2 the question
+ *   next, 3 it's up, 4 and 5 the coins couldn't be used (messages 245, 247), 6 saving (the window
+ *   at +0x184). Ours asks at once w/ the price above it, the rest is the game's: the answer, the
+ *   coins taken, the set, the save.
+ * - Skills: +0x199 1 on the slots, +0x190 which, else on the list, +0x194 which; +0x19A a byte
+ *   each, owned and not in a slot of this character's. A on a slot goes to the list, on a skill
+ *   puts it in the slot (0x13) and goes back; on the one in the slot already takes it out (0x14);
+ *   one in another slot doesn't go (4). So no skill is in twice, and they don't swap.
+ * - New ones: sSaveDataMerce +0x1E60 the characters, +0x1E64 the sets, +0x1E68 the skills, a bit
+ *   each, cleared as their list opens.
+ *
+ * The messages are uGUI_CutIn's (+0x175 1 a message, 3 a question w/ +0x17C 1 on Yes, 0 on No,
+ * where it starts; no B there, ours makes it No), but the save's: uSaveDataManager +0x13E 1
+ * saving, 2 saved, waiting for A, others ask or say it failed, which the game's touch screen
+ * still does.
+ *
+ * Ours gets all that in the slots below. Every press waits here till the game takes one; locked
+ * ones are passed over, and the focus is moved as MISSION SELECT's is. From DUO it's the game's. */
+enum {
+    SLOT_PERSON_STATE = 45, /* focus, 0-15 | in use << 4 | screen << 8 | set << 12 | slot << 16 | skill << 20 (31 none) | PERSON_* */
+    SLOT_PERSON_OPEN,       /* the characters unlocked, a bit each | new << 16 */
+    SLOT_PERSON_SETS,       /* the sets to take | to buy << 9 | new << 18 | the one in use << 27 */
+    SLOT_PERSON_SKILLS,     /* the skills in the slots, as SLOT_HUB_SKILLS */
+    SLOT_PERSON_OWNED,      /* a bit each */
+    SLOT_PERSON_NEW,
+    SLOT_PERSON_LEVELS,     /* 2 words, 2 bits a skill */
+    SLOT_PERSON_POINTS = 53, /* of the skill whose details show, and how many the next level takes */
+    SLOT_PERSON_MESSAGE = 55, /* the message, 0 none | PERSON_ASKS.. | the price << 20 */
+    /* the launcher's requests: what to focus, index + 1 | PERSON_AT_* << 8, and a press (OPT_*) << 16 */
+    SLOT_PERSON_ASK = 56,
+    SLOT_PERSON_ANSWER = 57, /* the question's: 1 to No, 2 to Yes | OPT_A or OPT_B << 8 */
+};
+enum { PERSON_PROFILE = 1 << 25, PERSON_LEAVES = 1 << 26 };
+enum { PERSON_ASKS = 0x10000, PERSON_ON_YES = 0x20000, PERSON_WAITS = 0x40000 /* it goes by itself */, PERSON_BUSY = 0x80000 /* more come */ };
+enum { PEOPLE, SETS, SLOTS, SKILLS }; /* the screens, and PERSON_AT_* less 1 */
+enum { OPT_PROFILE = 6, OPT_WEAPON, OPT_SKILL, OPT_COSTUME }; /* after OPT_* */
+#define PAD_Y 0x8000u
+#define PAD_L 0x100u
+#define PAD_R 0x200u
+#define PERSON_KEYS 2u /* zakuro_menu_input_mark: Q, F, Z and C are X, Y, L and R */
+#define PERSON_SUB_VTABLE 0x0087DD5Cu /* uGUI_CharacterSelectSub */
+#define CUTIN_VTABLE 0x0087C204u
+#define PERSON_NONE 31u
+
+static int person_screen;            /* the one shown */
+static int person_next = -1;         /* the one a press leads to, till the game is there */
+static uint32_t person_next_frames;
+static int person_opens;             /* the hub is on its way to it, the game's screen isn't there yet */
+static int person_answered;          /* the question got its answer, 1 No, 2 Yes; its box goes on for 0.5 s */
+static int person_answering;         /* this frame's A in the pad is person_answer's, the player's presses: */
+static uint32_t person_pressed;
+static int person_left;              /* it's on its way out */
+static int person_back;              /* the second outfits were reached from the first: back leads there, to it - 1 */
+static int person_held;              /* a direction held since another screen came up */
+static uint32_t person_focus;        /* the last one, for the way out */
+static uint32_t person_new[3];       /* characters, sets, skills */
+static struct { uint32_t kind, arg, frames; } person_queue[6];
+static int person_queued;
+enum { QUEUE_WAY = 1, QUEUE_FOCUS, QUEUE_PRESS };
+
+static int person_ours(Context *ctx) {
+    return own_menus_on() && hub_flow && mem_read32(ctx, hub_flow + 0x20) == 5 && mem_read32(ctx, hub_flow + 0x24) != 6;
+}
+
+static uint32_t person_sub(Context *ctx) { return person_ours(ctx) ? mem_read32(ctx, hub_state(ctx, 5) + 8) : 0; }
+
+static int person_open(Context *ctx, uint32_t who) {
+    uint32_t unlocks = mem_read32(ctx, PROGRESS_PTR);
+    return unlocks && who < 16 && mem_read8(ctx, unlocks + 0x1C + who) != 0;
+}
+
+/* a set: 0 neither, 1 to buy, 2 to take */
+static int set_open(Context *ctx, uint32_t who, uint32_t set) {
+    uint32_t unlocks = mem_read32(ctx, PROGRESS_PTR);
+    if (!unlocks || set > 8) return 0;
+    if ((set == (who & 7) && person_open(ctx, who)) || mem_read8(ctx, unlocks + 0x2C + set)) return 2;
+    return set == 8 || person_open(ctx, set);
+}
+
+static int skill_owned(Context *ctx, uint32_t skill) {
+    uint32_t skills = mem_read32(ctx, SKILL_PTR);
+    return skills && skill < 30 && mem_read8(ctx, skills + 0x1C + skill * 12) != 0;
+}
+
+static uint32_t first_skill(Context *ctx) {
+    for (uint32_t i = 0; i < 30; i++) if (skill_owned(ctx, i)) return i;
+    return PERSON_NONE;
+}
+
+/* whether the box can be on one */
+static int person_stands(Context *ctx, int screen, uint32_t who, uint32_t i) {
+    switch (screen) {
+    case PEOPLE: return i < 8 && person_open(ctx, (who & 8) | i);
+    case SETS: return set_open(ctx, who, i) != 0;
+    case SLOTS: return i < 3;
+    default: return skill_owned(ctx, i);
+    }
+}
+
+/* where a direction leads: along the rows as the game's, past the locked ones; up and down to the
+ * next row w/ one, the nearest in it */
+static uint32_t person_beside(Context *ctx, int screen, uint32_t who, uint32_t from, uint32_t way) {
+    static const uint8_t counts[] = {8, 9, 3, 30}, widths[] = {4, 4, 1, 6};
+    uint32_t count = counts[screen], width = widths[screen], rows = (count + width - 1) / width;
+    if (from >= count) return from;
+    if (way & (PAD_LEFT_REPEAT | PAD_RIGHT_REPEAT)) {
+        if (screen == SLOTS) return from;
+        uint32_t to = from;
+        do to = (to + (way & PAD_LEFT_REPEAT ? count - 1 : 1)) % count;
+        while (to != from && !person_stands(ctx, screen, who, to));
+        return to;
+    }
+    /* the ninth set is under the middle */
+    uint32_t column = screen == SETS && from == 8 ? 1 : from % width, row = from / width;
+    for (uint32_t n = 1; n < rows; n++) {
+        uint32_t there = (row + (way & PAD_UP_REPEAT ? rows - n : n)) % rows, best = from, off = 99;
+        for (uint32_t i = there * width; i < count && i < (there + 1) * width; i++) {
+            uint32_t at = screen == SETS && i == 8 ? column : i % width, away = at > column ? at - column : column - at;
+            if (away < off && person_stands(ctx, screen, who, i)) best = i, off = away;
+        }
+        if (best != from) return best;
+    }
+    return from;
+}
+
+static int cutin_closed(Context *ctx) {
+    uint32_t box = mem_read32(ctx, CUTIN_PTR);
+    return !box || (mem_read8(ctx, box + 0x177) && !(mem_read32(ctx, box + 0x158) & 1));
+}
+
+/* the screen the game's step is for, -1 none takes input */
+static int person_step(Context *ctx, uint32_t sub) {
+    if (mem_read32(ctx, sub + 0x17C)) return -1;
+    switch (mem_read32(ctx, sub + 0x178)) {
+    case 0x004CE900: return PEOPLE;
+    case 0x004CE224: return SETS;
+    case 0x004CD60C: return mem_read8(ctx, sub + 0x199) ? SLOTS : SKILLS;
+    default: return -1;
+    }
+}
+
+static int person_ready(Context *ctx, uint32_t sub) {
+    static const uint8_t tops[] = {2, 4, 3, 3};
+    int step = person_step(ctx, sub);
+    uint32_t top = mem_read32(ctx, HUB_MAIN_PTR);
+    return step >= 0 && person_next < 0 && !person_left && !mem_read32(ctx, sub + 0x2A4) && !mem_read32(ctx, sub + 0x1BC)
+        && cutin_closed(ctx) && top && mem_read32(ctx, top + 0x17C) == tops[step];
+}
+
+static uint32_t person_who(Context *ctx, uint32_t sub) {
+    uint32_t save = mem_read32(ctx, SAVE_PTR), who = sub ? mem_read32(ctx, sub + 0x188) : 99;
+    if (person_left) return person_focus;
+    return who < 8 ? who | (mem_read8(ctx, sub + 0x18C) ? 8u : 0) : mem_read8(ctx, save + 0x1C) & 15;
+}
+
+static uint32_t skill_in(Context *ctx, uint32_t who, uint32_t slot) {
+    uint32_t skill = mem_read8(ctx, mem_read32(ctx, SAVE_PTR) + 0x30 + who * 3 + slot);
+    return skill < 30 ? skill : PERSON_NONE;
+}
+
+/* the skill focused in the list; the game opens it on the slot's, or on the first, locked or not */
+static uint32_t person_skill(Context *ctx, uint32_t sub, uint32_t who) {
+    uint32_t skill = mem_read32(ctx, sub + 0x194);
+    if (skill_owned(ctx, skill)) return skill;
+    skill = skill_in(ctx, who, mem_read32(ctx, sub + 0x190) % 3);
+    return skill_owned(ctx, skill) ? skill : first_skill(ctx);
+}
+
+/* what message shows: PERSON_* | message */
+static uint32_t person_message(Context *ctx, uint32_t sub) {
+    uint32_t save = mem_read32(ctx, sub + 0x184), box = mem_read32(ctx, CUTIN_PTR);
+    if (save) {
+        uint32_t state = mem_read8(ctx, save + 0x13E), window = mem_read32(ctx, save + 0x144);
+        uint32_t message = window ? mem_read32(ctx, window + 0x178) : 0;
+        if (state == 1 && message < 0x1000) return message | PERSON_WAITS;
+        if (state == 2 && message < 0x1000) return message;
+        return 0;
+    }
+    uint32_t anim = box ? mem_read32(ctx, box + 0x188) : 0, kind = box ? mem_read8(ctx, box + 0x175) : 0;
+    if (!anim || mem_read8(ctx, box + 0x177)) return 0;
+    uint32_t playing = mem_read32(ctx, anim + 0xC);
+    if (kind == 1 && playing != 2) return cutin_message;
+    if (kind == 3 && playing != 0xC && !person_answered) return 0xF4 | PERSON_ASKS | (mem_read32(ctx, box + 0x17C) == 1 ? PERSON_ON_YES : 0);
+    return 0;
+}
+
+/* ours shows its messages too, but for what the save asks or says went wrong */
+static int person_hides_touch(Context *ctx, uint32_t unit, uint32_t vtable) {
+    uint32_t sub = person_sub(ctx);
+    if (!sub) return 0;
+    uint32_t save = mem_read32(ctx, sub + 0x184), state = save ? mem_read8(ctx, save + 0x13E) : 0;
+    if (save && unit == mem_read32(ctx, save + 0x144)) return state < 3 || state > 6;
+    return vtable == PERSON_SUB_VTABLE || vtable == CUTIN_VTABLE;
+}
+
+/* sub: the game's screen, 0 before it's there */
+static void person_data(Context *ctx, uint32_t sub) {
+    uint32_t save = mem_read32(ctx, SAVE_PTR), skills = mem_read32(ctx, SKILL_PTR);
+    if (!save || !skills) return;
+    uint32_t who = person_who(ctx, sub), used = mem_read8(ctx, save + 0x1C) & 15;
+    person_focus = who;
+    if (!sub) person_screen = PEOPLE, person_next = -1;
+    else {
+        int step = person_step(ctx, sub);
+        if (person_next >= 0 && (step == person_next || ++person_next_frames > 2 * MOUSE_GIVE_UP)) person_next = -1;
+        if (person_next >= 0) step = person_next;
+        if (step >= 0 && step != person_screen) person_screen = step, person_held = 1;
+    }
+    /* new ones are told once: kept while their list is up */
+    for (uint32_t i = 0; i < 3; i++) {
+        uint32_t now = mem_read32(ctx, save + 0x1E60 + i * 4);
+        int keep = i == 0 ? sub != 0 : person_screen != PEOPLE;
+        person_new[i] = keep ? person_new[i] | now : now;
+    }
+    uint32_t open = 0, sets = 0, packed = 0, owned = 0, levels[2] = {0, 0};
+    for (uint32_t i = 0; i < 16; i++) open |= (uint32_t)person_open(ctx, i) << i;
+    for (uint32_t i = 0; i < 9; i++) {
+        int may = set_open(ctx, who, i);
+        sets |= may == 2 ? 1u << i : may ? 1u << (i + 9) : 0;
+    }
+    for (uint32_t i = 0; i < 30; i++) {
+        owned |= (uint32_t)skill_owned(ctx, i) << i;
+        levels[i / 15] |= (mem_read32(ctx, skills + 0x24 + i * 12) & 3) << i % 15 * 2;
+    }
+    for (uint32_t i = 0; i < 3; i++) {
+        uint32_t skill = skill_in(ctx, who, i);
+        packed |= (skill == PERSON_NONE ? skill : skill | (mem_read32(ctx, skills + 0x24 + skill * 12) & 3) << 5 | (skill_owned(ctx, skill) ? 0x80u : 0)) << i * 8;
+    }
+    uint32_t set_used = mem_read8(ctx, save + 0x20 + who), set = sub ? mem_read32(ctx, sub + 0x1B8) : 0, slot = sub ? mem_read32(ctx, sub + 0x190) : 0;
+    uint32_t arrived = sub && person_step(ctx, sub) == person_screen;
+    if (set > 8 || (person_screen == SETS && !arrived)) set = set_used;
+    if (slot > 2 || (person_screen == SLOTS && person_next == SLOTS && !mem_read32(ctx, sub + 0x2A4))) slot = 0;
+    uint32_t skill = PERSON_NONE;
+    if (sub && person_screen == SLOTS) skill = skill_in(ctx, who, slot);
+    if (sub && person_screen == SKILLS) skill = person_skill(ctx, sub, who);
+    uint32_t points = 0, next = 0;
+    if (skill < 30) {
+        uint32_t level = mem_read32(ctx, skills + 0x24 + skill * 12);
+        points = mem_read32(ctx, skills + 0x20 + skill * 12);
+        if (level < 2) next = mem_read32(ctx, 0x008179C8u + mem_read32(ctx, 0x008179E8u + skill * 4) * 8 + level * 4);
+    }
+    zakuro_frontend_set(SLOT_PERSON_OPEN, open | person_new[0] << 16);
+    zakuro_frontend_set(SLOT_PERSON_SETS, sets | (person_new[1] & 0x1FF) << 18 | (set_used & 15) << 27);
+    zakuro_frontend_set(SLOT_PERSON_SKILLS, packed);
+    zakuro_frontend_set(SLOT_PERSON_OWNED, owned);
+    zakuro_frontend_set(SLOT_PERSON_NEW, person_new[2]);
+    zakuro_frontend_set(SLOT_PERSON_LEVELS, levels[0]);
+    zakuro_frontend_set(SLOT_PERSON_LEVELS + 1, levels[1]);
+    zakuro_frontend_set(SLOT_PERSON_POINTS, points);
+    zakuro_frontend_set(SLOT_PERSON_POINTS + 1, next);
+    uint32_t message = sub ? person_message(ctx, sub) : 0;
+    if (!sub || !mem_read32(ctx, sub + 0x1BC)) person_answered = 0;
+    else if (person_answered != 1) message |= PERSON_BUSY;
+    if (message & PERSON_ASKS) message |= (uint32_t)mem_read8(ctx, 0x00816AACu + set) << 20;
+    zakuro_frontend_set(SLOT_PERSON_MESSAGE, message);
+    uint32_t state = who | used << 4 | (uint32_t)person_screen << 8 | set << 12 | slot << 16 | skill << 20
+        | (sub && mem_read8(ctx, sub + 0x18D) && !person_left ? PERSON_PROFILE : 0) | (person_left ? PERSON_LEAVES : 0);
+    static uint32_t last, last_message;
+    if (state != last) hub_log(ctx, "person", state, sub ? mem_read32(ctx, sub + 0x178) : 0);
+    if (message != last_message) hub_log(ctx, "person message", message, 0);
+    last = state, last_message = message;
+    zakuro_frontend_set(SLOT_PERSON_STATE, state);
+}
+
+static void person_ask(uint32_t kind, uint32_t arg) {
+    if (person_queued == (int)(sizeof person_queue / sizeof *person_queue)) return;
+    person_queue[person_queued].kind = kind, person_queue[person_queued].arg = arg;
+    person_queue[person_queued++].frames = 0;
+}
+
+static void person_drop(int n) {
+    for (int i = n; i < person_queued; i++) person_queue[i - n] = person_queue[i];
+    person_queued -= n;
+}
+
+static void person_goes(int screen) { person_next = screen, person_next_frames = 0; }
+
+/* puts the game's focus on one by one real press from the one before it */
+static void person_move(Context *ctx, uint32_t sub, uint32_t pad, int screen, uint32_t to) {
+    static const uint16_t fields[] = {0x188, 0x1B8, 0x190, 0x194};
+    static const uint8_t counts[] = {8, 9, 3, 30};
+    mem_write32(ctx, sub + fields[screen], to ? to - 1 : counts[screen] - 1u);
+    mem_write32(ctx, pad + 0xA0, mem_read32(ctx, pad + 0xA0) | (screen == SLOTS ? PAD_DOWN_REPEAT : PAD_RIGHT_REPEAT));
+}
+
+/* where the box goes in the other outfits: back to the one it came from, the same character, the one
+ * in use, any */
+static uint32_t person_other(Context *ctx, uint32_t who) {
+    uint32_t used = mem_read8(ctx, mem_read32(ctx, SAVE_PTR) + 0x1C) & 15, side = (who ^ 8) & 8;
+    if (who & 8 && person_back) return (uint32_t)person_back - 1;
+    if (person_open(ctx, side | (who & 7))) return who & 7;
+    if ((used & 8) == side) return used & 7;
+    for (uint32_t i = 0; i < 8; i++) if (person_open(ctx, side | i)) return i;
+    return who & 7;
+}
+
+/* a press: the pad's bits for it, 0 none; sound: one to play here */
+static uint32_t person_press(Context *ctx, uint32_t sub, int screen, uint32_t press, uint32_t *sound) {
+    uint32_t who = person_who(ctx, sub);
+    int open = person_open(ctx, who), profile = mem_read8(ctx, sub + 0x18D) != 0;
+    switch (screen) {
+    case PEOPLE:
+        if (profile) { /* over the rest: its key, back and the costumes' close it */
+            if (press == OPT_COSTUME) person_ask(QUEUE_PRESS, press);
+            return press == OPT_B || press == OPT_PROFILE || press == OPT_COSTUME ? PAD_X : 0;
+        }
+        if (press == OPT_B && !(who & 8 && person_back)) {
+            person_left = 1, hub_back_ms = now_ms();
+            return PAD_B;
+        }
+        if (press == OPT_COSTUME || press == OPT_B) {
+            mem_write32(ctx, sub + 0x188, person_other(ctx, who));
+            person_back = who & 8 ? 0 : (int)who + 1;
+            return PAD_Y;
+        }
+        if (!open) return 0;
+        if (press == OPT_A) {
+            person_picked = (int)who + 1, person_left = 1, hub_back_ms = now_ms();
+            return PAD_A;
+        }
+        if (press == OPT_WEAPON) return person_goes(SETS), PAD_L;
+        if (press == OPT_SKILL) return person_goes(SLOTS), PAD_R;
+        return press == OPT_PROFILE ? PAD_X : 0;
+    case SETS: {
+        if (press == OPT_B) return person_goes(PEOPLE), PAD_B;
+        if (press != OPT_A) return 0;
+        int may = set_open(ctx, who, mem_read32(ctx, sub + 0x1B8));
+        if (may == 2) return person_goes(PEOPLE), PAD_A;
+        if (may == 1) mem_write32(ctx, sub + 0x1BC, 2), *sound = 9;
+        return 0;
+    }
+    case SLOTS:
+        if (press == OPT_B) return person_goes(PEOPLE), PAD_B;
+        if (press != OPT_A || first_skill(ctx) == PERSON_NONE) return 0;
+        return person_goes(SKILLS), PAD_A;
+    default: {
+        if (press == OPT_B) return person_goes(SLOTS), PAD_B;
+        if (press != OPT_A) return 0;
+        uint32_t skill = mem_read32(ctx, sub + 0x194), slot = mem_read32(ctx, sub + 0x190);
+        /* one that's in another slot: the game says no, and stays */
+        int elsewhere = 0;
+        for (uint32_t i = 0; i < 3; i++) elsewhere |= i != slot && skill_in(ctx, who, i) == skill;
+        if (!elsewhere) person_goes(SLOTS);
+        return PAD_A;
+    }
+    }
+}
+
+/* the pad's presses, into the queue */
+static void person_collect(Context *ctx, uint32_t pad, uint32_t repeat, uint32_t pressed) {
+    /* one held since the last screen moves nothing here till it's let go */
+    if (person_held && !(mem_read32(ctx, pad + 0x8C) & 0xF0000000u)) person_held = 0;
+    static const uint32_t bits[][2] = {{PAD_A, OPT_A}, {PAD_B, OPT_B}, {PAD_X, OPT_PROFILE}, {PAD_Y, OPT_COSTUME}, {PAD_L, OPT_WEAPON}, {PAD_R, OPT_SKILL}};
+    if (repeat >> 28 && !person_held) person_ask(QUEUE_WAY, repeat & 0xF0000000u);
+    for (size_t i = 0; i < sizeof bits / sizeof *bits; i++) if (pressed & bits[i][0]) person_ask(QUEUE_PRESS, bits[i][1]);
+}
+
+/* at a game frame's start: ours shows 0.25 s after the hub's press, the game's screen comes 0.8 s
+ * after it; what's pressed till then waits for it too. The pad still has the last frame's presses;
+ * the same ones twice are a frame w/o a new reading */
+static void person_game_frame(Context *ctx) {
+    static uint32_t last[2];
+    person_answering = 0;
+    uint32_t pad = person_opens ? mem_read32(ctx, PAD_PTR) : 0;
+    uint32_t now[2] = {pad ? mem_read32(ctx, pad + 0x8C) & 0xF0000000u : 0 /* the hub has its own way with +0xA0 */, pad ? mem_read32(ctx, pad + 0x94) : 0};
+    if (pad) {
+        person_collect(ctx, pad, now[0] & ~last[0], now[1] & ~last[1]);
+        zakuro_menu_input_mark(PERSON_KEYS);
+    }
+    last[0] = now[0], last[1] = now[1];
+}
+
+/* before the screen's update: the pad's presses and the launcher's requests wait till it takes
+ * one, then they're made the game's presses; returns a sound to play, 0 none */
+static uint32_t person_input(Context *ctx, uint32_t sub) {
+    uint32_t pad = mem_read32(ctx, PAD_PTR), ask = zakuro_frontend_take(SLOT_PERSON_ASK), sound = 0;
+    person_opens = 0;
+    if (!pad || !mem_read32(ctx, SAVE_PTR)) return 0;
+    /* a message's presses; after a No they wait for what's under it */
+    if (person_answered != 1 && (!cutin_closed(ctx) || mem_read32(ctx, sub + 0x1BC))) {
+        person_queued = 0;
+        return 0;
+    }
+    uint32_t repeat = mem_read32(ctx, pad + 0xA0), pressed = person_answering ? person_pressed : mem_read32(ctx, pad + 0x94);
+    mem_write32(ctx, pad + 0xA0, repeat & 0x0FFFFFFFu);
+    mem_write32(ctx, pad + 0x94, pressed & ~(PAD_A | PAD_B | PAD_X | PAD_Y | PAD_L | PAD_R));
+    if (person_left) {
+        person_queued = 0;
+        return 0;
+    }
+    person_collect(ctx, pad, repeat, pressed);
+    if (ask) {
+        uint32_t at = ask >> 8 & 0xFF, press = ask >> 16;
+        if (at == SLOTS + 1 && person_screen == SKILLS) person_ask(QUEUE_PRESS, OPT_B); /* another slot from the list */
+        if (at == SKILLS + 1 && person_screen == SLOTS) person_ask(QUEUE_PRESS, OPT_A); /* a skill for the slot */
+        if (at) person_ask(QUEUE_FOCUS, ask & 0xFFFF);
+        if (press) person_ask(QUEUE_PRESS, press);
+    }
+    if (!person_ready(ctx, sub)) {
+        if (person_queued && ++person_queue[0].frames > MOUSE_GIVE_UP) person_queued = 0;
+        return 0;
+    }
+    int screen = person_step(ctx, sub);
+    uint32_t who = person_who(ctx, sub);
+    if (screen == SKILLS && !skill_owned(ctx, mem_read32(ctx, sub + 0x194))) mem_write32(ctx, sub + 0x194, person_skill(ctx, sub, who));
+    static const uint16_t fields[] = {0x188, 0x1B8, 0x190, 0x194};
+    while (person_queued) {
+        uint32_t kind = person_queue[0].kind, arg = person_queue[0].arg, at = mem_read32(ctx, sub + fields[screen]), to = at, push = 0;
+        person_drop(1);
+        if (kind == QUEUE_WAY) {
+            /* the profile covers what it would change */
+            if (screen != PEOPLE || !mem_read8(ctx, sub + 0x18D)) to = person_beside(ctx, screen, who, at, arg);
+        } else if (kind == QUEUE_FOCUS) {
+            if (arg >> 8 != (uint32_t)screen + 1) { /* another screen came up meanwhile: its press goes too */
+                person_queued = 0;
+                return 0;
+            }
+            to = (arg & 0xFF) - 1;
+        } else push = person_press(ctx, sub, screen, arg, &sound);
+        if (to != at && person_stands(ctx, screen, who, to)) {
+            person_move(ctx, sub, pad, screen, to);
+            hub_log(ctx, "person to", (uint32_t)screen, to);
+            return 0;
+        }
+        if (push) mem_write32(ctx, pad + 0x94, mem_read32(ctx, pad + 0x94) | push);
+        if (push || sound) {
+            hub_log(ctx, "person press", (uint32_t)screen, arg);
+            return sound;
+        }
+    }
+    return 0;
+}
+
+/* before uGUI_CutIn's update, w/ its question up: B is No, and the launcher's answers */
+static void person_answer(Context *ctx, uint32_t box, uint32_t pad) {
+    static uint32_t press, frames;
+    uint32_t ask = zakuro_frontend_take(SLOT_PERSON_ANSWER), pressed = mem_read32(ctx, pad + 0x94);
+    uint32_t anim = mem_read32(ctx, box + 0x188);
+    if (!anim || mem_read8(ctx, box + 0x175) != 3 || mem_read8(ctx, box + 0x177) || mem_read32(ctx, anim + 0xC) == 0xC) {
+        press = 0;
+        return;
+    }
+    if (ask & 0xFF && mem_read32(ctx, box + 0x17C) != (ask & 0xFF) - 1) mem_write32(ctx, pad + 0xA0, mem_read32(ctx, pad + 0xA0) | PAD_LEFT_REPEAT);
+    if (!press && ask >> 8) press = ask >> 8, frames = 0;
+    else if (!press && pressed & (PAD_A | PAD_B)) press = pressed & PAD_B ? OPT_B : OPT_A, frames = 0;
+    if (!press) return;
+    if (++frames > MOUSE_GIVE_UP) {
+        press = 0, person_answered = 0;
+        return;
+    }
+    /* the one the mouse asked for takes this frame */
+    if (ask & 0xFF && frames == 1) return;
+    if (press == OPT_B) {
+        mem_write32(ctx, box + 0x17C, 0);
+        mem_write8(ctx, box + 0x180, 3); /* its sound, back */
+    }
+    person_answered = mem_read32(ctx, box + 0x17C) == 1 ? 2 : 1;
+    person_answering = 1, person_pressed = frames == 1 ? 0 : pressed;
+    mem_write32(ctx, pad + 0xA0, mem_read32(ctx, pad + 0xA0) & 0x0FFFFFFFu);
+    mem_write32(ctx, pad + 0x94, (pressed & ~PAD_B) | PAD_A);
+}
+
 /* As the main menu opens after a mission that opened a level, 0x4C1A80 has uGUI_CutIn (*0x8B5C58,
  * the message box of the hub) say "Access to Mission Level 3 has been granted." (0x4BAE38, message
  * 763-766 for LV.2-5, 761 for LV.EX; of several, the last one called stays), and the menu waits for
@@ -1239,18 +1727,18 @@ static int select_input(Context *ctx, uint32_t sub) {
  * from then on, +0x177 is 1 once it closed, the animation +0x188 -> +0xC is 2 while it closes.
  * The launcher's clicks go into the pad right before the box reads it: from the frame's start
  * (aim_game_frame) they are lost, the pad is read after that. */
-#define CUTIN_PTR 0x008B5C58u
 enum { SLOT_HUB_NOTICE = 43 /* the level + 1, 0 none */, SLOT_HUB_NOTICE_CLOSE = 44 };
 static uint32_t notice_level;
 RECOMP_OVERRIDE(0x004BAE38) { /* uGUI_CutIn: a message with one button (box, message, sound) */
-    uint32_t message = ctx->r[1];
+    uint32_t message = cutin_message = ctx->r[1];
     notice_level = message >= 763 && message <= 766 ? message - 761 : message == 761 ? 6 : 0;
     TAIL_CALL(RECOMP_ORIGINAL(0x004BAE38));
 }
 
 RECOMP_OVERRIDE(0x004BB25C) { /* uGUI_CutIn::vf8 */
     uint32_t pad = mem_read32(ctx, PAD_PTR);
-    if (zakuro_frontend_take(SLOT_HUB_NOTICE_CLOSE) && notice_level && pad) mem_write32(ctx, pad + 0x94, mem_read32(ctx, pad + 0x94) | PAD_A);
+    if (pad && person_ours(ctx)) person_answer(ctx, ctx->r[0], pad);
+    if (zakuro_frontend_take(SLOT_HUB_NOTICE_CLOSE) && (notice_level || person_ours(ctx)) && pad) mem_write32(ctx, pad + 0x94, mem_read32(ctx, pad + 0x94) | PAD_A);
     TAIL_CALL(RECOMP_ORIGINAL(0x004BB25C));
 }
 
@@ -1275,10 +1763,13 @@ static void hub_show(Context *ctx) {
         uint32_t state = sub ? mem_read32(ctx, sub + 0x178) : 0;
         if (sub) focus = hub_focus(ctx, sub);
         if (step >= 2 || (sub && mem_read32(ctx, sub + 0x188)) || state >= 5 || focus == HUB_BACK) hub_left = 1;
-        phase = hub_left ? focus == HUB_MISSION ? HUB_SELECT : HUB_LEAVING : step == 1 && state == 4 ? HUB_READY : HUB_OPENING;
+        phase = hub_left ? focus == HUB_MISSION ? HUB_SELECT : focus == HUB_CHARACTER ? HUB_PERSON : HUB_LEAVING : step == 1 && state == 4 ? HUB_READY : HUB_OPENING;
     } else if (select_ours(ctx)) {
         focus = HUB_MISSION;
         phase = hub_picked || hub_back_ms ? HUB_OPENING : HUB_SELECT;
+    } else if (person_ours(ctx)) {
+        focus = HUB_CHARACTER;
+        phase = person_left ? HUB_OPENING : HUB_PERSON;
     } else if (up >= 5 && up <= 7) {
         static const uint8_t opened_by[] = {HUB_CHARACTER, HUB_DUO, HUB_MEDAL};
         focus = opened_by[up - 5];
@@ -1287,14 +1778,17 @@ static void hub_show(Context *ctx) {
         else if (!hub_sub_drawn && now - hub_flow_ms < HUB_WAIT_MS) phase = HUB_LEAVING;
     }
     last_top = top;
+    if (up == 1 && phase == HUB_PERSON && !person_opens) person_opens = person_held = 1, person_queued = 0;
     uint32_t value = phase | focus << 8 | (up == 1 && before < 4 ? HUB_FROM_BLACK : 0);
     if (value != last) hub_log(ctx, "shows", value, up);
     last = value;
     hub_data(ctx); /* in the sub-screens too: the launcher gets the pictures ready */
     if (up == 1 || select_ours(ctx)) {
         select_data(ctx, up == 1 ? 0 : mem_read32(ctx, hub_state(ctx, 4) + 8));
-        zakuro_menu_input_mark(0);
+        zakuro_menu_input_mark(person_opens ? PERSON_KEYS : 0);
     }
+    if (up == 1 || person_ours(ctx)) person_data(ctx, up == 1 ? 0 : person_sub(ctx));
+    if (person_ours(ctx)) zakuro_menu_input_mark(phase == HUB_PERSON ? PERSON_KEYS : 0);
     zakuro_frontend_set(SLOT_HUB_STATE, value);
     zakuro_frontend_set(SLOT_HUB_SHOWN, ++hub_frames);
 }
@@ -1349,6 +1843,15 @@ RECOMP_OVERRIDE(0x004CCCF8) { /* uGUI_MissionSelectSub::vf8, its update */
     TAIL_CALL(RECOMP_ORIGINAL(0x004CCCF8));
 }
 
+RECOMP_OVERRIDE(0x004D0F00) { /* uGUI_CharacterSelectSub::vf8, its update */
+    if (sound_call.at == 0x004D0F00u) sound_call_back(ctx); /* the host had taken over, see sound_call */
+    else if (person_ours(ctx)) {
+        uint32_t sound = person_input(ctx, ctx->r[0]);
+        if (sound && mem_read32(ctx, SOUND_PTR) && unit_sound(ctx, 0x004D0F00u, ctx->r[0], sound) == RECOMP_STOPPED) return RECOMP_STOPPED;
+    }
+    TAIL_CALL(RECOMP_ORIGINAL(0x004D0F00));
+}
+
 RECOMP_OVERRIDE(0x004CA6B0) { /* uGUI_MainMenuMain::vf8, its update */
     if (own_menus_on()) hub_show(ctx);
     TAIL_CALL(RECOMP_ORIGINAL(0x004CA6B0));
@@ -1359,6 +1862,8 @@ RECOMP_OVERRIDE(0x004E4994) { /* a flow changes state (the flow, the state) */
     if (first && mem_read32(ctx, first) == HUB_STATE_VTABLE) {
         hub_log(ctx, "flow", mem_read32(ctx, ctx->r[0] + 0x20), ctx->r[1]);
         hub_left = hub_sub_drawn = hub_picked = select_cards = 0;
+        person_picked = person_left = person_back = 0;
+        if (ctx->r[1] != 5 || !person_opens) person_opens = person_queued = 0, person_held = 1;
         memset(&select_ask, 0, sizeof select_ask);
         hub_back_ms = 0;
         hub_flow_ms = now_ms();

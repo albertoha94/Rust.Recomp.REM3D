@@ -41,7 +41,9 @@ struct Sheets {
     stage: Image,
     item: Image,
     skill: Image,
+    /// the ninth: a set's that isn't bought, three "?"
     weapons: Vec<Image>,
+    tiles: Image,
     people: [Image; 2],
 }
 
@@ -76,10 +78,33 @@ pub(super) struct Art {
     wireframe: Picture,
     plate: Picture,
     skills: Picture,
+    tiles: Picture,
+    locked: Picture,
     stages: Vec<Option<Picture>>,
     backs: Vec<Option<Picture>>,
     weapons: Vec<Option<Picture>>,
     people: Vec<Option<Picture>>,
+}
+
+/// the portraits in chara: the "?" and the special weapons' one
+const LOCKED: [usize; 4] = [57, 190, 52, 44];
+pub(super) const SPECIAL: usize = 16;
+pub(super) const UNKNOWN: usize = 17;
+
+/// what CHARACTER SELECT's lists are drawn from
+pub(super) struct Lists {
+    /// the portraits' sheet at 4x, see tile
+    pub tiles: TextureHandle,
+    /// the "?" in grey
+    pub locked: TextureHandle,
+    pub plate: TextureHandle,
+    pub skills: TextureHandle,
+}
+
+/// a portrait's place in Lists::tiles: 0-15 the characters, the second outfits from 8 on,
+/// SPECIAL, UNKNOWN
+pub(super) fn tile(i: usize) -> [f32; 4] {
+    [2.0 + (i % 4) as f32 * 55.0, 2.0 + (i / 4) as f32 * 47.0, 52.0, 44.0].map(|v| v * 4.0)
 }
 
 /// what a view is drawn from
@@ -105,17 +130,20 @@ impl Art {
             stage: read("02_icon/tex/stage_00_ID_HQ.tex")?,
             item: read("02_icon/tex/item_00_ID_HQ.tex")?,
             skill: read("02_icon/tex/skill_ID_HQ.tex")?,
-            weapons: (0..9).map(|set| read(&format!("02_icon/tex/wpset_{set:02}_ID_HQ.tex"))).collect::<Result<_, _>>()?,
+            weapons: (0..10).map(|set| read(&format!("02_icon/tex/wpset_{set:02}_ID_HQ.tex"))).collect::<Result<_, _>>()?,
+            tiles: read("02_icon/tex/chara_ID_HQ.tex")?,
             people: [read("30_menu/tex/plof_0_ID_HQ.tex")?, read("30_menu/tex/plof_1_ID_HQ.tex")?],
         });
-        let (item, skill) = (sheets.clone(), sheets.clone());
+        let [item, skill, tiles, locked] = [0; 4].map(|_| sheets.clone());
         Ok(Art {
             wireframe: Picture::new("rem3d hub wireframe".into(), move || wireframe),
             plate: Picture::new("rem3d hub plate".into(), move || enlarge(&crop(&item.item, [192, 192, 64, 64]), 4, true)),
             skills: Picture::new("rem3d hub skills".into(), move || enlarge(&skill.skill, 4, true)),
+            tiles: Picture::new("rem3d hub tiles".into(), move || enlarge(&tiles.tiles, 4, true)),
+            locked: Picture::new("rem3d hub locked".into(), move || enlarge(&grey(crop(&locked.tiles, LOCKED)), 4, true)),
             stages: none(STAGES),
             backs: none(STAGES),
-            weapons: none(9),
+            weapons: none(10),
             people: none(PEOPLE.len()),
             sheets,
         })
@@ -125,16 +153,7 @@ impl Art {
     pub(super) fn prepare(&mut self, stage: usize, weapons: usize, person: usize) -> bool {
         let (stage, weapons, person) = (stage.min(STAGES - 1), weapons.min(8), person.min(PEOPLE.len() - 1));
         let stage = self.prepare_stage(stage);
-        let sheets = &self.sheets;
-        let start = |slot: &mut Option<Picture>, name: &str, i: usize, make: Box<dyn FnOnce(&Sheets) -> Image + Send>| {
-            let sheets = sheets.clone();
-            slot.get_or_insert_with(|| Picture::new(format!("rem3d hub {name} {i}"), move || make(&sheets))).ready()
-        };
-        let ready = [
-            stage,
-            start(&mut self.weapons[weapons], "weapons", weapons, Box::new(move |sheets| enlarge(&sheets.weapons[weapons], 4, true))),
-            start(&mut self.people[person], "person", person, Box::new(move |sheets| enlarge(&crop(&sheets.people[person / 8], PEOPLE[person].0), 4, true))),
-        ];
+        let ready = [stage, self.weapons_ready(weapons), self.person_ready(person)];
         ready.into_iter().all(|ready| ready) && self.wireframe.ready() && self.plate.ready() && self.skills.ready()
     }
 
@@ -147,6 +166,54 @@ impl Art {
         if let Some(Some(picture)) = self.stages.iter_mut().chain(&mut self.backs).find(waiting) {
             picture.get(ctx);
         }
+    }
+
+    /// makes every character's and weapon set's pictures ahead, for CHARACTER SELECT: two at a time,
+    /// uploaded one a frame
+    pub(super) fn warm_people(&mut self, ctx: &egui::Context) {
+        let made = |slot: &&mut Option<Picture>| slot.as_ref().is_some_and(|picture| picture.texture.is_none() && picture.ready());
+        if let Some(Some(picture)) = self.people.iter_mut().chain(&mut self.weapons).find(made) {
+            picture.get(ctx);
+            return;
+        }
+        self.tiles.ready().then(|| self.tiles.get(ctx));
+        self.locked.ready().then(|| self.locked.get(ctx));
+        let making = |slots: &[Option<Picture>]| slots.iter().flatten().filter(|picture| !picture.ready()).count();
+        if making(&self.people) + making(&self.weapons) < 2 {
+            if let Some(person) = self.people.iter().position(Option::is_none) {
+                self.person_ready(person);
+            } else if let Some(set) = self.weapons.iter().position(Option::is_none) {
+                self.weapons_ready(set);
+            }
+        }
+    }
+
+    pub(super) fn lists(&mut self, ctx: &egui::Context) -> Lists {
+        Lists { tiles: self.tiles.get(ctx).clone(), locked: self.locked.get(ctx).clone(), plate: self.plate.get(ctx).clone(), skills: self.skills.get(ctx).clone() }
+    }
+
+    /// starts making a character's picture, if it isn't made yet; whether it's ready
+    pub(super) fn person_ready(&mut self, person: usize) -> bool {
+        let sheets = self.sheets.clone();
+        let make = move || enlarge(&crop(&sheets.people[person / 8], PEOPLE[person].0), 4, true);
+        self.people[person].get_or_insert_with(|| Picture::new(format!("rem3d hub person {person}"), make)).ready()
+    }
+
+    /// a weapon set's, the same; 9: the "?"s
+    pub(super) fn weapons_ready(&mut self, set: usize) -> bool {
+        let sheets = self.sheets.clone();
+        let make = move || enlarge(&sheets.weapons[set], 4, true);
+        self.weapons[set].get_or_insert_with(|| Picture::new(format!("rem3d hub weapons {set}"), make)).ready()
+    }
+
+    pub(super) fn person(&mut self, ctx: &egui::Context, person: usize) -> TextureHandle {
+        self.person_ready(person);
+        self.people[person].as_mut().expect("prepared").get(ctx).clone()
+    }
+
+    pub(super) fn weapons(&mut self, ctx: &egui::Context, set: usize) -> TextureHandle {
+        self.weapons_ready(set);
+        self.weapons[set].as_mut().expect("prepared").get(ctx).clone()
     }
 
     /// every stage's picture
@@ -199,6 +266,15 @@ fn none(n: usize) -> Vec<Option<Picture>> {
 fn crop(image: &Image, [x, y, w, h]: [usize; 4]) -> Image {
     let pixels = (y..y + h).flat_map(|row| image.pixels[(row * image.width + x) * 4..][..w * 4].iter().copied()).collect();
     Image { width: w, height: h, pixels }
+}
+
+/// its lightness alone
+fn grey(mut image: Image) -> Image {
+    for p in image.pixels.chunks_exact_mut(4) {
+        let light = (p[0] as f32 * 0.213 + p[1] as f32 * 0.715 + p[2] as f32 * 0.072).round() as u8;
+        p[..3].fill(light);
+    }
+    image
 }
 
 fn stage_part(sheet: &Image, stage: usize) -> Image {

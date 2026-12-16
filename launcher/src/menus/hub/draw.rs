@@ -4,10 +4,10 @@
 
 use zakuro::egui::{self, Color32, Pos2, Shape, Stroke, TextureHandle};
 
-use super::super::{rgba, Align, Canvas, FontTex, Textures, ACCENT, ACCENT_HI, BLACK, CORNER, INK, PLATE, PT, WHITE};
+use super::super::{rgba, Align, Canvas, FontTex, Textures, ACCENT, ACCENT_HI, BLACK, CORNER, GREY_BUTTON, INK, ORANGE_BUTTON, PLATE, PT, WHITE};
 use super::art::{Pictures, PEOPLE};
 use super::select::Panel;
-use super::{Button, Texts, View, RANKS};
+use super::{Button, Skill, Texts, View, RANKS};
 
 pub(super) type Point = [f32; 2];
 
@@ -89,6 +89,11 @@ impl Layout {
         }
     }
 
+    /// a panel of CHARACTER SELECT's, from the left margin to the split line
+    pub(super) fn beside_line(&self, y: f32, h: f32, by: f32) -> Vec<Point> {
+        cut_by([[60.0, y], [self.line(y) + GAP, y], [self.line(y + h) + GAP, y + h], [60.0, y + h]], by)
+    }
+
     /// everything right of the split line
     fn side(&self) -> Vec<Point> {
         vec![[self.line(0.0), 0.0], [self.w, 0.0], [self.w, self.h], [self.line(self.h), self.h]]
@@ -104,7 +109,7 @@ impl Layout {
 }
 
 /// whether a point is in a clockwise convex outline
-fn inside(points: &[Point], at: Pos2) -> bool {
+pub(super) fn inside(points: &[Point], at: Pos2) -> bool {
     (0..points.len()).all(|i| {
         let ([ax, ay], [bx, by]) = (points[i], points[(i + 1) % points.len()]);
         (bx - ax) * (at.y - ay) - (by - ay) * (at.x - ax) >= 0.0
@@ -251,6 +256,56 @@ impl Canvas {
     }
 }
 
+impl Canvas {
+    /// a weapon of a set on its plate; none: the plate alone
+    pub(super) fn weapon(&self, plate: &TextureHandle, set: Option<&TextureHandle>, i: usize, [x, y]: Point, size: f32) {
+        let [pw, ph] = plate.size().map(|v| v as f32);
+        self.part(plate, [0.0, 0.0, pw, ph], x, y, size, size, Color32::WHITE);
+        if let Some(set) = set {
+            self.icon_only(set, i, [x, y], size);
+        }
+    }
+
+    /// the weapon w/o its plate
+    pub(super) fn icon_only(&self, set: &TextureHandle, i: usize, [x, y]: Point, size: f32) {
+        self.cell(set, [i as f32 * 64.0, 0.0, 64.0], [x - size * 0.03, y - size * 0.03], size * 1.06);
+    }
+
+    /// a convex shape of one colour
+    pub(super) fn shape(&self, points: &[Point], colour: Color32) {
+        let points = points.iter().map(|&[x, y]| self.pos(x, y)).collect();
+        self.painter.add(Shape::convex_polygon(points, colour, Stroke::NONE));
+    }
+
+    fn skill_cell(&self, sheet: &TextureHandle, [c, r]: [u8; 2], at: Point, size: f32) {
+        self.cell(sheet, [1.0 + c as f32 * 35.0, 2.0 + r as f32 * 35.0, 32.0], at, size);
+    }
+
+    /// a skill: the game's plate for its kind, its icon, and its level's bars; none: an empty slot
+    pub(super) fn skill(&self, sheet: &TextureHandle, skill: Option<Skill>, at: Point, size: f32) {
+        let tile = |cell: [u8; 2]| self.skill_cell(sheet, cell, at, size);
+        let Some(skill) = skill else {
+            tile([3, 0]);
+            self.fill(at[0] + size * 0.25, at[1] + size * 0.47, size * 0.5, (size * 0.06).max(3.0), rgba(WHITE, 0.9));
+            return;
+        };
+        tile(match skill.id {
+            0..=2 => [6, 0],
+            3..=16 => [3, 0],
+            17..=23 => [6, 2],
+            _ => [6, 4],
+        });
+        tile([skill.id % 6, skill.id / 6 + 1]);
+        tile([skill.level.clamp(1, 3) - 1, 0]);
+    }
+
+    /// one not found yet: the plate and the game's "?"
+    pub(super) fn skill_unknown(&self, sheet: &TextureHandle, at: Point, size: f32) {
+        self.skill_cell(sheet, [3, 0], at, size);
+        self.faded(0.45).skill_cell(sheet, [3, 6], at, size);
+    }
+}
+
 /// what's under it all: the chosen stage, blurred and orange, darkened, and the game's wireframe;
 /// over: stages covering it so far (MISSION SELECT)
 pub(super) fn backdrop(canvas: &Canvas, pictures: &Pictures, over: &[(TextureHandle, f32)]) {
@@ -276,7 +331,7 @@ pub(super) fn backdrop(canvas: &Canvas, pictures: &Pictures, over: &[(TextureHan
 
 /// a message's lines: the level ones broken alike, "Access to Mission Level 3" / "has been
 /// granted.", where the game's text does so for LV.EX alone
-fn message_lines(text: &str) -> Vec<String> {
+pub(super) fn message_lines(text: &str) -> Vec<String> {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     match text.split_once(" has been ") {
         Some((first, rest)) => vec![first.to_owned(), format!("has been {rest}")],
@@ -285,14 +340,42 @@ fn message_lines(text: &str) -> Vec<String> {
 }
 
 /// a message in the middle, the DEFAULT dialog's look w/o its title and buttons
-pub(super) fn message(canvas: &Canvas, layout: &Layout, textures: &Textures, text: &str) {
-    let lines = message_lines(text);
+pub(super) fn message(canvas: &Canvas, layout: &Layout, textures: &Textures, lines: &[String]) {
     let (w, h) = (1120.0, 212.0 + lines.len() as f32 * 54.0);
     let (middle, y) = (layout.w / 2.0, (layout.h - h) / 2.0 - 20.0);
     canvas.fill(middle - w / 2.0, y, w, h, rgba([8, 4, 1], 0.95));
     canvas.fill(middle - w / 2.0, y + h - 3.0, w, 3.0, rgba(ACCENT, 1.0));
     for (i, line) in lines.iter().enumerate() {
         canvas.text(&textures.eng, line, middle, y + 100.0 + i as f32 * 54.0, 3.0, rgba(WHITE, 1.0), Align::Center, true, false);
+    }
+}
+
+/// a question w/ its buttons: the same, w/ room for them
+fn question_place(layout: &Layout, lines: usize) -> [f32; 4] {
+    let (w, h) = (1120.0, 338.0 + lines as f32 * 54.0);
+    [(layout.w - w) / 2.0, (layout.h - h) / 2.0 - 20.0, w, h]
+}
+
+/// its Yes and No
+pub(super) fn question_buttons(layout: &Layout, lines: usize) -> [[f32; 4]; 2] {
+    let [x, y, _, h] = question_place(layout, lines);
+    [0.0, 1.0].map(|i| [x + 110.0 + i * 490.0, y + h - 130.0, 410.0, 88.0])
+}
+
+pub(super) fn question(canvas: &Canvas, layout: &Layout, textures: &Textures, lines: &[String], answers: [&str; 2], yes: bool) {
+    let [x, y, w, h] = question_place(layout, lines.len());
+    canvas.fill(x, y, w, h, rgba([8, 4, 1], 0.95));
+    canvas.fill(x, y + h - 3.0, w, 3.0, rgba(ACCENT, 1.0));
+    for (i, line) in lines.iter().enumerate() {
+        canvas.text(&textures.eng, line, layout.w / 2.0, y + 100.0 + i as f32 * 54.0, 3.0, rgba(WHITE, 1.0), Align::Center, true, false);
+    }
+    for (i, [x, y, w, h]) in question_buttons(layout, lines.len()).into_iter().enumerate() {
+        let on = yes == (i == 0);
+        canvas.part3(&textures.option, if on { ORANGE_BUTTON } else { GREY_BUTTON }, 8.0, x, y, w, h);
+        canvas.text(&textures.eng, answers[i], x + w / 2.0, y + 20.0, 3.0, rgba(WHITE, 1.0), Align::Center, true, false);
+        if on {
+            canvas.selbox(x, y, w, h);
+        }
     }
 }
 
@@ -319,6 +402,29 @@ impl Scene<'_> {
     pub(super) fn character(&self, canvas: &Canvas) {
         let (layout, textures) = (&self.layout, self.textures);
         let heat = self.heat[Button::Character as usize];
+        self.side(canvas, heat);
+        self.person(canvas, &self.pictures.person, self.view.person(), Color32::WHITE);
+        self.foot(canvas);
+        self.character_title(canvas);
+        let (dx, dy) = (layout.x, layout.y);
+        canvas.say(&textures.eng, &self.texts.character, 1010.0 + dx, 800.0 + dy, 4.0, rgba(WHITE, 1.0));
+        for i in 0..3 {
+            let [x, y, size] = self.foot_weapon(i);
+            canvas.weapon(&self.pictures.plate, Some(&self.pictures.weapons), i, [x, y], size);
+        }
+        self.foot_line(canvas);
+        for (i, skill) in self.view.skills.iter().enumerate() {
+            let [x, y, size] = self.foot_skill(i);
+            canvas.skill(&self.pictures.skills, *skill, [x, y], size);
+        }
+        if self.focus == Button::Character {
+            canvas.selection(&layout.panel(Button::Character));
+        }
+    }
+
+    /// the right side's ground and the split line
+    pub(super) fn side(&self, canvas: &Canvas, heat: f32) {
+        let layout = &self.layout;
         let (side, bottom) = (layout.side(), layout.h);
         let cold = [rgba([96, 40, 8], 0.42), mix(rgba([96, 40, 8], 0.42), rgba(INK, 0.78), 0.5), rgba(INK, 0.78)];
         let hot = [rgba(ACCENT, 0.42), rgba([120, 40, 4], 0.5), rgba(INK, 0.9)];
@@ -327,9 +433,11 @@ impl Scene<'_> {
         let line = |off: f32| [[layout.line(0.0) + off, 0.0], [layout.line(bottom) + off, bottom]];
         canvas.stroke(&line(0.0), 4.0, rgba(ACCENT, 0.6 + 0.4 * heat));
         canvas.stroke(&line(16.0), 2.0, rgba(ACCENT, 0.25));
+    }
 
-        // the character, its feet on the bottom edge, clipped by the line
-        let person = (self.view.character as usize & 7) + if self.view.outfit { 8 } else { 0 };
+    /// a character, its feet on the bottom edge, clipped by the line
+    pub(super) fn person(&self, canvas: &Canvas, picture: &TextureHandle, person: usize, tint: Color32) {
+        let (layout, bottom) = (&self.layout, self.layout.h);
         let ([_, _, sw, sh], right, flat) = PEOPLE[person];
         let k = 3.8 * (950.0 + layout.y) / 950.0;
         let (w, h) = (sw as f32 * k, sh as f32 * k);
@@ -344,47 +452,35 @@ impl Scene<'_> {
             }
             points
         };
-        let white = Color32::WHITE;
-        let stops = if flat { vec![(y, Color32::TRANSPARENT), (y + 90.0, white)] } else { vec![(y, white), (bottom, white)] };
-        canvas.shade(&place, &stops, Some((&self.pictures.person, [x, y, w, h])));
-        let dark = |a: f32| rgba([8, 3, 1], a);
-        canvas.shade(&side, &[(bottom - 460.0, dark(0.0)), (bottom - 175.0, dark(0.88)), (bottom, dark(0.96))], None);
+        let stops = if flat { vec![(y, Color32::TRANSPARENT), (y + 90.0, tint)] } else { vec![(y, tint), (bottom, tint)] };
+        canvas.shade(&place, &stops, Some((picture, [x, y, w, h])));
+    }
 
-        canvas.say(&textures.opt, &self.texts.character_select, layout.line(48.0).round() + 48.0, 48.0, 3.0, mix(rgba(ACCENT_HI, 1.0), rgba(WHITE, 1.0), heat));
-        let (dx, dy) = (layout.x, layout.y);
-        canvas.say(&textures.eng, &self.texts.character, 1010.0 + dx, 800.0 + dy, 4.0, rgba(WHITE, 1.0));
-        for i in 0..3 {
-            let at = [1002.0 + dx + i as f32 * 156.0, 884.0 + dy];
-            let [pw, ph] = self.pictures.plate.size().map(|v| v as f32);
-            canvas.part(&self.pictures.plate, [0.0, 0.0, pw, ph], at[0], at[1], 144.0, 144.0, white);
-            canvas.cell(&self.pictures.weapons, [i as f32 * 64.0, 0.0, 64.0], [at[0] - 4.3, at[1] - 4.3], 152.6);
-        }
+    /// the dark at its foot, under the name
+    pub(super) fn foot(&self, canvas: &Canvas) {
+        let (bottom, dark) = (self.layout.h, |a: f32| rgba([8, 3, 1], a));
+        canvas.shade(&self.layout.side(), &[(bottom - 460.0, dark(0.0)), (bottom - 175.0, dark(0.88)), (bottom, dark(0.96))], None);
+    }
+
+    pub(super) fn character_title(&self, canvas: &Canvas) {
+        let heat = self.heat[Button::Character as usize];
+        let x = self.layout.line(48.0).round() + 48.0;
+        canvas.say(&self.textures.opt, &self.texts.character_select, x, 48.0, 3.0, mix(rgba(ACCENT_HI, 1.0), rgba(WHITE, 1.0), heat));
+    }
+
+    /// where a weapon and a skill are at the character's foot: x, y, size
+    pub(super) fn foot_weapon(&self, i: usize) -> [f32; 3] {
+        [1002.0 + self.layout.x + i as f32 * 156.0, 884.0 + self.layout.y, 144.0]
+    }
+
+    pub(super) fn foot_skill(&self, i: usize) -> [f32; 3] {
+        [1530.0 + self.layout.x + i as f32 * 118.0, 904.0 + self.layout.y, 104.0]
+    }
+
+    /// what parts them
+    pub(super) fn foot_line(&self, canvas: &Canvas) {
+        let (dx, dy) = (self.layout.x, self.layout.y);
         canvas.stroke(&[[1500.0 + dx, 896.0 + dy], [1476.0 + dx, 1030.0 + dy]], 3.0, rgba(ACCENT, 0.5));
-        for (i, skill) in self.view.skills.iter().enumerate() {
-            let (x, y, s) = (1530.0 + dx + i as f32 * 118.0, 904.0 + dy, 104.0);
-            let tile = |c: u8, r: u8| canvas.cell(&self.pictures.skills, [1.0 + c as f32 * 35.0, 2.0 + r as f32 * 35.0, 32.0], [x, y], s);
-            match skill {
-                // the game's plate for its kind, its icon, and its level's bars
-                Some(skill) => {
-                    let (c, r) = match skill.id {
-                        0..=2 => (6, 0),
-                        3..=16 => (3, 0),
-                        17..=23 => (6, 2),
-                        _ => (6, 4),
-                    };
-                    tile(c, r);
-                    tile(skill.id % 6, skill.id / 6 + 1);
-                    tile(skill.level.clamp(1, 3) - 1, 0);
-                }
-                None => {
-                    tile(3, 0);
-                    canvas.fill(x + s * 0.25, y + s * 0.47, s * 0.5, s * 0.06, rgba(WHITE, 0.9));
-                }
-            }
-        }
-        if self.focus == Button::Character {
-            canvas.selection(&layout.panel(Button::Character));
-        }
     }
 
     /// the left side: the four panels

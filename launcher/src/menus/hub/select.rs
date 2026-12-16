@@ -171,7 +171,7 @@ impl Texts {
 }
 
 /// a message without its colour tags, and whether it had one
-fn coloured(text: &str) -> (String, bool) {
+pub(super) fn coloured(text: &str) -> (String, bool) {
     let mut out = String::new();
     let mut rest = text;
     while let Some((before, after)) = rest.split_once('<') {

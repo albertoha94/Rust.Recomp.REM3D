@@ -495,8 +495,7 @@ per mock 1; the game's own logic still runs them.
     once on threads), `hub/draw.rs` (layout for 16:9, 16:10, 21:9, panels, slanted hit areas).
   - HIGH SCORE is the best of all characters, as in the game's MISSION SELECT; RECORD RANK is the
     chosen character's.
-  - Next: our own CHARACTER SELECT, Multiplayer (DUO) and MEDAL, the loading screen, and the
-    Z / C / F / Q keys.
+  - Next: our own Multiplayer (DUO) and MEDAL, and the loading screen.
 - The hub's MISSION SELECT (2026-12-16, mock `screenshots/mock/m7/8_hub_flows.html` approved):
   levels on the left, the level's missions as cards, the mission's details and all 8 characters'
   ranks. It opens out of the main menu's mission panel. The game's own logic still runs, keeps
@@ -522,6 +521,24 @@ per mock 1; the game's own logic still runs them.
   - Those other missions can't be played in DUO at all: the host's MISSION START is greyed out
     (0x4C4270, 0x4C8100, 0x4C8178, 0x4C852C, all from 0x5DA66C) and the host's mission choice
     refuses them (0x4CB5E4, "You cannot play this mission in Duo.").
+- The hub's CHARACTER SELECT (2026-12-16, mocks `8_flow_3` and `8_flow_4` approved): portraits,
+  profile, costumes, weapon sets and skills, opening out of the main menu's character panel. The
+  game's own logic still runs, keeps the choice, sounds and saves.
+  - Game side: `overrides/menus.c`, "CHARACTER SELECT", with its state map; slots 45-57. Launcher:
+    `launcher/src/menus/hub/person.rs`.
+  - Keys: Z / LB weapons, C / RB skills, F / X costumes, Q / Y profile. They are fixed on this
+    screen, whatever Z, C, F and Q are bound to, and go back to their bindings on leaving it
+    (zakuro's `Keyboard::set_menu`, the front end's `zakuro_menu_input_mark(2)`).
+  - Sets: the character's own one, and the others once bought with Play Coins (10, the ninth 15),
+    which needs the set's character unlocked. Skills: one can be in one slot only, no swapping.
+  - Locked characters, sets that can't be had and skills not owned are passed over. The game let
+    the box onto them and refused (ACCESS DENIED).
+  - ACCESS DENIED and the price were two messages before the question; ours is one question, which
+    opens on No. The coins, the set and the save are still the game's.
+  - The game's screen takes input 1.3 s after the hub's press (ours shows after 0.25 s): what's
+    pressed meanwhile waits for it ("person_game_frame"). A question's box stays 0.5 s after its
+    answer: after a No ours is gone at once, and presses wait for that too ("person_answered").
+  - From the DUO lobby the game's own screen stays (not seen in a test: it needs a second 3DS).
 - Keys in menus (2026-12-16, the user: E must not select): in every menu, ours and the game's, the
   keys bound to the 3DS A, B and D-pad (E, R, 1-4) do nothing. Enter / Space, Esc / Backspace and
   the arrows are A, B and the D-pad there, the circle pad's keys move, and the keys bound to X, Y,
