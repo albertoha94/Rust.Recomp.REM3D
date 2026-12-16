@@ -13,20 +13,31 @@ use std::time::{Duration, Instant};
 pub(super) const SCREEN_FADE: Duration = Duration::from_millis(200);
 
 /// a fade that follows one thing showing or not (a dialog, a panel, a whole menu): 0 to 1 over SCREEN_FADE, back the same
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct Fade {
     /// when it last turned on or off, and which
     since: Option<(Instant, bool)>,
+    over: Duration,
+}
+
+impl Default for Fade {
+    fn default() -> Fade {
+        Fade::over(SCREEN_FADE)
+    }
 }
 
 impl Fade {
+    pub(super) fn over(over: Duration) -> Fade {
+        Fade { since: None, over }
+    }
+
     pub(super) fn set(&mut self, now: Instant, on: bool) {
         match self.since {
             Some((_, was)) if was == on => {}
             _ => {
                 // turning back halfway starts from where it was
                 let from = self.opacity(now);
-                let elapsed = SCREEN_FADE.mul_f32(if on { from } else { 1.0 - from });
+                let elapsed = self.over.mul_f32(if on { from } else { 1.0 - from });
                 self.since = Some((now - elapsed, on));
             }
         }
@@ -36,7 +47,7 @@ impl Fade {
         match self.since {
             None => 0.0,
             Some((at, on)) => {
-                let t = ((now - at).as_secs_f32() / SCREEN_FADE.as_secs_f32()).clamp(0.0, 1.0);
+                let t = ((now - at).as_secs_f32() / self.over.as_secs_f32()).clamp(0.0, 1.0);
                 if on { t } else { 1.0 - t }
             }
         }
@@ -102,6 +113,12 @@ impl<S: Clone> Screens<S> {
                 self.current = Some(Layer { key, shows, came: now - SCREEN_FADE.mul_f32(from), left: None, held: leaving });
             }
         }
+    }
+
+    /// this one alone, all there at once
+    pub(super) fn put(&mut self, now: Instant, key: u32, shows: S) {
+        self.going.clear();
+        self.current = Some(Layer { key, shows, came: now.checked_sub(SCREEN_FADE).unwrap_or(now), left: None, held: false });
     }
 
     /// none of them shows: the one up fades out

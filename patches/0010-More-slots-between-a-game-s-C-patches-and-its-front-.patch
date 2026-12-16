@@ -1,0 +1,28 @@
+From 2cadd3243f9c6fe4005a53960af8d6383bb53b32 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Wed, 16 Dec 2026 03:00:00 -0600
+Subject: [PATCH 10/11] More slots between a game's C patches and its front end
+
+64 instead of 32, for zakuro_frontend_set and zakuro_frontend_take.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro/src/lib.rs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 266459a..94c7379 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -2432,7 +2432,7 @@ pub fn set_frontend_top_painter(painter: impl FnMut(&egui::Context, bool) + Send
+ }
+ 
+ /// values a recompiled game's C patches hand its front end (zakuro_frontend_set), by slot
+-static FRONTEND_VALUES: [std::sync::atomic::AtomicU32; 32] = [const { std::sync::atomic::AtomicU32::new(0) }; 32];
++static FRONTEND_VALUES: [std::sync::atomic::AtomicU32; 64] = [const { std::sync::atomic::AtomicU32::new(0) }; 64];
+ 
+ /// for a recompiled game's own C patches: a value for the front end, which reads it w/ frontend_value
+ #[no_mangle]
+-- 
+2.35.1.windows.2
+

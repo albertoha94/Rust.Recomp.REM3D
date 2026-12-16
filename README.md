@@ -36,7 +36,7 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | Our own title menu, drawn from the game's art: PRESS START, NEW GAME / CONTINUE, THE MERCENARIES / OPTIONS | ✅ Tested |
 | Our own options menu: CONTROL (with Details showing your keys), GAME, AUDIO, DEFAULT; from the title and the pause menu | ✅ Tested |
 | Screens fade in and out, never pop | ✅ Tested |
-| Mouse: point at a row and click; drag, click or wheel the volume bars; right click goes back | ✅ Tested |
+| Mouse: point at a row and click; drag, click or wheel the volume bars | ✅ Tested |
 | Actions bar (bottom left): what each key, mouse button or controller button does on the screen, for the device you last used | ✅ Tested |
 | B / Esc goes back; on the title it asks before quitting | ✅ Tested |
 

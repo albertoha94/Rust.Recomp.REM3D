@@ -3,7 +3,7 @@
 //! (overrides/menus.c): it hands us its phase, the focused button and what the screen shows, and
 //! we ask it for a button to focus and for A and B, so the game moves, sounds and chooses.
 //!
-//! Its sub-screens are the game's own, the touch screen popped up over the dimmed top one. Ours
+//! MISSION SELECT is ours too (hub/select.rs). Its other sub-screens are the game's own, the touch screen popped up over the dimmed top one. Ours
 //! stays up till a sub-screen has drawn and is back as soon as it starts to leave, so the game's
 //! old main menu never shows between them.
 
@@ -13,13 +13,16 @@ use std::time::{Duration, Instant};
 
 use zakuro::Scheme;
 
+use super::screens::Fade;
 use super::{rgba, Canvas, Mouse, Textures, BLACK};
 
 mod art;
 mod draw;
+mod select;
 
 use art::{Art, Pictures};
 use draw::{Heat, Layout, Scene};
+use select::Select;
 
 // what overrides/menus.c hands over (hub_show), by zakuro slot
 const SLOT_SHOWN: usize = 20;
@@ -31,11 +34,13 @@ const SLOT_RECORD: usize = 25;
 const SLOT_SOLO: usize = 26;
 const SLOT_DUO: usize = 27;
 const SLOT_MOVES: usize = 28;
+/// the level + 1 a message over it says was opened, 0 none (hub_notice_frame), and our ask to close it
+const SLOT_NOTICE: usize = 43;
+const SLOT_NOTICE_CLOSE: usize = 44;
 // and what we ask (hub_input): button + 1; PRESS_* | (button + 1) << 8
 const SLOT_FOCUS: usize = 30;
 const SLOT_PRESS: usize = 31;
 const PRESS_A: u32 = 1;
-const PRESS_B: u32 = 2;
 
 /// how long the game may go without updating it before the title being up counts
 const STALE: Duration = Duration::from_millis(500);
@@ -67,6 +72,8 @@ pub(super) enum Phase {
     Ready,
     /// a choice or Back plays out: held as it is, no input
     Leaving,
+    /// MISSION SELECT, ours, is up or on its way
+    Select,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +128,7 @@ impl View {
                 1 => Phase::Opening,
                 2 => Phase::Ready,
                 3 => Phase::Leaving,
+                4 => Phase::Select,
                 _ => Phase::None,
             },
             focus: BUTTONS.get((state >> 8 & 0xFF) as usize).copied(),
@@ -144,7 +152,7 @@ impl View {
 
     /// the mission's stage: its picture and its name
     fn stage(&self) -> usize {
-        STAGES.get(self.level as usize).and_then(|stages| stages.get(self.number as usize)).map_or(0, |&stage| stage as usize)
+        stage_of(self.level, self.number)
     }
 
     /// 0-15, the second outfits from 8 on
@@ -155,6 +163,9 @@ impl View {
 
 /// each mission's stage (0x4BBC08): its stage_name_ message, and its picture
 const STAGES: [&[u8]; 6] = [&[0, 1, 0], &[1, 0, 4], &[3, 2, 2, 1, 11], &[6, 3, 10, 0, 4], &[8, 2, 4, 5, 11], &[7, 2, 4, 9, 1, 11, 3, 5, 10]];
+fn stage_of(level: u8, number: u8) -> usize {
+    STAGES.get(level as usize).and_then(|stages| stages.get(number as usize)).map_or(0, |&stage| stage as usize)
+}
 const RANKS: [&str; 6] = ["SS", "S", "A", "B", "C", "D"];
 
 /// the game's texts for a view
@@ -267,6 +278,10 @@ impl Show {
 pub(super) struct HubMenu {
     messages: HashMap<String, String>,
     art: Art,
+    select: Select,
+    /// the message that a level was opened, and which, held while it fades out
+    notice: Fade,
+    notice_level: usize,
     pictures: Option<(usize, usize, usize, Pictures)>,
     shown_mark: u32,
     shown_at: Option<Instant>,
@@ -290,6 +305,9 @@ pub(super) struct HubMenu {
 impl HubMenu {
     pub(super) fn load(romfs: &Path, messages: HashMap<String, String>) -> Result<HubMenu, String> {
         Ok(HubMenu {
+            select: Select::new(&messages),
+            notice: Fade::default(),
+            notice_level: 0,
             messages,
             art: Art::load(romfs)?,
             pictures: None,
@@ -333,6 +351,16 @@ impl HubMenu {
         }
         let ready = self.art.prepare(view.stage(), view.weapons as usize, view.person());
         self.follow(now, &view, ready);
+        self.select.update(now, view.phase == Phase::Select && matches!(self.show, Show::In(..)), canvas, mouse);
+        let level = zakuro::frontend_value(SLOT_NOTICE) as usize;
+        let notice = level > 0 && matches!(self.show, Show::In(since, _) if now - since >= PART);
+        self.notice.set(now, notice);
+        if notice {
+            self.notice_level = level;
+            if mouse.click {
+                zakuro::set_frontend_value(SLOT_NOTICE_CLOSE, 1);
+            }
+        }
         // the game's moves since the last frame, the last one if there were more
         let moves = zakuro::frontend_value(SLOT_MOVES);
         let moved = std::mem::replace(&mut self.moves, moves) != moves;
@@ -349,9 +377,6 @@ impl HubMenu {
                 Some(button) if mouse.click => zakuro::set_frontend_value(SLOT_PRESS, PRESS_A | (button as u32 + 1) << 8),
                 Some(button) if mouse.moved && view.focus != Some(button) => zakuro::set_frontend_value(SLOT_FOCUS, button as u32 + 1),
                 _ => {}
-            }
-            if mouse.rclick {
-                zakuro::set_frontend_value(SLOT_PRESS, PRESS_B);
             }
         }
         self.show != Show::Hidden
@@ -370,11 +395,11 @@ impl HubMenu {
             (Phase::Leaving, Show::In(..)) => self.show = Show::Leaving(now, view.focus),
             (Phase::Leaving, _) => {}
             // only once its pictures are made, over black till then
-            (Phase::Opening | Phase::Ready, Show::In(_, black)) if self.view.is_none() => {
+            (Phase::Opening | Phase::Ready | Phase::Select, Show::In(_, black)) if self.view.is_none() => {
                 self.show = Show::In(now, black);
             }
-            (Phase::Opening | Phase::Ready, Show::In(..)) => {}
-            (Phase::Opening | Phase::Ready, _) => {
+            (Phase::Opening | Phase::Ready | Phase::Select, Show::In(..)) => {}
+            (Phase::Opening | Phase::Ready | Phase::Select, _) => {
                 self.view = None;
                 self.show = Show::In(now, view.from_black);
                 if view.from_black {
@@ -426,12 +451,46 @@ impl HubMenu {
         }
         let (layout, own) = Layout::new(canvas);
         let own = own.faded(look.menu);
-        draw::backdrop(&own, pictures);
+        self.art.warm(&ctx);
+        let open = self.select.open(now);
+        let over: Vec<_> = if open > 0.0 { self.select.stages(now).into_iter().map(|(stage, opacity)| (self.art.back(&ctx, stage), opacity * open)).collect() } else { Vec::new() };
+        draw::backdrop(&own, pictures, &over);
         let scene = Scene { layout, textures, pictures, view, texts: &self.texts, focus: self.focus, heat: self.heat };
         let (apart, halves) = (look.apart, own.faded((1.0 - 1.1 * look.apart).max(0.0)));
+        if open > 0.0 {
+            // MISSION SELECT grows out of its panel, the rest slides off
+            if open < 1.0 {
+                let gone = own.faded(1.0 - open);
+                scene.character(&gone.moved(700.0 * open));
+                scene.low_panels(&gone.moved(-700.0 * open));
+            }
+            let stages = self.art.stages(&ctx);
+            let panel = scene.mission_panel();
+            self.select.paint(&own, layout, textures, &stages, now, &panel, view.stage());
+            if open < 0.5 {
+                let [dx, dy] = self.select.picture_moved(now, &panel);
+                scene.mission_texts(&own.faded(1.0 - 2.0 * open).shifted(dx, dy));
+            }
+            for (actions, opacity) in self.select.actions(now, scheme) {
+                low(&own.faded(opacity), &layout).actions(textures, &actions);
+            }
+            return;
+        }
         scene.character(&halves.moved(600.0 * apart));
         scene.panels(&halves.moved(-660.0 * apart));
-        low(&halves, &layout).actions(textures, &super::actions(super::VIEW_LIST, scheme));
+        let notice = self.notice.opacity(now);
+        if notice < 1.0 {
+            low(&halves.faded(1.0 - notice), &layout).actions(textures, &super::actions(super::VIEW_LIST, scheme));
+        }
+        if notice > 0.0 {
+            // the approved message dialog (hub2.js dialog): no title, no buttons, Back closes it
+            let label = if self.notice_level == 6 { "level_ex_open".to_owned() } else { format!("level_{}_open", self.notice_level) };
+            let over = own.faded(notice);
+            over.painter.rect_filled(ctx.content_rect(), 0.0, rgba(BLACK, 0.62));
+            draw::message(&over, &layout, textures, self.messages.get(&label).map_or(&label, |text| text));
+            let mut actions = super::actions(super::VIEW_LIST, scheme);
+            low(&over, &layout).actions(textures, &actions.split_off(actions.len() - 1));
+        }
         if apart > 0.0 {
             own.painter.rect_filled(ctx.content_rect(), 0.0, rgba(BLACK, apart.powf(1.5)));
             draw::split(&own, &layout, (apart / 0.2).min((1.0 - apart) / 0.3).min(1.0));

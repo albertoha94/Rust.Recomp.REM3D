@@ -7,7 +7,7 @@
 //! The mouse: hovering a row moves the cursor there (when the mouse moved); on the list a click
 //! chooses, on a page a click on a value's arrows steps it, on AUDIO a press on the bar drags the
 //! value (set on release; a click jumps there) and the wheel over the row steps it; the Details
-//! button under CONTROL TYPES opens Details; a right click goes back. In the dialog hovering
+//! button under CONTROL TYPES opens Details; In the dialog hovering
 //! moves the focus, a click chooses.
 
 use std::time::{Duration, Instant};
@@ -58,7 +58,6 @@ impl Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Press {
     A = 1,
-    B = 2,
     X = 3,
     Left = 4,
     Right = 5,
@@ -362,8 +361,6 @@ pub(super) fn mouse_asks(view: &View, mouse: Mouse, drag: &mut Option<Drag>) -> 
                 }
                 if mouse.click {
                     asks.press = Some((Press::A, Some(row)));
-                } else if mouse.rclick {
-                    asks.press = Some((Press::B, None));
                 }
             }
         }
@@ -377,16 +374,8 @@ pub(super) fn mouse_asks(view: &View, mouse: Mouse, drag: &mut Option<Drag>) -> 
                     asks.press = Some((Press::A, Some(button)));
                 }
             }
-            if mouse.rclick {
-                asks.press = Some((Press::B, None));
-            }
         }
         Page::Control | Page::Game | Page::Audio => {
-            if mouse.rclick {
-                *drag = None;
-                asks.press = Some((Press::B, None));
-                return asks;
-            }
             // the volume dragged: it follows the mouse and the game is asked for each new value, so
             // it steps and plays its step sound once a change (not on every move)
             if let Some(dragging) = drag.as_mut() {
@@ -759,7 +748,7 @@ fn details_prompt(scheme: Scheme) -> Prompt {
 /// clicks, on AUDIO its wheel and the bars' drag. Always in the same order: Move, Change / Adjust,
 /// Select, Details, Back
 pub(super) fn actions(view: &View, scheme: Scheme) -> Vec<(Prompt, &'static str)> {
-    use super::{circle_keys, keys, MOUSE_CLICK, MOUSE_DRAG, MOUSE_RCLICK, MOUSE_WHEEL};
+    use super::{circle_keys, keys, MOUSE_CLICK, MOUSE_DRAG, MOUSE_WHEEL};
     if scheme == Scheme::Controller {
         let (select, back, change) = (Prompt::Button("A"), Prompt::Button("B"), Prompt::DPadLeftRight);
         return match view.page {
@@ -768,7 +757,7 @@ pub(super) fn actions(view: &View, scheme: Scheme) -> Vec<(Prompt, &'static str)
             _ => vec![(change, "Change"), (back, "Back")],
         };
     }
-    let back = keys(&["Esc", MOUSE_RCLICK]);
+    let back = keys(&["Esc"]);
     match view.page {
         Page::List | Page::Dialog => vec![(circle_keys(), "Move"), (keys(&["Enter", MOUSE_CLICK]), "Select"), (back, "Back")],
         // Details open: only the type changes
@@ -1033,21 +1022,17 @@ mod tests {
         assert_eq!(mouse_asks(&v, click(bx + bw / 2.0, by + bh / 2.0), &mut drag).press, Some((Press::X, Some(0))));
         v.cursor = 1;
         assert_eq!(mouse_asks(&v, click(bx + bw / 2.0, by + bh / 2.0), &mut drag).press, None);
-        // right click is Back anywhere on a page
-        assert_eq!(mouse_asks(&v, Mouse { rclick: true, ..at(10.0, 10.0) }, &mut drag).press, Some((Press::B, None)));
-        // with Details open only the type's arrows and Back
+        // with Details open only the type's arrows
         v.cursor = 0;
         v.details = true;
         assert_eq!(mouse_asks(&v, at(300.0, rows[2][1] + 10.0), &mut drag), Asks::default());
         let [fx, fy, fw, _] = field(rows[0]);
         assert_eq!(mouse_asks(&v, click(fx + fw - 40.0, fy + 50.0), &mut drag).press, Some((Press::Right, Some(0))));
-        // the list: hover, click chooses, right click on a row goes back
+        // the list: hover, click chooses
         let l = view(Page::List);
         let list = page_rows(Page::List);
         assert_eq!(mouse_asks(&l, at(960.0, list[3][1] + 10.0), &mut drag).row, Some(3));
         assert_eq!(mouse_asks(&l, click(960.0, list[1][1] + 10.0), &mut drag).press, Some((Press::A, Some(1))));
-        assert_eq!(mouse_asks(&l, Mouse { rclick: true, ..at(960.0, list[1][1] + 10.0) }, &mut drag).press, Some((Press::B, None)));
-        assert_eq!(mouse_asks(&l, Mouse { rclick: true, ..at(10.0, 10.0) }, &mut drag).press, None);
         // the dialog: hover Yes focuses it, a click on No chooses it
         let mut d = view(Page::Dialog);
         d.cursor = 1;
@@ -1076,7 +1061,7 @@ mod tests {
         let labels = |bar: Vec<(Prompt, &'static str)>| bar.into_iter().map(|(_, label)| label).collect::<Vec<_>>();
         let bar = actions(&v, Scheme::Keyboard);
         assert_eq!(labels(bar.clone()), ["Move/Change", "Change", "Details", "Back"]);
-        assert_eq!(bar[3].0, super::super::keys(&["Esc", "R-Click"]));
+        assert_eq!(bar[3].0, super::super::Prompt::Key("Esc".into()));
         // the controller's bar stays as it was
         assert_eq!(labels(actions(&v, Scheme::Controller)), ["Change", "Details", "Back"]);
         v.cursor = 1;

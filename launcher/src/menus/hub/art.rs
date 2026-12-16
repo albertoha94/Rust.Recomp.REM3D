@@ -124,18 +124,55 @@ impl Art {
     /// starts making what a view needs, if it isn't made yet; whether all of it is ready
     pub(super) fn prepare(&mut self, stage: usize, weapons: usize, person: usize) -> bool {
         let (stage, weapons, person) = (stage.min(STAGES - 1), weapons.min(8), person.min(PEOPLE.len() - 1));
+        let stage = self.prepare_stage(stage);
         let sheets = &self.sheets;
         let start = |slot: &mut Option<Picture>, name: &str, i: usize, make: Box<dyn FnOnce(&Sheets) -> Image + Send>| {
             let sheets = sheets.clone();
             slot.get_or_insert_with(|| Picture::new(format!("rem3d hub {name} {i}"), move || make(&sheets))).ready()
         };
         let ready = [
-            start(&mut self.stages[stage], "stage", stage, Box::new(move |sheets| enlarge(&stage_part(&sheets.stage, stage), 3, false))),
-            start(&mut self.backs[stage], "back", stage, Box::new(move |sheets| toned(&stage_part(&sheets.stage, stage)))),
+            stage,
             start(&mut self.weapons[weapons], "weapons", weapons, Box::new(move |sheets| enlarge(&sheets.weapons[weapons], 4, true))),
             start(&mut self.people[person], "person", person, Box::new(move |sheets| enlarge(&crop(&sheets.people[person / 8], PEOPLE[person].0), 4, true))),
         ];
         ready.into_iter().all(|ready| ready) && self.wireframe.ready() && self.plate.ready() && self.skills.ready()
+    }
+
+    /// makes every stage's pictures ahead, for MISSION SELECT: started at once, uploaded one a frame
+    pub(super) fn warm(&mut self, ctx: &egui::Context) {
+        for stage in 0..STAGES {
+            self.prepare_stage(stage);
+        }
+        let waiting = |slot: &&mut Option<Picture>| slot.as_ref().is_some_and(|picture| picture.texture.is_none() && picture.ready());
+        if let Some(Some(picture)) = self.stages.iter_mut().chain(&mut self.backs).find(waiting) {
+            picture.get(ctx);
+        }
+    }
+
+    /// every stage's picture
+    pub(super) fn stages(&mut self, ctx: &egui::Context) -> Vec<TextureHandle> {
+        (0..STAGES)
+            .map(|stage| {
+                self.prepare_stage(stage);
+                self.stages[stage].as_mut().expect("prepared").get(ctx).clone()
+            })
+            .collect()
+    }
+
+    /// a stage's backdrop
+    pub(super) fn back(&mut self, ctx: &egui::Context, stage: usize) -> TextureHandle {
+        let stage = stage.min(STAGES - 1);
+        self.prepare_stage(stage);
+        self.backs[stage].as_mut().expect("prepared").get(ctx).clone()
+    }
+
+    fn prepare_stage(&mut self, stage: usize) -> bool {
+        let start = |slot: &mut Option<Picture>, name: &str, make: fn(&Image) -> Image| {
+            let sheets = self.sheets.clone();
+            slot.get_or_insert_with(|| Picture::new(format!("rem3d hub {name} {stage}"), move || make(&stage_part(&sheets.stage, stage)))).ready()
+        };
+        let picture = start(&mut self.stages[stage], "stage", |part| enlarge(part, 3, false));
+        start(&mut self.backs[stage], "back", toned) && picture
     }
 
     /// a view's pictures, waiting for any still being made

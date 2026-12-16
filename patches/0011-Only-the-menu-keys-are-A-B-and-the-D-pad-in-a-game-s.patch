@@ -1,0 +1,275 @@
+From b105b4b32c260758336cc1a05c38f48bf1010ed0 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Wed, 16 Dec 2026 12:43:42 -0600
+Subject: [PATCH 11/11] Only the menu keys are A, B and the D-pad in a game's
+ menus
+
+While a front end says the game is in a menu (zakuro_menu_buttons, or
+its own menu mark), the keys bound to the console's A, B and D-pad do
+nothing, and Enter, Space, Esc, Backspace and the arrows work there. The
+other keys keep their buttons. A key held as that changes does nothing
+until it's pressed again, and Windows' key repeat isn't a press.
+
+A button or circle pad key let go before a frame saw it, in a hitch, was
+lost; it now counts for one frame.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro/src/input.rs | 124 ++++++++++++++++++++++++++++++++++---
+ crates/zakuro/src/lib.rs   |  17 ++---
+ 2 files changed, 126 insertions(+), 15 deletions(-)
+
+diff --git a/crates/zakuro/src/input.rs b/crates/zakuro/src/input.rs
+index e56ae51..04f08dd 100644
+--- a/crates/zakuro/src/input.rs
++++ b/crates/zakuro/src/input.rs
+@@ -21,6 +21,17 @@ pub struct Keyboard {
+     menu: bool,
+     /// the buttons the menu keys hold
+     menu_buttons: PadState,
++    /// a front end says the game is in a menu: there the keys bound to menu_own() do nothing
++    fixed_only: bool,
++    /// the buttons and the circle pad keys pressed since the last state: one let go before a frame
++    /// saw it (a tap during a hitch) still counts for that frame
++    tapped: PadState,
++    tapped_circle: [bool; 4],
++}
++
++/// the buttons only the menu keys press in a front end's game's menus, not the keys bound to them
++fn menu_own() -> PadState {
++    PadState::A | PadState::B | PadState::UP | PadState::DOWN | PadState::LEFT | PadState::RIGHT
+ }
+ 
+ /// the keys menus always take, whatever the bindings: Enter and Space select (A), Esc and
+@@ -54,14 +65,30 @@ impl Keyboard {
+         self.touch = None;
+         self.tilt = [0.0; 2];
+         self.menu_buttons = PadState::default();
++        self.forget_taps();
++    }
++
++    fn forget_taps(&mut self) {
++        self.tapped = PadState::default();
++        self.tapped_circle = [false; 4];
+     }
+ 
+-    /// whether a menu is up, for the menu keys; they let go when it goes
+-    pub fn set_menu(&mut self, menu: bool) {
++    /// whether a menu is up, for the menu keys; they let go when it goes. fixed_only: the keys
++    /// bound to A, B and the D-pad do nothing in it. Those held as it comes let go, the circle
++    /// pad's too, so none presses or moves anything there; they work again once pressed anew
++    pub fn set_menu(&mut self, menu: bool, fixed_only: bool) {
+         if !menu {
+             self.menu_buttons = PadState::default();
+         }
++        if (menu, fixed_only) != (self.menu, self.fixed_only) {
++            self.forget_taps();
++        }
++        if fixed_only && !self.fixed_only {
++            self.buttons.remove(menu_own());
++            self.circle = [false; 4];
++        }
+         self.menu = menu;
++        self.fixed_only = fixed_only;
+     }
+ 
+     fn button_for(&self, key: Bind) -> Option<PadState> {
+@@ -97,6 +124,7 @@ impl Keyboard {
+                 self.menu_buttons.set(button, pressed && self.menu);
+             }
+             if self.menu && pressed {
++                self.tapped |= button;
+                 return;
+             }
+         }
+@@ -110,10 +138,17 @@ impl Keyboard {
+ 
+     fn bind(&mut self, code: Bind, pressed: bool) {
+         if let Some(button) = self.button_for(code) {
+-            self.buttons.set(button, pressed);
++            let dead = self.fixed_only && matches!(code, Bind::Key(_)) && menu_own().contains(button);
++            self.buttons.set(button, pressed && !dead);
++            if pressed && !dead {
++                self.tapped |= button;
++            }
+         }
+         let circle = [self.keys.circle_up, self.keys.circle_down, self.keys.circle_left, self.keys.circle_right];
+         let c_stick = [self.keys.c_up, self.keys.c_down, self.keys.c_left, self.keys.c_right];
++        for (tapped, bound) in self.tapped_circle.iter_mut().zip(circle) {
++            *tapped |= pressed && bound == code;
++        }
+         for (held, bound) in self.circle.iter_mut().zip(circle).chain(self.c_stick.iter_mut().zip(c_stick)) {
+             if bound == code {
+                 *held = pressed;
+@@ -131,13 +166,16 @@ impl Keyboard {
+         self.tilt = tilt;
+     }
+ 
+-    pub fn state(&self) -> InputState {
++    /// what's held for a frame, w/ what was tapped since the last one
++    pub fn state(&mut self) -> InputState {
+         // holding two opposite keys cancels out, like a real stick would
+         let axis = |plus: bool, minus: bool| plus as i8 as f32 - minus as i8 as f32;
+-        let [up, down, left, right] = self.circle;
++        let [up, down, left, right] = [0, 1, 2, 3].map(|i| self.circle[i] || self.tapped_circle[i]);
+         let [c_up, c_down, c_left, c_right] = self.c_stick;
++        let tapped = self.tapped;
++        self.forget_taps();
+         InputState {
+-            buttons: self.buttons | if self.menu { self.menu_buttons } else { PadState::default() },
++            buttons: self.buttons | tapped | if self.menu { self.menu_buttons } else { PadState::default() },
+             circle_x: axis(right, left),
+             circle_y: axis(up, down),
+             c_stick_x: axis(c_right, c_left),
+@@ -171,13 +209,13 @@ mod tests {
+         keyboard.key(PhysicalKey::Code(KeyCode::Backspace), false);
+         keyboard.key(PhysicalKey::Code(KeyCode::Enter), false);
+         // in a menu Backspace is B, Enter A, the arrows the D-pad
+-        keyboard.set_menu(true);
++        keyboard.set_menu(true, false);
+         keyboard.key(PhysicalKey::Code(KeyCode::Backspace), true);
+         keyboard.key(PhysicalKey::Code(KeyCode::Enter), true);
+         keyboard.key(PhysicalKey::Code(KeyCode::ArrowLeft), true);
+         assert_eq!(keyboard.state().buttons, PadState::B | PadState::A | PadState::LEFT);
+         // the menu going lets them go
+-        keyboard.set_menu(false);
++        keyboard.set_menu(false, false);
+         assert_eq!(keyboard.state().buttons, PadState::default());
+         keyboard.mouse_button(winit::event::MouseButton::Left, true);
+         assert_eq!(keyboard.state().buttons, PadState::Y);
+@@ -185,6 +223,76 @@ mod tests {
+         assert_eq!(keyboard.state().buttons, PadState::default());
+     }
+ 
++    #[test]
++    fn a_tap_between_two_frames_counts_for_one() {
++        let mut keyboard = Keyboard::new(Keys { x: Bind::Key(KeyCode::KeyQ), r: Bind::Key(KeyCode::ControlRight), circle_up: Bind::Key(KeyCode::KeyW), ..Keys::default() });
++        let tap = |keyboard: &mut Keyboard, key: KeyCode| [true, false].map(|down| keyboard.key(PhysicalKey::Code(key), down));
++        keyboard.set_menu(true, true);
++        for key in [KeyCode::KeyQ, KeyCode::Enter, KeyCode::KeyW] {
++            tap(&mut keyboard, key);
++        }
++        let state = keyboard.state();
++        assert_eq!((state.buttons, state.circle_y), (PadState::X | PadState::A, 1.0));
++        assert_eq!((keyboard.state().buttons, keyboard.state().circle_y), (PadState::default(), 0.0));
++        // not over into the mission that starts, or when the game stops seeing the keyboard
++        tap(&mut keyboard, KeyCode::Enter);
++        keyboard.set_menu(false, false);
++        assert_eq!(keyboard.state().buttons, PadState::default());
++        tap(&mut keyboard, KeyCode::KeyQ);
++        keyboard.release();
++        assert_eq!(keyboard.state().buttons, PadState::default());
++    }
++
++    #[test]
++    fn keys_bound_to_a_b_and_the_d_pad_do_nothing_in_a_front_ends_menus() {
++        let keys = Keys {
++            a: Bind::Key(KeyCode::KeyE),
++            b: Bind::Key(KeyCode::KeyR),
++            x: Bind::Key(KeyCode::KeyQ),
++            r: Bind::Key(KeyCode::ControlRight),
++            start: Bind::Key(KeyCode::KeyP),
++            up: Bind::Key(KeyCode::Digit1),
++            circle_up: Bind::Key(KeyCode::KeyW),
++            ..Keys::default()
++        };
++        let mut keyboard = Keyboard::new(keys.clone());
++        let press = |keyboard: &mut Keyboard, key: KeyCode, down: bool| keyboard.key(PhysicalKey::Code(key), down);
++        // in play they're their buttons; held as a menu comes they let go
++        for key in [KeyCode::KeyE, KeyCode::Digit1, KeyCode::KeyW, KeyCode::KeyQ] {
++            press(&mut keyboard, key, true);
++        }
++        assert_eq!(keyboard.state().buttons, PadState::A | PadState::UP | PadState::X);
++        keyboard.set_menu(true, true);
++        assert_eq!((keyboard.state().buttons, keyboard.state().circle_y), (PadState::X, 0.0));
++        for key in [KeyCode::KeyE, KeyCode::Digit1, KeyCode::KeyW, KeyCode::KeyQ] {
++            press(&mut keyboard, key, false);
++        }
++        // in the menu they press nothing, the others still do, w/ the menu keys
++        for key in [KeyCode::KeyE, KeyCode::KeyR, KeyCode::Digit1] {
++            press(&mut keyboard, key, true);
++        }
++        assert_eq!(keyboard.state().buttons, PadState::default());
++        press(&mut keyboard, KeyCode::KeyW, true);
++        press(&mut keyboard, KeyCode::KeyQ, true);
++        press(&mut keyboard, KeyCode::KeyP, true);
++        press(&mut keyboard, KeyCode::Enter, true);
++        assert_eq!((keyboard.state().buttons, keyboard.state().circle_y), (PadState::X | PadState::START | PadState::A, 1.0));
++        // E and Enter held as the menu goes press nothing in play, till pressed again
++        keyboard.set_menu(false, false);
++        assert_eq!(keyboard.state().buttons, PadState::X | PadState::START);
++        press(&mut keyboard, KeyCode::KeyE, false);
++        press(&mut keyboard, KeyCode::KeyE, true);
++        assert!(keyboard.state().buttons.contains(PadState::A));
++        // A bound to a menu key: that still works
++        let mut keyboard = Keyboard::new(Keys { a: Bind::Key(KeyCode::Space), b: Bind::Key(KeyCode::Escape), ..keys });
++        keyboard.set_menu(true, true);
++        press(&mut keyboard, KeyCode::Space, true);
++        assert_eq!(keyboard.state().buttons, PadState::A);
++        press(&mut keyboard, KeyCode::Space, false);
++        press(&mut keyboard, KeyCode::Escape, true);
++        assert_eq!(keyboard.state().buttons, PadState::B);
++    }
++
+     #[test]
+     fn the_c_stick_keys_push_the_c_stick() {
+         let mut keyboard = Keyboard::new(Keys::default());
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 94c7379..fda96b5 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1063,8 +1063,9 @@ impl App {
+         if code == KeyCode::KeyM && !event.repeat && !self.settings.keys.binds(KeyCode::KeyM) && (to_game || !pressed) {
+             self.blow(pressed);
+         }
+-        // letting go always gets thru, so no button stays held
+-        if to_game || !pressed {
++        // letting go always gets thru, so no button stays held. A key held down repeats, which
++        // isn't a press: it would be one anew in a menu that came since, or in play after it
++        if (to_game && !event.repeat) || !pressed {
+             self.keyboard.key(event.physical_key, pressed);
+         }
+     }
+@@ -1188,7 +1189,7 @@ impl App {
+             self.touch();
+         }
+         if button == MouseButton::Right && !bound {
+-            // over a front end's own menu the right button is that menu's (back)
++            // over a front end's own menu the mouse is that menu's
+             let pressed = pressed && !self.pointer_taken(consumed) && !self.menu_up;
+             self.tilting_from = pressed.then_some(self.cursor);
+             self.tilt();
+@@ -1811,7 +1812,9 @@ impl App {
+         // the menu keys (Enter, Esc...) work in a front end's menus and the game's own ones it
+         // brought the touch screen up for
+         let touch_menu = self.touch_shown && frontend().is_some_and(|frontend| frontend.touch_by_game);
+-        self.keyboard.set_menu(menu.is_some() || touch_menu);
++        // and wherever it says it's in a menu, where they're the only ones for A, B and the D-pad
++        let menu_buttons = menu.is_some() || MENU_BUTTONS.load(std::sync::atomic::Ordering::Relaxed);
++        self.keyboard.set_menu(menu_buttons || touch_menu, menu_buttons);
+         self.script_keys();
+         // its mouse buttons and motion, thru the same paths as real ones
+         if let Some((buttons, motion)) = self.script.as_mut().map(Script::mouse_changes) {
+@@ -1828,7 +1831,6 @@ impl App {
+         mouse_aim_frame(self.settings.mouse_aim_sensitivity);
+         pointer::frame();
+         let script_pad = self.script.as_ref().map(|script| script.held().1).unwrap_or_default();
+-        let menu_buttons = menu.is_some() || MENU_BUTTONS.load(std::sync::atomic::Ordering::Relaxed);
+         self.gamepads.follow_menu(menu_buttons, |button| script_pad.contains(&button));
+         let Some(game) = &mut self.game else { return };
+         let input = match &mut game.replay {
+@@ -2627,8 +2629,9 @@ static MENU_BUTTONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
+ 
+ /// for a recompiled game's own C patches: whether the game is in a menu of its own now, said when
+ /// it changes or each frame: the controller's south and east buttons (Xbox A and B) are the
+-/// console's A and B there, as with zakuro_menu_input_mark, but the touch screen, the mouse and
+-/// the keyboard stay as they are
++/// console's A and B there, as with zakuro_menu_input_mark, but the touch screen and the mouse
++/// stay as they are. On the keyboard the menu keys (input.rs) work, and the keys bound to A, B and
++/// the D-pad don't, with either
+ #[no_mangle]
+ pub extern "C" fn zakuro_menu_buttons(in_menu: i32) {
+     MENU_BUTTONS.store(in_menu != 0, std::sync::atomic::Ordering::Relaxed);
+-- 
+2.35.1.windows.2
+

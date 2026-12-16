@@ -10,7 +10,7 @@
 //! pointer arrow is the mouse cursor, not on the rows (the user's call, 2026-12-09).
 //!
 //! The mouse: hovering a row (when the mouse moved) moves the game's cursor there, a left click
-//! on a row chooses it (A; Start on PRESS START), a right click on a list's row goes back (B).
+//! on a row chooses it (A; Start on PRESS START). The right button does nothing in our menus.
 //! Nothing happens off the rows. The game does the moving and choosing: we leave the request in
 //! a zakuro slot and overrides/menus.c presses the game's own pad bits for it. In the window the
 //! OS cursor is hidden on every screen, ours or the game's (not only over our menus), and the
@@ -74,7 +74,6 @@ const VIEW_LIST: u32 = 3;
 const SLOT_MOUSE_ROW: usize = 8;
 const SLOT_MOUSE_PRESS: usize = 9;
 const PRESS_CHOOSE: u32 = 1;
-const PRESS_BACK: u32 = 2;
 const PRESS_START: u32 = 3;
 // B asked to quit (overrides/menus.c bumps it), and our quit dialog is open (we set it)
 const SLOT_QUIT_ASK: usize = 4;
@@ -331,7 +330,6 @@ impl TitleMenu {
                     moved: mouse.moved,
                     over,
                     click: mouse.click,
-                    rclick: mouse.rclick,
                 };
                 let (chosen, sounds) = dialog.step(input);
                 play(sounds);
@@ -474,7 +472,7 @@ impl TitleMenu {
         // the pointer: the mouse's while it moved last; a change it didn't ask for (a key, the
         // controller) hides it
         self.last_used.mouse(now, mouse, None);
-        if mouse.moved || mouse.click || mouse.rclick || mouse.pressed || mouse.wheel != 0 {
+        if mouse.moved || mouse.click || mouse.pressed || mouse.wheel != 0 {
             self.last_used.target = Some(view.key());
         }
         if scheme == Scheme::Controller || ctx.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))) {
@@ -518,7 +516,6 @@ impl TitleMenu {
                 at: i.pointer.latest_pos(),
                 moved: false,
                 click: i.pointer.button_clicked(PointerButton::Primary),
-                rclick: i.pointer.button_clicked(PointerButton::Secondary),
                 pressed: i.pointer.primary_pressed(),
                 down: i.pointer.primary_down(),
                 released: i.pointer.primary_released(),
@@ -530,7 +527,7 @@ impl TitleMenu {
         mouse.moved = at.is_some() && at != self.pointer;
         self.pointer = at;
         if let Some(scripted) = self.script.due() {
-            if scripted.moved || scripted.click || scripted.rclick {
+            if scripted.moved || scripted.click {
                 zakuro::set_input_scheme(Scheme::Keyboard);
                 zakuro::set_mouse_used_last(true);
             }
@@ -588,7 +585,7 @@ impl LastUsed {
         if mouse.moved {
             self.mouse = true;
         }
-        if mouse.moved || mouse.click || mouse.rclick {
+        if mouse.moved || mouse.click {
             self.at = Some(now);
         }
         if target.is_some() {
@@ -625,7 +622,6 @@ struct Mouse {
     /// it moved since the last frame (a still mouse leaves the cursor to the controller)
     moved: bool,
     click: bool,
-    rclick: bool,
     /// the left button went down, is down, came up this frame
     pressed: bool,
     down: bool,
@@ -664,7 +660,6 @@ struct DialogInput {
     /// the button under the mouse
     over: Option<Choice>,
     click: bool,
-    rclick: bool,
 }
 
 impl QuitDialog {
@@ -682,13 +677,13 @@ impl QuitDialog {
         .clamp(0.0, 1.0)
     }
 
-    /// takes a frame's input; the choice once one is made (B, right click: No) and the sounds to
+    /// takes a frame's input; the choice once one is made (B: No) and the sounds to
     /// play (SOUND_*): the title's move, decide and cancel
     fn step(&mut self, input: DialogInput) -> (Option<Choice>, u32) {
         if self.closing.is_some() {
             return (None, 0);
         }
-        if input.cancel || input.rclick {
+        if input.cancel {
             return (Some(Choice::No), SOUND_CANCEL);
         }
         let was = self.focus;
@@ -741,14 +736,13 @@ fn dialog_button_at(at: Pos2) -> Option<Choice> {
 fn dialog_actions(scheme: Scheme) -> Vec<(Prompt, &'static str)> {
     match scheme {
         Scheme::Controller => vec![(menu_prompt("A", scheme), "Select"), (menu_prompt("B", scheme), "Back")],
-        Scheme::Keyboard => vec![(circle_keys(), "Move"), (keys(&["Enter", MOUSE_CLICK]), "Select"), (keys(&["Esc", MOUSE_RCLICK]), "Back")],
+        Scheme::Keyboard => vec![(circle_keys(), "Move"), (keys(&["Enter", MOUSE_CLICK]), "Select"), (keys(&["Esc"]), "Back")],
     }
 }
 
 // the mouse on the actions bar, as keycaps (the game's art has no mouse glyphs): what each does
 // in our menus
 const MOUSE_CLICK: &str = "Click";
-const MOUSE_RCLICK: &str = "R-Click";
 const MOUSE_DRAG: &str = "Drag";
 const MOUSE_WHEEL: &str = "Wheel";
 
@@ -814,8 +808,7 @@ fn pad_letter(button: &str) -> &'static str {
 /// the actions bar of a view, for the scheme in use: B quits on PRESS START and NEW GAME /
 /// CONTINUE, goes back on the list; on the keyboard the menus' own keys, Enter and Esc (zakuro's
 /// menu keys, whatever the game's bindings), w/ what else works there: the circle pad's keys
-/// (WASD) move on the rows, a left click chooses, a right click goes back on the list (it never
-/// quits). Always in the same order: Move, Select / Start, Back / Quit
+/// (WASD) move on the rows, a left click chooses. Always in the same order: Move, Select / Start, Back / Quit
 fn actions(view: u32, scheme: Scheme) -> Vec<(Prompt, &'static str)> {
     let (first, second) = match view {
         // A starts too there (zakuro_menu_input_mark flag 1)
@@ -831,7 +824,7 @@ fn actions(view: u32, scheme: Scheme) -> Vec<(Prompt, &'static str)> {
         bar.push((circle_keys(), "Move"));
     }
     bar.push((keys(&["Enter", MOUSE_CLICK]), first));
-    bar.push((if view == VIEW_LIST { keys(&["Esc", MOUSE_RCLICK]) } else { keys(&["Esc"]) }, second));
+    bar.push((keys(&["Esc"]), second));
     bar
 }
 
@@ -910,19 +903,11 @@ fn requests(rows: &[[f32; 4]], view: u32, cursor: u32, mouse: Mouse) -> (Option<
         return (None, mouse.click.then_some((PRESS_START, None)));
     }
     let hover = (mouse.moved && row as u32 != cursor).then_some(row);
-    let press = if mouse.click {
-        Some((PRESS_CHOOSE, Some(row)))
-    } else if mouse.rclick && view == VIEW_LIST {
-        // only on the list's rows: elsewhere B quits, and a right click shouldn't
-        Some((PRESS_BACK, None))
-    } else {
-        None
-    };
-    (hover, press)
+    (hover, mouse.click.then_some((PRESS_CHOOSE, Some(row))))
 }
 
 /// mouse events a test run makes by itself, read from REM3D_PRESS beside zakuro's presses:
-/// "ms:move=XxY" (1080p units), "ms:click", "ms:rclick", "ms:mdown" / "ms:mup" (the left button
+/// "ms:move=XxY" (1080p units), "ms:click", "ms:mdown" / "ms:mup" (the left button
 /// held, for drags; not "down" / "up": zakuro reads the same script, those are its D-pad), "ms:wheel=1" (up; -1 down), joinable w/ + ("ms:move=960x840+click")
 struct MouseScript {
     started: Instant,
@@ -949,8 +934,6 @@ impl MouseScript {
                     }
                 } else if part == "click" {
                     (event.click, any) = (true, true);
-                } else if part == "rclick" {
-                    (event.rclick, any) = (true, true);
                 } else if part == "mdown" {
                     (event.pressed, event.down, any) = (true, true, true);
                 } else if part == "mup" {
@@ -981,7 +964,6 @@ impl MouseScript {
                 mouse.moved = true;
             }
             mouse.click |= event.click;
-            mouse.rclick |= event.rclick;
             mouse.pressed |= event.pressed;
             mouse.down |= event.pressed;
             mouse.released |= event.released;
@@ -1559,18 +1541,11 @@ mod tests {
     fn clicks() {
         let list = rows(VIEW_LIST, 3);
         let click = |x, y| Mouse { click: true, ..at(x, y, false) };
-        let rclick = |x, y| Mouse { rclick: true, ..at(x, y, false) };
         assert_eq!(requests(&list, VIEW_LIST, 0, click(960.0, 940.0)), (None, Some((PRESS_CHOOSE, Some(2)))));
-        assert_eq!(requests(&list, VIEW_LIST, 0, rclick(960.0, 940.0)), (None, Some((PRESS_BACK, None))));
-        // on NEW GAME / CONTINUE B quits: a right click does nothing there
-        let new_game = rows(VIEW_NEW_GAME, 2);
-        assert_eq!(requests(&new_game, VIEW_NEW_GAME, 0, rclick(960.0, 830.0)), (None, None));
         assert_eq!(requests(&list, VIEW_LIST, 0, click(100.0, 100.0)), (None, None));
-        assert_eq!(requests(&list, VIEW_LIST, 0, rclick(100.0, 100.0)), (None, None));
         let start = rows(VIEW_PRESS_START, 1);
         assert_eq!(requests(&start, VIEW_PRESS_START, 0, click(515.0, 720.0)), (None, Some((PRESS_START, None))));
         assert_eq!(requests(&start, VIEW_PRESS_START, 0, Mouse { moved: true, ..click(1405.0, 785.0) }), (None, Some((PRESS_START, None))));
-        assert_eq!(requests(&start, VIEW_PRESS_START, 0, rclick(960.0, 750.0)), (None, None));
         assert_eq!(requests(&start, VIEW_PRESS_START, 0, click(960.0, 800.0)), (None, None));
     }
 
@@ -1632,12 +1607,12 @@ mod tests {
         // the keyboard: the menus' own keys, whatever the game's bindings, and the mouse's clicks
         let bar = actions(VIEW_PRESS_START, Scheme::Keyboard);
         assert_eq!(bar, vec![(keys(&["Enter", MOUSE_CLICK]), "Start"), (Prompt::Key("Esc".into()), "Quit")]);
-        // the circle pad's keys move on the rows; a right click goes back on the list, never quits
+        // the circle pad's keys move on the rows
         let labels = |bar: Vec<(Prompt, &'static str)>| bar.into_iter().map(|(_, label)| label).collect::<Vec<_>>();
         assert_eq!(labels(actions(VIEW_NEW_GAME, Scheme::Keyboard)), ["Move", "Select", "Quit"]);
         assert_eq!(actions(VIEW_NEW_GAME, Scheme::Keyboard)[2].0, Prompt::Key("Esc".into()));
-        assert_eq!(actions(VIEW_LIST, Scheme::Keyboard)[2].0, keys(&["Esc", MOUSE_RCLICK]));
-        assert_eq!(dialog_actions(Scheme::Keyboard)[2], (keys(&["Esc", MOUSE_RCLICK]), "Back"));
+        assert_eq!(actions(VIEW_LIST, Scheme::Keyboard)[2].0, Prompt::Key("Esc".into()));
+        assert_eq!(dialog_actions(Scheme::Keyboard)[2], (Prompt::Key("Esc".into()), "Back"));
         assert_eq!(labels(dialog_actions(Scheme::Controller)), ["Select", "Back"]);
     }
 
@@ -1672,9 +1647,8 @@ mod tests {
         dialog.step(DialogInput { moved: true, over: Some(Choice::Yes), ..DialogInput::default() });
         assert_eq!(dialog.focus, Choice::Yes);
         assert_eq!(dialog.step(DialogInput { confirm: true, ..DialogInput::default() }), (Some(Choice::Yes), SOUND_DECIDE));
-        // cancel and right click are No, a click picks what's under it, off the buttons nothing
+        // cancel is No, a click picks what's under it, off the buttons nothing
         assert_eq!(new().step(DialogInput { cancel: true, left: true, ..DialogInput::default() }), (Some(Choice::No), SOUND_CANCEL));
-        assert_eq!(new().step(DialogInput { rclick: true, ..DialogInput::default() }), (Some(Choice::No), SOUND_CANCEL));
         assert_eq!(new().step(DialogInput { click: true, over: Some(Choice::Yes), ..DialogInput::default() }), (Some(Choice::Yes), SOUND_DECIDE));
         assert_eq!(new().step(DialogInput { click: true, ..DialogInput::default() }), (None, 0));
         assert_eq!(new().step(DialogInput { confirm: true, ..DialogInput::default() }), (Some(Choice::No), SOUND_CANCEL));
@@ -1696,13 +1670,13 @@ mod tests {
 
     #[test]
     fn script() {
-        let mut script = MouseScript::parse("30000:start,100:move=960x850,0:rclick,200:pad_a,50:move=1x2+click, junk");
+        let mut script = MouseScript::parse("30000:start,100:move=960x850,0:click,200:pad_a,50:move=1x2, junk");
         assert_eq!(script.events.len(), 3);
         assert_eq!(script.events[0].0, 0);
         assert_eq!(script.events[2], (100, at(960.0, 850.0, true)));
         script.started -= Duration::from_millis(60);
         let first = script.due().unwrap();
-        assert_eq!(first, Mouse { at: Some(Pos2::new(1.0, 2.0)), moved: true, click: true, rclick: true, ..Mouse::default() });
+        assert_eq!(first, Mouse { at: Some(Pos2::new(1.0, 2.0)), moved: true, click: true, ..Mouse::default() });
         assert_eq!(script.due().unwrap(), at(1.0, 2.0, false));
         assert!(MouseScript::parse("30000:start").due().is_none());
     }

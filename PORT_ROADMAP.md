@@ -202,8 +202,8 @@ per mock 1; the game's own logic still runs them.
   list; B on the list goes back to PRESS START, as the game does.
 - Mouse (2026-12-09, the user's ask after testing): hovering a row moves the game's cursor there
   (only when the mouse moved, so a still mouse never fights the controller), a left click on a
-  row chooses it (A; on PRESS START, Start), a right click on a list's row is B. Off the rows the
-  mouse does nothing. The launcher hit-tests the rows as drawn and leaves a request in zakuro
+  row chooses it (A; on PRESS START, Start), the right button does nothing (2026-12-16, the user:
+  it was B on the list). Off the rows the mouse does nothing. The launcher hit-tests the rows as drawn and leaves a request in zakuro
   slots 8 (row) and 9 (press), `view << 16 | press << 8 | row + 1`; `zakuro_frontend_take` empties
   them. `overrides/menus.c` (an override of the title's update, vf8) turns them into the game's
   own pad bits just before it reads them: up / down in sPad +0xA0, one a frame the shorter way
@@ -227,8 +227,7 @@ per mock 1; the game's own logic still runs them.
   game reads it (only when the title was in those states the call before as well, so the B that
   takes the list back to PRESS START can't also count; not while the attract movie plays,
   +0x194 bit 1) and bumps slot 4. Esc is B (see Keyboard below); Backspace also backs out in
-  our menus (the launcher asks for a B press). A right click only goes back on a list row, so it
-  never quits.
+  our menus (the launcher asks for a B press).
 - Quit dialog (approved mock `6_quit.html` qa, 2026-12-09): the options DEFAULT dialog's look
   over the title dimmed 62 %: the 50_option tex_001 grey bar as header with QUIT (gmd `quit`)
   in orange OpticalA, "Quit game?" (`restart_txt_02`) in Font_eng, the game's Yes / No buttons
@@ -236,8 +235,8 @@ per mock 1; the game's own logic still runs them.
   device. The launcher runs it: presses come from `zakuro::take_menu_presses()` (presses only,
   any device by its bindings, the circle pad as the D-pad, so nothing repeats and the B that
   opened it is dropped), plus Space (confirm) and Backspace (cancel) from egui. Left / right
-  move the focus; A / Start (X, Enter) / Space choose the focus; B / Z / Backspace / right click
-  are No; mouse hover moves the focus only once the mouse moved with it open; a left click
+  move the focus; A / Start (X, Enter) / Space choose the focus; B / Esc / Backspace are
+  No; mouse hover moves the focus only once the mouse moved with it open; a left click
   chooses the button under it. Yes calls `zakuro::quit()` (zakuro's own Quit: the event loop
   exits at the next frame). While it's open the launcher sets slot 10 and the vf8 override
   clears sPad +0x94 / +0xA0, so the title doesn't move; the menu stays where it was.
@@ -248,7 +247,7 @@ per mock 1; the game's own logic still runs them.
   game: vf8 plays them with `0x5AC1D8(*0x8D58AC, id, title)`, 0xD moving, 0xE deciding, 0xC
   going back. The launcher ORs what it wants into slot 11 (1 move, 2 decide, 4 cancel); the vf8
   override takes it and calls the game's function (one a frame). Opening plays the cancel sound
-  (the B the title would make), a focus change the move sound, Yes decide, No / B / right click
+  (the B the title would make), a focus change the move sound, Yes decide, No / B
   cancel. Hover on the menu's rows already sounds: the game moves its cursor itself.
   Pitfall: a call into the game from an override can stop midway (budget out, an svc) and
   `recomp_call` returns RECOMP_STOPPED; the host later carries on and the callee returns to the
@@ -460,13 +459,13 @@ per mock 1; the game's own logic still runs them.
     arrows and WASD are all silent there.
   - Actions bar, keyboard and mouse only (the controller's is as it was): the circle pad's keys
     as one keycap ("WASD", from the bindings) and the mouse as text keycaps (the game's art has
-    no mouse glyph): Click, R-Click, Drag, Wheel. Order: Move, Change / Adjust, Select / Start,
+    no mouse glyph): Click, Drag, Wheel. Order: Move, Change / Adjust, Select / Start,
     Details, Back / Quit. PRESS START: Enter Click Start, Esc Quit; NEW GAME / CONTINUE: WASD
-    Move, Enter Click Select, Esc Quit (right click never quits); title list, options list,
-    DEFAULT and quit dialogs: WASD Move, Enter Click Select, Esc R-Click Back; CONTROL / GAME:
-    WASD Move/Change, Left Right Click Change, (Details), Esc R-Click Back; Details open: Left
-    Right Click Change, Esc R-Click Back; AUDIO: WASD Move/Adjust, Left Right Wheel Drag Adjust,
-    Esc R-Click Back.
+    Move, Enter Click Select, Esc Quit; title list, options list,
+    DEFAULT and quit dialogs: WASD Move, Enter Click Select, Esc Back; CONTROL / GAME:
+    WASD Move/Change, Left Right Click Change, (Details), Esc Back; Details open: Left
+    Right Click Change, Esc Back; AUDIO: WASD Move/Adjust, Left Right Wheel Drag Adjust,
+    Esc Back.
   - The title's copyright line moved to the bottom right, on the bar's line, at 2.8x (was
     centred at 3.2x): the keyboard's bar now reaches past the middle and ran into it. Waiting for
     the user's OK.
@@ -496,8 +495,47 @@ per mock 1; the game's own logic still runs them.
     once on threads), `hub/draw.rs` (layout for 16:9, 16:10, 21:9, panels, slanted hit areas).
   - HIGH SCORE is the best of all characters, as in the game's MISSION SELECT; RECORD RANK is the
     chosen character's.
-  - Next: our own MISSION SELECT, CHARACTER SELECT, Multiplayer (DUO) and MEDAL, the loading
-    screen, and the Z / C / F / Q keys.
+  - Next: our own CHARACTER SELECT, Multiplayer (DUO) and MEDAL, the loading screen, and the
+    Z / C / F / Q keys.
+- The hub's MISSION SELECT (2026-12-16, mock `screenshots/mock/m7/8_hub_flows.html` approved):
+  levels on the left, the level's missions as cards, the mission's details and all 8 characters'
+  ranks. It opens out of the main menu's mission panel. The game's own logic still runs, keeps
+  the choice, sounds and saves.
+  - Game side: `overrides/menus.c`, "select_data" and "select_input", with its state map; slots
+    32-42. Launcher: `launcher/src/menus/hub/select.rs`.
+  - What's open (0x5CF0A0, sProgress +0x18): LV.1-3 at 0/1/2; LV.4 at 3, 4-5 at 4; LV.5 at 5, 5-5
+    at 6; LV.EX at 7, EX-9 at 8. LV.EX isn't listed while closed, nor a closed mission of an open
+    level, so a level can have 3, 4, 5, 8 or 9 cards.
+  - DUO records (0x5DA66C): 1-3, 2-3, 3-5 and all of LV.4, LV.5 and LV.EX. Not the orange numbers'
+    rule (0x4BBB68, the last mission of LV.1-5).
+  - The game's "B/-" is a rank for the first and the second outfit in the mode shown, not SOLO and
+    DUO. Ours has a SOLO and a DUO column, and the pair once the second outfit is unlocked.
+  - The DUO host's mission choice opens this same game screen; the game's own stays there.
+  - The message "Access to Mission Level X has been granted" (uGUI_CutIn) was covered by our main
+    menu, which then seemed stuck until A or B. The launcher draws it now; slots 43 and 44. Every
+    level's breaks as LV.EX's: "Access to Mission Level 3" / "has been granted.".
+  - SOLO / DUO (X, the keyboard's Q, Xbox Y) works wherever the mission shown has DUO records, on
+    the levels and on the missions: DUO column, prompt and key go together (2026-12-16, the user).
+    The game takes X on the missions only, so on the levels "select_input" does what its code at
+    0x4CB2F8 does. On the other missions the column is gone (it fades with the details) and the
+    mode is SOLO, as the game itself sets it.
+  - Those other missions can't be played in DUO at all: the host's MISSION START is greyed out
+    (0x4C4270, 0x4C8100, 0x4C8178, 0x4C852C, all from 0x5DA66C) and the host's mission choice
+    refuses them (0x4CB5E4, "You cannot play this mission in Duo.").
+- Keys in menus (2026-12-16, the user: E must not select): in every menu, ours and the game's, the
+  keys bound to the 3DS A, B and D-pad (E, R, 1-4) do nothing. Enter / Space, Esc / Backspace and
+  the arrows are A, B and the D-pad there, the circle pad's keys move, and the keys bound to X, Y,
+  L, R, ZL, ZR and Start stay.
+  - The switch is the one for the controller's A and B (zakuro_menu_buttons, next entry). In
+    zakuro's `input.rs`, Keyboard::set_menu: a key held as a menu comes or goes does nothing until
+    it's pressed again (W A S D too when a menu comes); Windows' key repeat isn't a press.
+  - A key let go before a frame saw it (a tap during a hitch) was lost; it now counts for a frame.
+  - On the way from CONTINUE? / results to the hub the player's step runs 4 frames more, which made
+    the switch say "in a mission" for up to 300 frames, over the save notices. `aim.c` PLAY_BRIEF.
+  - With REM3D_OWN_MENUS=0 the bindings stay as they were.
+- The right mouse button does nothing in our menus any more (2026-12-16, the user); it was Back, and
+  "R-Click" is off the bars. On the game's own sub-screens it does nothing either: while the touch
+  screen shows, a mouse button bound to a 3DS button isn't that button (mouse_in_play).
 - The controller's A and B on the game's own screens (2026-12-15, the user's decision): Xbox A
   selects and B goes back there too (the hub's sub-screens, pause, its quit question, time up,
   notices), as in our menus. Missions keep the bindings, start pages and MISSION START included.

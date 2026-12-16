@@ -51,6 +51,7 @@ static int hub_sub_drawn; /* a touch screen of the game's drew since the hub's f
 #define TITLE_VTABLE 0x0087B4A4u /* uTitleMerce */
 #define OPTION_VTABLE 0x0087BB38u /* uOptionSubMerce, the options */
 #define HUB_SUB_VTABLE 0x0087C6A4u /* uGUI_MainMenuSub, the hub's main menu */
+#define MISSION_SUB_VTABLE 0x0087DC8Cu /* uGUI_MissionSelectSub, MISSION SELECT's touch screen */
 #define HUB_MAIN_VTABLE 0x0087DB88u /* uGUI_MainMenuMain, the hub's top screen */
 
 /* the menus the mission's HUD keeps drawing under */
@@ -137,7 +138,9 @@ static int continue_age, continue_idle;           /* frames since it came up, si
 static int continue_answered, continue_after;     /* answered, frames since */
 
 /* every game frame (aim.c's aim_game_frame) */
+static void hub_notice_frame(Context *ctx);
 void continue_frame(Context *ctx) {
+    hub_notice_frame(ctx);
     static int shown, gone_from, gone; /* the black set; what was left of it when the unit went, frames since */
     int black = 0;
     if (continue_drawn) {
@@ -279,7 +282,7 @@ RECOMP_OVERRIDE(0x004E88E8) { /* uSaveDataManager::vf8 */
  *
  * The mouse: the launcher hit-tests our rows and leaves requests in two
  * slots (zakuro_frontend_take empties them): a row to move to (hover) and a
- * press (left click on a row, A or on PRESS START Start; right click, B).
+ * press (left click on a row, A or on PRESS START Start).
  * title_mouse turns them into the game's own pad bits in sPad just before
  * vf8 reads them: up / down (+0xA0, one a frame, the shorter way round) until
  * +0x184 is the row, then the press (+0x94). So the game moves its cursor
@@ -320,7 +323,7 @@ enum { DIALOG_MOVE = 1, DIALOG_DECIDE = 2, DIALOG_CANCEL = 4 };
 #define SOUND_PTR 0x008D58ACu  /* -> what the title plays its menu sounds through */
 #define PLAY_SOUND 0x005AC1D8u /* (that, sound id, owner) */
 #define ATTRACT_HOLD 300.0f /* frames of PRESS START's 600 before the attract movie */
-enum { MOUSE_NONE, MOUSE_CHOOSE, MOUSE_BACK, MOUSE_START };
+enum { MOUSE_NONE, MOUSE_CHOOSE, MOUSE_START = 3 };
 enum { VIEW_NONE, VIEW_PRESS_START, VIEW_NEW_GAME, VIEW_LIST };
 #define MENU_A_STARTS 1u /* zakuro_menu_input_mark: A also presses Start */
 
@@ -507,7 +510,7 @@ static void title_mouse(Context *ctx, uint32_t unit) {
         mem_write32(ctx, pad + 0xA0, mem_read32(ctx, pad + 0xA0) | bit);
         return;
     }
-    uint32_t bit = mouse.press == MOUSE_CHOOSE ? PAD_A : mouse.press == MOUSE_BACK ? PAD_B : mouse.press == MOUSE_START ? PAD_START : 0;
+    uint32_t bit = mouse.press == MOUSE_CHOOSE ? PAD_A : mouse.press == MOUSE_START ? PAD_START : 0;
     if (!bit) {
         mouse_clear(); /* on the row, nothing to press */
         return;
@@ -565,12 +568,13 @@ static int title_silenced(Context *ctx, uint32_t unit) {
     return 1;
 }
 
-/* A call into the game from here comes back at its link, 0x4AD8A4, vf8's
- * own start, so when the host stops the game mid-call (its budget ran out,
- * an svc) and later carries on, the sound function's return lands in this
- * override again: sound_call keeps vf8's registers for that. */
+/* A call into the game from here comes back at its link, the start of the
+ * function overridden (a unit's vf8: the title's, MISSION SELECT's), so when
+ * the host stops the game mid-call (its budget ran out, an svc) and later
+ * carries on, the sound function's return lands in that override again:
+ * sound_call keeps vf8's registers for that. */
 static struct {
-    int active;
+    uint32_t at; /* that function, 0 none going */
     uint32_t r[4], r12, lr, thumb;
 } sound_call;
 
@@ -578,23 +582,23 @@ static void sound_call_back(Context *ctx) {
     for (int i = 0; i < 4; i++) ctx->r[i] = sound_call.r[i];
     ctx->r[12] = sound_call.r12;
     ctx->r[14] = sound_call.lr;
-    ctx->r[15] = 0x004AD8A4u;
+    ctx->r[15] = sound_call.at;
     ctx->thumb = sound_call.thumb;
-    sound_call.active = 0;
+    sound_call.at = 0;
 }
 
-/* plays one of the title's sounds, as vf8 does, w/ vf8's registers as they
+/* plays a sound in the unit's vf8 (at), as it does, w/ its registers as they
  * were after; RECOMP_STOPPED when the host took over meanwhile */
-static uint32_t title_sound(Context *ctx, uint32_t unit, uint32_t id) {
+static uint32_t unit_sound(Context *ctx, uint32_t at, uint32_t unit, uint32_t id) {
     for (int i = 0; i < 4; i++) sound_call.r[i] = ctx->r[i];
     sound_call.r12 = ctx->r[12];
     sound_call.lr = ctx->r[14];
     sound_call.thumb = ctx->thumb;
-    sound_call.active = 1;
+    sound_call.at = at;
     ctx->r[0] = mem_read32(ctx, SOUND_PTR);
     ctx->r[1] = id;
     ctx->r[2] = unit;
-    ctx->r[14] = 0x004AD8A4u;
+    ctx->r[14] = at;
     ctx->r[15] = PLAY_SOUND;
     ctx->thumb = 0;
     uint32_t back = recomp_call(ctx);
@@ -617,13 +621,13 @@ static uint32_t title_sounds(Context *ctx, uint32_t unit) {
         if (!(asked & ids[i][0])) continue;
         uint32_t rest = asked & ~ids[i][0];
         if (rest) zakuro_frontend_set(SLOT_DIALOG_SOUND, zakuro_frontend_get(SLOT_DIALOG_SOUND) | rest);
-        return title_sound(ctx, unit, ids[i][1]);
+        return unit_sound(ctx, 0x004AD8A4u, unit, ids[i][1]);
     }
     return 0;
 }
 
 RECOMP_OVERRIDE(0x004AD8A4) { /* uTitleMerce::vf8, its update */
-    if (sound_call.active) {
+    if (sound_call.at == 0x004AD8A4u) {
         /* a sound's call the host carried on came back: vf8 as it was */
         if (dump_log) {
             fprintf(dump_log, "%7.2f a sound came back after the host took over\n", (now_ms() - dump_start) / 1000.0);
@@ -899,13 +903,14 @@ RECOMP_OVERRIDE(0x004B3A1C) { /* uOptionSubMerce::vf8, its update */
  * press from the one beside it, so the game moves, highlights and sounds as it
  * would. A choice and Back are the game's own A and B.
  *
- * The sub-screens are the game's own. So that its old main menu never shows
+ * MISSION SELECT is ours too (HUB_SELECT, see its notes below). The other
+ * sub-screens are the game's own. So that its old main menu never shows
  * between them and ours, ours stays up (HUB_LEAVING) until the sub-screen's
  * touch menu has drawn, and is back (HUB_OPENING) as soon as the sub-screen
  * starts to leave, 0.2-0.8 s before the flow is back on 1. They start to leave:
- * - MISSION SELECT: Back on the levels, its sound (3) played from 0x4CAD38; a
- *   mission picked (sound 9 from 0x4CB684 / 0x4CB62C) once the top screen's
- *   +0x17C goes from 5 to 0, which is when sMission has the new one
+ * - MISSION SELECT: Back on the levels, its sound (3) played from 0x4CAD38, or
+ *   a mission picked, its sound (9) from 0x4CB684; sMission has the new one
+ *   only a few frames later, so the launcher is told it from here
  * - CHARACTER SELECT: the top screen's +0x17C goes from 2 to 0, Back or a pick,
  *   w/ 0 in its +0x188 (its weapon and skill panels put 3 and 2 there)
  * - DUO: its Back's sound, from 0x4C4FA4
@@ -923,7 +928,7 @@ enum {
     SLOT_HUB_FOCUS = 30, /* button + 1 */
     SLOT_HUB_PRESS = 31, /* OPT_A or OPT_B | (button + 1) << 8, 0 the one focused */
 };
-enum { HUB_NONE, HUB_OPENING, HUB_READY, HUB_LEAVING };
+enum { HUB_NONE, HUB_OPENING, HUB_READY, HUB_LEAVING, HUB_SELECT };
 enum { HUB_START, HUB_MISSION, HUB_CHARACTER, HUB_DUO, HUB_MEDAL, HUB_BACK };
 #define HUB_FROM_BLACK 0x10000u /* it opens from a black screen, not from a sub-screen */
 #define HUB_WAIT_MS 2000u        /* for a sub-screen to draw, or to leave after it started */
@@ -939,7 +944,8 @@ static const uint32_t hub_buttons[] = {0x12, 0x10, 0x0E, 0x0F, 0x0D};
 static int hub_left;         /* a choice was made since the main menu came up */
 static uint64_t hub_flow_ms; /* when the flow last changed state */
 static uint64_t hub_back_ms; /* when the sub-screen up started to leave, 0 */
-static int hub_picked;       /* a mission was picked in MISSION SELECT */
+static int hub_picked;       /* a mission was picked in MISSION SELECT: it + 1 */
+static int select_cards;     /* MISSION SELECT's focus is on the missions, not the levels */
 static uint32_t hub_frames, hub_moves;
 
 /* the flow's state `n`, 0 while the hub isn't up */
@@ -954,8 +960,14 @@ static uint32_t hub_focus(Context *ctx, uint32_t sub) {
     return HUB_BACK;
 }
 
+/* MISSION SELECT is up from the main menu; from DUO (the host picking for both) it's the game's */
+static int select_ours(Context *ctx) {
+    return own_menus_on() && hub_flow && mem_read32(ctx, hub_flow + 0x20) == 4 && mem_read32(ctx, hub_flow + 0x24) != 6;
+}
+
 static int hub_hides_touch(Context *ctx, uint32_t unit) {
-    return own_menus_on() && mem_read32(ctx, unit) == HUB_SUB_VTABLE;
+    uint32_t vtable = mem_read32(ctx, unit);
+    return own_menus_on() && (vtable == HUB_SUB_VTABLE || (vtable == MISSION_SUB_VTABLE && select_ours(ctx)));
 }
 
 static void hub_log(Context *ctx, const char *what, uint32_t a, uint32_t b) {
@@ -980,7 +992,7 @@ static void hub_data(Context *ctx) {
         packed |= b << i * 8;
     }
     zakuro_frontend_set(SLOT_HUB_SKILLS, packed);
-    uint32_t mission = mem_read16(ctx, missions + 0x18), level = mission >> 8, number = mission & 0xFF;
+    uint32_t mission = hub_picked ? (uint32_t)hub_picked - 1 : mem_read16(ctx, missions + 0x18), level = mission >> 8, number = mission & 0xFF;
     uint32_t won = 0, star = 0, ranks = 0xFFFFu, best[2] = {0, 0};
     for (uint32_t i = 0; i < MEDALS; i++) won += mem_read8(ctx, medals + 0x26 + i) != 0;
     if (level < sizeof first && first[level] + number < 30) {
@@ -1003,6 +1015,252 @@ static void hub_data(Context *ctx) {
     zakuro_frontend_set(SLOT_HUB_DUO, best[1]);
 }
 
+/* MISSION SELECT (approved design: mock 8_hub_flows), drawn by launcher/src/menus/hub/select.rs.
+ *
+ * The flow's state 4 (cMerceMainMissionSelectState) makes a uGUI_MissionSelectSub at its +8, whose
+ * update, vf8 0x4CCCF8, calls the step in the member pointer at +0x178 (+0x17C 0): 0x4CC798 the
+ * levels, 0x4CC884 the missions of one; none while its animations play. It keeps its state in a
+ * cMissionSelect_Union at +0x180: +0x138 what a step came to (1 Back, 2 chosen), +0x13C the chosen
+ * button's animation while it plays, +0x1A8 the level focused (-1 Back), +0x1B0 how many there are
+ * (6 once LV.EX is open), +0x1B4 the mission focused, +0x1B8 how many, +0x1E0 whether the DUO
+ * record shows and +0x1E1 whether X switches it, +0x1E3 the top screen's pictures are turning.
+ *
+ * - Open: every mission opens at a value of sProgress (*0x8D58CC) +0x18 (0x5CF0A0): LV.1-3 at 0, 1,
+ *   2; LV.4 at 3 but 4-5 at 4; LV.5 at 5 but 5-5 at 6; LV.EX at 7 but EX-9 at 8. A level closed is
+ *   dim and says ACCESS DENIED when chosen, LV.EX isn't there at all; a mission closed isn't shown.
+ * - The missions open on the one in use in its own level (sMission), on the first in the others.
+ * - Stars: a mission w/ rank B or better by anyone, SOLO or DUO (0x4E7F44); a level w/ all of its
+ *   missions starred, shown or not (0x4BBA9C).
+ * - X switches SOLO / DUO on the missions DUO can play (0x5DA66C): 1-3, 2-3, 3-5 and all of LV.4,
+ *   LV.5 and LV.EX. The orange ones (0x4BBB68: the last of LV.1-5) are something else.
+ * - The records: each of the 8 characters' rank in its first outfit / in its second, "B / -"; a row
+ *   is empty while neither is unlocked (sProgress +0x1C + character, + 8 for the second outfit).
+ *   The high score is the best of everyone, in the mode shown (0x4E80E0).
+ * - Up and down on the missions go to the next level's, A chooses, B goes back.
+ * - X switches SOLO / DUO on the missions only (0x4CB47C: +0x180 + 0x1E0, sound 0x3C). Ours does it
+ *   on the levels too, the same way; the game takes it from there, and as it goes to a mission w/o
+ *   DUO (0x4CAE70) it goes back to SOLO.
+ * - The missions w/o DUO records (0x5DA66C) can't be played in DUO: the host's MISSION START is
+ *   greyed out on them (0x4C4270, 0x4C8100, 0x4C8178, 0x4C852C) and its mission choice refuses them
+ *   (0x4CB5E4, "You cannot play this mission in Duo.").
+ *
+ * Ours gets all that in the slots below. The focus is moved as the main menu's is: the pad's
+ * directions are kept from the game, where they lead is worked out here (closed levels are passed
+ * over), and one real press from the place beside it takes the game there, w/ its sound. A press
+ * while the game still moves waits for it. */
+enum {
+    SLOT_SELECT_STATE = 32, /* level | number << 4 | in use, the same << 8 | SELECT_* */
+    SLOT_SELECT_LEVELS,     /* open, a bit each | stars << 8 | levels << 16 | missions << 24 */
+    SLOT_SELECT_STARS,      /* the missions' stars, a bit each */
+    SLOT_SELECT_OPEN,       /* the outfits unlocked, a bit each */
+    SLOT_SELECT_SOLO,       /* the ranks, 2 words: a byte a character, first outfit | second << 4, 15 none */
+    SLOT_SELECT_DUO = 38,
+    SLOT_SELECT_BEST = 40, /* the best scores, SOLO and DUO */
+    /* the launcher's request: what to focus, index + 1 | SELECT_AT_* << 8, and a press (OPT_*) << 16 */
+    SLOT_SELECT_ASK = 42,
+};
+enum { SELECT_CARDS = 0x10000, SELECT_SHOWS_DUO = 0x20000, SELECT_HAS_DUO = 0x40000 };
+enum { SELECT_AT_LEVEL = 1, SELECT_AT_MISSION, SELECT_AT_ENTER /* a mission, from the levels too */ };
+#define PROGRESS_PTR 0x008D58CCu
+
+static struct { uint32_t level, mission, press, enter, frames; } select_ask; /* index + 1 */
+
+static const uint8_t level_first[] = {0, 3, 6, 11, 16, 21}, level_missions[] = {3, 3, 5, 5, 5, 9};
+
+static uint32_t progress(Context *ctx) {
+    uint32_t at = mem_read32(ctx, PROGRESS_PTR);
+    return at ? mem_read32(ctx, at + 0x18) : 0;
+}
+
+static int level_open(Context *ctx, uint32_t level) {
+    static const uint8_t opens[] = {0, 1, 2, 3, 5, 7};
+    return level < 6 && progress(ctx) >= opens[level];
+}
+
+/* the missions shown in a level: without its last while that's closed */
+static uint32_t level_shows(Context *ctx, uint32_t level) {
+    static const uint8_t but_one[] = {0, 0, 0, 3, 5, 7};
+    return level_missions[level] - (but_one[level] && progress(ctx) == but_one[level]);
+}
+
+/* whether a mission is played in DUO, as 0x5DA66C */
+static int mission_duo(uint32_t level, uint32_t number) {
+    return level < 6 && (level > 2 || number == level_missions[level] - 1u);
+}
+
+static int mission_star(Context *ctx, uint32_t save, uint32_t n) {
+    for (uint32_t i = 0; i < 32; i++) if (mem_read8(ctx, save + 0x60 + i * 0x1E + n) <= 3) return 1;
+    return 0;
+}
+
+/* the mission whose details show, level << 8 | number: on the levels the one in use, or the
+ * level's first; sub: the game's screen, 0 before it's there */
+static uint32_t select_shown(Context *ctx, uint32_t sub) {
+    uint32_t used = mem_read16(ctx, mem_read32(ctx, MISSION_PTR) + 0x18), level = used >> 8, number = used & 0xFF;
+    uint32_t at = sub ? mem_read32(ctx, sub + 0x328) : 6;
+    if (at < 6) {
+        if (at != level) number = 0;
+        level = at;
+        uint32_t focus = mem_read32(ctx, sub + 0x334);
+        if (select_cards && mem_read32(ctx, sub + 0x178) == 0x004CC884u && focus < 9) number = focus;
+    }
+    return level << 8 | number;
+}
+
+static void select_data(Context *ctx, uint32_t sub) {
+    uint32_t save = mem_read32(ctx, SAVE_PTR), missions = mem_read32(ctx, MISSION_PTR), unlocks = mem_read32(ctx, PROGRESS_PTR);
+    if (!save || !missions || !unlocks) return;
+    uint32_t used = mem_read16(ctx, missions + 0x18), shows = select_shown(ctx, sub), level = shows >> 8, number = shows & 0xFF;
+    uint32_t flags = sub && select_cards ? SELECT_CARDS : 0;
+    if (level > 5 || number >= level_missions[level]) return;
+    uint32_t n = level_first[level] + number;
+    if (mission_duo(level, number)) flags |= SELECT_HAS_DUO | (sub && mem_read8(ctx, sub + 0x360) ? SELECT_SHOWS_DUO : 0);
+    uint32_t open = 0, level_stars = 0, stars = 0, outfits = 0, shown = level_shows(ctx, level);
+    for (uint32_t i = 0; i < 6; i++) {
+        open |= (uint32_t)level_open(ctx, i) << i;
+        uint32_t all = 1;
+        for (uint32_t m = 0; m < level_missions[i]; m++) {
+            uint32_t star = (uint32_t)mission_star(ctx, save, level_first[i] + m);
+            all &= star;
+            if (i == level) stars |= star << m;
+        }
+        level_stars |= all << i;
+    }
+    for (uint32_t i = 0; i < 16; i++) outfits |= (uint32_t)(mem_read8(ctx, unlocks + 0x1C + i) != 0) << i;
+    for (uint32_t mode = 0; mode < 2; mode++) {
+        uint32_t ranks[2] = {0, 0}, best = 0;
+        for (uint32_t c = 0; c < 16; c++) {
+            uint32_t rank = mem_read8(ctx, save + 0x60 + mode * 0x1E0 + c * 0x1E + n);
+            uint32_t score = mem_read32(ctx, save + 0x420 + mode * 0x780 + c * 0x78 + n * 4);
+            uint32_t who = c & 7;
+            ranks[who >> 2] |= (rank < 6 ? rank : 15) << ((who & 3) * 8 + (c >> 3) * 4);
+            if (score > best) best = score;
+        }
+        zakuro_frontend_set(SLOT_SELECT_SOLO + mode * 2, ranks[0]);
+        zakuro_frontend_set(SLOT_SELECT_SOLO + mode * 2 + 1, ranks[1]);
+        zakuro_frontend_set(SLOT_SELECT_BEST + mode, best);
+    }
+    zakuro_frontend_set(SLOT_SELECT_LEVELS, open | level_stars << 8 | (level_open(ctx, 5) ? 6u : 5u) << 16 | shown << 24);
+    zakuro_frontend_set(SLOT_SELECT_STARS, stars);
+    zakuro_frontend_set(SLOT_SELECT_OPEN, outfits);
+    zakuro_frontend_set(SLOT_SELECT_STATE, level | number << 4 | (used >> 8 & 15) << 8 | (used & 15) << 12 | flags);
+}
+
+/* the next open level from one, over the closed ones and round the ends */
+static uint32_t next_level(Context *ctx, uint32_t from, uint32_t step) {
+    uint32_t to = from;
+    do to = (to + step) % 6;
+    while (to != from && !level_open(ctx, to));
+    return to;
+}
+
+/* before the screen's update: the pad and the launcher's requests, made the game's presses;
+ * whether SOLO / DUO was switched here, which wants its sound */
+static int select_input(Context *ctx, uint32_t sub) {
+    uint32_t pad = mem_read32(ctx, PAD_PTR), ask = zakuro_frontend_take(SLOT_SELECT_ASK);
+    if (!pad) return 0;
+    uint32_t repeat = mem_read32(ctx, pad + 0xA0), pressed = mem_read32(ctx, pad + 0x94);
+    mem_write32(ctx, pad + 0xA0, repeat & 0x0FFFFFFFu);
+    mem_write32(ctx, pad + 0x94, pressed & ~(PAD_A | PAD_B | PAD_X));
+    if (hub_picked || hub_back_ms) return 0;
+    uint32_t step = mem_read32(ctx, sub + 0x17C) ? 0 : mem_read32(ctx, sub + 0x178);
+    int cards = step == 0x004CC884u, levels = step == 0x004CC798u;
+    uint32_t level = mem_read32(ctx, sub + 0x328), mission = mem_read32(ctx, sub + 0x334), count = mem_read32(ctx, sub + 0x338);
+    uint32_t shows = select_shown(ctx, sub);
+    int duo = mission_duo(shows >> 8, shows & 0xFF);
+    /* on the levels nothing of the game's puts it back */
+    if (levels && !duo) mem_write8(ctx, sub + 0x360, 0);
+    uint32_t press = pressed & PAD_A ? OPT_A : pressed & PAD_B ? OPT_B : pressed & PAD_X ? OPT_X : 0;
+    /* from where the last request leads, so quick presses add up */
+    uint32_t at_level = select_ask.level ? select_ask.level - 1 : level, at_mission = select_ask.mission ? select_ask.mission - 1 : mission;
+    if (repeat & (PAD_UP_REPEAT | PAD_DOWN_REPEAT) && (levels || cards) && at_level < 6) {
+        uint32_t to = next_level(ctx, at_level, repeat & PAD_UP_REPEAT ? 5 : 1);
+        if (to != at_level) select_ask.level = to + 1, select_ask.mission = select_ask.press = select_ask.frames = 0;
+    } else if (repeat & (PAD_LEFT_REPEAT | PAD_RIGHT_REPEAT) && cards && at_mission < count) {
+        select_ask.mission = (at_mission + (repeat & PAD_LEFT_REPEAT ? count - 1 : 1)) % count + 1;
+        select_ask.press = select_ask.frames = 0;
+    }
+    if (ask) {
+        uint32_t index = ask & 0xFF, at = ask >> 8 & 0xFF;
+        if (at == SELECT_AT_LEVEL) select_ask.level = index, select_ask.mission = 0;
+        if (at >= SELECT_AT_MISSION) select_ask.mission = index, select_ask.enter = at == SELECT_AT_ENTER;
+        select_ask.press = ask >> 16, select_ask.frames = 0;
+    }
+    if (press) select_ask.press = press, select_ask.frames = 0;
+    if (!select_ask.level && !select_ask.mission && !select_ask.press) return 0;
+    if (++select_ask.frames > MOUSE_GIVE_UP) {
+        memset(&select_ask, 0, sizeof select_ask);
+        return 0;
+    }
+    if ((!levels && !cards) || mem_read32(ctx, sub + 0x180 + 0x13C) || (cards && mem_read8(ctx, sub + 0x180 + 0x1E3))) return 0;
+    uint32_t way = 0, push = 0;
+    if (select_ask.level) {
+        uint32_t to = select_ask.level - 1;
+        select_ask.level = 0;
+        if (to != level && level_open(ctx, to)) {
+            mem_write32(ctx, sub + 0x328, to ? to - 1 : 1);
+            way = to ? PAD_DOWN_REPEAT : PAD_UP_REPEAT;
+        }
+    }
+    if (!way && select_ask.mission) {
+        uint32_t to = select_ask.mission - 1;
+        if (levels) { /* to the missions first */
+            if (select_ask.enter && to < level_shows(ctx, level)) push = PAD_A;
+            else select_ask.mission = 0;
+        } else {
+            select_ask.mission = 0;
+            if (to != mission && to < count) {
+                mem_write32(ctx, sub + 0x334, to ? to - 1 : 1);
+                way = to ? PAD_RIGHT_REPEAT : PAD_LEFT_REPEAT;
+            }
+        }
+    }
+    if (!way && !push && levels && select_ask.press == OPT_X) {
+        select_ask.press = 0;
+        if (!duo) return 0;
+        mem_write8(ctx, sub + 0x360, !mem_read8(ctx, sub + 0x360));
+        hub_log(ctx, "solo / duo", mem_read8(ctx, sub + 0x360), shows);
+        return 1;
+    }
+    if (!way && !push && select_ask.press) {
+        push = select_ask.press == OPT_A ? PAD_A : select_ask.press == OPT_B ? PAD_B : PAD_X;
+        select_ask.press = 0;
+    }
+    if (way) mem_write32(ctx, pad + 0xA0, mem_read32(ctx, pad + 0xA0) | way);
+    if (push) mem_write32(ctx, pad + 0x94, mem_read32(ctx, pad + 0x94) | push);
+    hub_log(ctx, "select", way >> 28 | push >> 8, level << 8 | mission);
+    return 0;
+}
+
+/* As the main menu opens after a mission that opened a level, 0x4C1A80 has uGUI_CutIn (*0x8B5C58,
+ * the message box of the hub) say "Access to Mission Level 3 has been granted." (0x4BAE38, message
+ * 763-766 for LV.2-5, 761 for LV.EX; of several, the last one called stays), and the menu waits for
+ * an A or a B to close it. Ours covers that box, so the launcher draws the message. +0x175 isn't 0
+ * from then on, +0x177 is 1 once it closed, the animation +0x188 -> +0xC is 2 while it closes.
+ * The launcher's clicks go into the pad right before the box reads it: from the frame's start
+ * (aim_game_frame) they are lost, the pad is read after that. */
+#define CUTIN_PTR 0x008B5C58u
+enum { SLOT_HUB_NOTICE = 43 /* the level + 1, 0 none */, SLOT_HUB_NOTICE_CLOSE = 44 };
+static uint32_t notice_level;
+RECOMP_OVERRIDE(0x004BAE38) { /* uGUI_CutIn: a message with one button (box, message, sound) */
+    uint32_t message = ctx->r[1];
+    notice_level = message >= 763 && message <= 766 ? message - 761 : message == 761 ? 6 : 0;
+    TAIL_CALL(RECOMP_ORIGINAL(0x004BAE38));
+}
+
+RECOMP_OVERRIDE(0x004BB25C) { /* uGUI_CutIn::vf8 */
+    uint32_t pad = mem_read32(ctx, PAD_PTR);
+    if (zakuro_frontend_take(SLOT_HUB_NOTICE_CLOSE) && notice_level && pad) mem_write32(ctx, pad + 0x94, mem_read32(ctx, pad + 0x94) | PAD_A);
+    TAIL_CALL(RECOMP_ORIGINAL(0x004BB25C));
+}
+
+static void hub_notice_frame(Context *ctx) {
+    uint32_t box = own_menus_on() && hub_flow && mem_read32(ctx, hub_flow + 0x20) == 1 ? mem_read32(ctx, CUTIN_PTR) : 0;
+    uint32_t anim = box ? mem_read32(ctx, box + 0x188) : 0;
+    int up = anim && mem_read8(ctx, box + 0x175) == 1 && !mem_read8(ctx, box + 0x177) && mem_read32(ctx, anim + 0xC) != 2;
+    zakuro_frontend_set(SLOT_HUB_NOTICE, up ? notice_level : 0);
+}
+
 /* what of it shows, each time the top screen updates */
 static void hub_show(Context *ctx) {
     static uint32_t last, last_top;
@@ -1017,11 +1275,14 @@ static void hub_show(Context *ctx) {
         uint32_t state = sub ? mem_read32(ctx, sub + 0x178) : 0;
         if (sub) focus = hub_focus(ctx, sub);
         if (step >= 2 || (sub && mem_read32(ctx, sub + 0x188)) || state >= 5 || focus == HUB_BACK) hub_left = 1;
-        phase = hub_left ? HUB_LEAVING : step == 1 && state == 4 ? HUB_READY : HUB_OPENING;
-    } else if (up >= 4 && up <= 7) {
-        static const uint8_t opened_by[] = {HUB_MISSION, HUB_CHARACTER, HUB_DUO, HUB_MEDAL};
-        focus = opened_by[up - 4];
-        if ((up == 4 && last_top == 5 && !top && hub_picked) || (up == 5 && last_top == 2 && !top && !mem_read8(ctx, top_unit + 0x188)) || (up == 7 && last_top == 6 && !top)) hub_back_ms = now;
+        phase = hub_left ? focus == HUB_MISSION ? HUB_SELECT : HUB_LEAVING : step == 1 && state == 4 ? HUB_READY : HUB_OPENING;
+    } else if (select_ours(ctx)) {
+        focus = HUB_MISSION;
+        phase = hub_picked || hub_back_ms ? HUB_OPENING : HUB_SELECT;
+    } else if (up >= 5 && up <= 7) {
+        static const uint8_t opened_by[] = {HUB_CHARACTER, HUB_DUO, HUB_MEDAL};
+        focus = opened_by[up - 5];
+        if ((up == 5 && last_top == 2 && !top && !mem_read8(ctx, top_unit + 0x188)) || (up == 7 && last_top == 6 && !top)) hub_back_ms = now;
         if (hub_back_ms && now - hub_back_ms < HUB_WAIT_MS) phase = HUB_OPENING;
         else if (!hub_sub_drawn && now - hub_flow_ms < HUB_WAIT_MS) phase = HUB_LEAVING;
     }
@@ -1030,7 +1291,10 @@ static void hub_show(Context *ctx) {
     if (value != last) hub_log(ctx, "shows", value, up);
     last = value;
     hub_data(ctx); /* in the sub-screens too: the launcher gets the pictures ready */
-    if (up == 1) zakuro_menu_input_mark(0);
+    if (up == 1 || select_ours(ctx)) {
+        select_data(ctx, up == 1 ? 0 : mem_read32(ctx, hub_state(ctx, 4) + 8));
+        zakuro_menu_input_mark(0);
+    }
     zakuro_frontend_set(SLOT_HUB_STATE, value);
     zakuro_frontend_set(SLOT_HUB_SHOWN, ++hub_frames);
 }
@@ -1079,6 +1343,12 @@ RECOMP_OVERRIDE(0x004C1C20) { /* uGUI_MainMenuSub::vf8, its update */
     TAIL_CALL(RECOMP_ORIGINAL(0x004C1C20));
 }
 
+RECOMP_OVERRIDE(0x004CCCF8) { /* uGUI_MissionSelectSub::vf8, its update */
+    if (sound_call.at == 0x004CCCF8u) sound_call_back(ctx); /* the host had taken over, see sound_call */
+    else if (select_ours(ctx) && select_input(ctx, ctx->r[0]) && mem_read32(ctx, SOUND_PTR) && unit_sound(ctx, 0x004CCCF8u, ctx->r[0], 0x3C) == RECOMP_STOPPED) return RECOMP_STOPPED;
+    TAIL_CALL(RECOMP_ORIGINAL(0x004CCCF8));
+}
+
 RECOMP_OVERRIDE(0x004CA6B0) { /* uGUI_MainMenuMain::vf8, its update */
     if (own_menus_on()) hub_show(ctx);
     TAIL_CALL(RECOMP_ORIGINAL(0x004CA6B0));
@@ -1088,7 +1358,8 @@ RECOMP_OVERRIDE(0x004E4994) { /* a flow changes state (the flow, the state) */
     uint32_t states = mem_read32(ctx, ctx->r[0] + 0x18), first = states ? mem_read32(ctx, states + 4) : 0;
     if (first && mem_read32(ctx, first) == HUB_STATE_VTABLE) {
         hub_log(ctx, "flow", mem_read32(ctx, ctx->r[0] + 0x20), ctx->r[1]);
-        hub_left = hub_sub_drawn = hub_picked = 0;
+        hub_left = hub_sub_drawn = hub_picked = select_cards = 0;
+        memset(&select_ask, 0, sizeof select_ask);
         hub_back_ms = 0;
         hub_flow_ms = now_ms();
         hub_flow = ctx->r[1] == 2 ? 0 : ctx->r[0];
@@ -1112,7 +1383,11 @@ RECOMP_OVERRIDE(0x005AC1D8) {
         fflush(dump_log);
     }
     switch (ctx->r[14]) { /* a hub sub-screen starts to leave, see the hub's notes */
-    case 0x004CB630: case 0x004CB688: hub_picked = ctx->r[1] == 9; /* 4: denied */ break;
+    case 0x004CB688: /* owner: the screen's cMissionSelect_Union */
+        hub_picked = 1 + (int)(mem_read32(ctx, ctx->r[2] + 0x1A8) << 8 | mem_read32(ctx, ctx->r[2] + 0x1B4));
+        break;
+    case 0x004CAE1C: select_cards = 1; break; /* a level chosen */
+    case 0x004CB544: select_cards = 0; break; /* back to the levels */
     case 0x004CAD3C: case 0x004C4FA8: hub_back_ms = now_ms(); break;
     case 0x004AF8E0: case 0x004AF9E0: continue_answered = 1; /* "Continue?", by itself or by the player */
     }

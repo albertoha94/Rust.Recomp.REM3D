@@ -6,9 +6,10 @@ use zakuro::egui::{self, Color32, Pos2, Shape, Stroke, TextureHandle};
 
 use super::super::{rgba, Align, Canvas, FontTex, Textures, ACCENT, ACCENT_HI, BLACK, CORNER, INK, PLATE, PT, WHITE};
 use super::art::{Pictures, PEOPLE};
+use super::select::Panel;
 use super::{Button, Texts, View, RANKS};
 
-type Point = [f32; 2];
+pub(super) type Point = [f32; 2];
 
 /// how far the split line leans: x a y
 const LEAN: f32 = 0.1564;
@@ -117,9 +118,12 @@ fn towards([ax, ay]: Point, [bx, by]: Point, along: f32) -> Point {
 }
 
 /// the game's plate shape: the top left and bottom right corners cut 26 off
-fn cut([a, b, c, d]: [Point; 4]) -> Vec<Point> {
-    const CUT: f32 = 26.0;
-    vec![towards(a, b, CUT), b, towards(c, b, CUT), towards(c, d, CUT), d, towards(a, d, CUT)]
+fn cut(corners: [Point; 4]) -> Vec<Point> {
+    cut_by(corners, 26.0)
+}
+
+pub(super) fn cut_by([a, b, c, d]: [Point; 4], by: f32) -> Vec<Point> {
+    vec![towards(a, b, by), b, towards(c, b, by), towards(c, d, by), d, towards(a, d, by)]
 }
 
 /// a convex outline pushed outwards
@@ -159,7 +163,7 @@ fn band(points: &[Point], top: f32, bottom: f32) -> Vec<Point> {
     clip(&clip(points, &|y| y >= top, top), &|y| y <= bottom, bottom)
 }
 
-fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+pub(super) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let c = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t.clamp(0.0, 1.0)).round() as u8;
     Color32::from_rgba_premultiplied(c(a.r(), b.r()), c(a.g(), b.g()), c(a.b(), b.b()), c(a.a(), b.a()))
 }
@@ -170,9 +174,15 @@ impl Canvas {
         Canvas { painter: self.painter.clone(), origin: Pos2::new(self.origin.x + dx * self.k, self.origin.y), k: self.k }
     }
 
+    pub(super) fn shifted(&self, dx: f32, dy: f32) -> Canvas {
+        let mut canvas = self.moved(dx);
+        canvas.origin.y += dy * canvas.k;
+        canvas
+    }
+
     /// a convex outline filled top to bottom thru the colours at `stops`, w/ a picture over its
     /// place if there is one
-    fn shade(&self, points: &[Point], stops: &[(f32, Color32)], picture: Option<(&TextureHandle, [f32; 4])>) {
+    pub(super) fn shade(&self, points: &[Point], stops: &[(f32, Color32)], picture: Option<(&TextureHandle, [f32; 4])>) {
         let mut mesh = picture.map_or_else(egui::Mesh::default, |(texture, _)| egui::Mesh::with_texture(texture.id()));
         let mut add = |top: f32, bottom: f32, from: Color32, to: Color32| {
             let part = band(points, top, bottom);
@@ -200,7 +210,7 @@ impl Canvas {
         }
     }
 
-    fn outline(&self, points: &[Point], width: f32, colour: Color32) {
+    pub(super) fn outline(&self, points: &[Point], width: f32, colour: Color32) {
         let points = points.iter().map(|&[x, y]| self.pos(x, y)).collect();
         self.painter.add(Shape::closed_line(points, Stroke::new(width * self.k, colour)));
     }
@@ -211,7 +221,7 @@ impl Canvas {
     }
 
     /// handoff 1's selection box, following an outline
-    fn selection(&self, points: &[Point]) {
+    pub(super) fn selection(&self, points: &[Point]) {
         for (out, width, colour, alpha) in [
             (2.5, 1.0, PLATE, 0.55),
             (4.5, 1.0, ACCENT, 0.10),
@@ -231,7 +241,7 @@ impl Canvas {
     }
 
     /// text w/ its shadow; its width
-    fn say(&self, font: &FontTex, text: &str, x: f32, y: f32, scale: f32, colour: Color32) -> f32 {
+    pub(super) fn say(&self, font: &FontTex, text: &str, x: f32, y: f32, scale: f32, colour: Color32) -> f32 {
         self.text(font, text, x, y, scale, colour, Align::Left, true, false)
     }
 
@@ -241,8 +251,9 @@ impl Canvas {
     }
 }
 
-/// what's under it all: the chosen stage, blurred and orange, darkened, and the game's wireframe
-pub(super) fn backdrop(canvas: &Canvas, pictures: &Pictures) {
+/// what's under it all: the chosen stage, blurred and orange, darkened, and the game's wireframe;
+/// over: stages covering it so far (MISSION SELECT)
+pub(super) fn backdrop(canvas: &Canvas, pictures: &Pictures, over: &[(TextureHandle, f32)]) {
     let screen = canvas.painter.ctx().content_rect();
     let (min, max) = (canvas.unit(screen.min), canvas.unit(screen.max));
     let (x, y, w, h) = (min.x, min.y, max.x - min.x, max.y - min.y);
@@ -252,10 +263,37 @@ pub(super) fn backdrop(canvas: &Canvas, pictures: &Pictures) {
     };
     canvas.fill(x, y, w, h, rgba([5, 2, 1], 1.0));
     whole(&pictures.back, Color32::from_white_alpha(140));
+    for (back, opacity) in over {
+        // what it covers goes as it comes, the dark under both stays
+        canvas.faded(*opacity).fill(x, y, w, h, rgba([5, 2, 1], 1.0));
+        whole(back, Color32::from_white_alpha((140.0 * opacity).round() as u8));
+    }
     let all = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
     canvas.shade(&all, &[(y, rgba(BLACK, 0.25)), (y + h * 0.4, rgba(BLACK, 0.1)), (y + h, rgba(BLACK, 0.65))], None);
     // additive, 80 %
     whole(&pictures.wireframe, Color32::from_rgba_premultiplied(204, 204, 204, 0));
+}
+
+/// a message's lines: the level ones broken alike, "Access to Mission Level 3" / "has been
+/// granted.", where the game's text does so for LV.EX alone
+fn message_lines(text: &str) -> Vec<String> {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match text.split_once(" has been ") {
+        Some((first, rest)) => vec![first.to_owned(), format!("has been {rest}")],
+        None => vec![text],
+    }
+}
+
+/// a message in the middle, the DEFAULT dialog's look w/o its title and buttons
+pub(super) fn message(canvas: &Canvas, layout: &Layout, textures: &Textures, text: &str) {
+    let lines = message_lines(text);
+    let (w, h) = (1120.0, 212.0 + lines.len() as f32 * 54.0);
+    let (middle, y) = (layout.w / 2.0, (layout.h - h) / 2.0 - 20.0);
+    canvas.fill(middle - w / 2.0, y, w, h, rgba([8, 4, 1], 0.95));
+    canvas.fill(middle - w / 2.0, y + h - 3.0, w, 3.0, rgba(ACCENT, 1.0));
+    for (i, line) in lines.iter().enumerate() {
+        canvas.text(&textures.eng, line, middle, y + 100.0 + i as f32 * 54.0, 3.0, rgba(WHITE, 1.0), Align::Center, true, false);
+    }
 }
 
 /// the split line by itself, while the halves part (START MISSION) or come together
@@ -352,34 +390,61 @@ impl Scene<'_> {
     /// the left side: the four panels
     pub(super) fn panels(&self, canvas: &Canvas) {
         self.mission(canvas);
-        self.start(canvas);
-        self.low(canvas, Button::Duo);
-        self.low(canvas, Button::Medal);
+        self.low_panels(canvas);
         if self.focus != Button::Character {
             canvas.selection(&self.layout.panel(self.focus));
         }
     }
 
+    /// the panels under MISSION SELECT's
+    pub(super) fn low_panels(&self, canvas: &Canvas) {
+        self.start(canvas);
+        self.low(canvas, Button::Duo);
+        self.low(canvas, Button::Medal);
+    }
+
     /// a panel's plate and border
     fn plate(&self, canvas: &Canvas, button: Button) {
         let points = self.layout.panel(button);
+        let (colours, border) = self.plate_colours(button);
+        canvas.shade(&points, &[(points[0][1], colours[0]), (points[4][1], colours[1])], None);
+        canvas.outline(&points, 3.0, rgba(ACCENT, border));
+    }
+
+    /// its top and bottom colours, and how strong its border is
+    fn plate_colours(&self, button: Button) -> ([Color32; 2], f32) {
         let heat = self.heat[button as usize];
-        let (top, bottom) = (points[0][1], points[4][1]);
         let colours = [mix(rgba([34, 17, 9], 0.88), rgba([190, 84, 14], 0.88), heat), mix(rgba([12, 6, 3], 0.92), rgba([96, 34, 6], 0.9), heat)];
-        canvas.shade(&points, &[(top, colours[0]), (bottom, colours[1])], None);
-        canvas.outline(&points, 3.0, rgba(ACCENT, 0.38 + 0.52 * heat));
+        (colours, 0.38 + 0.52 * heat)
+    }
+
+    /// MISSION SELECT's panel and picture, for its screen to grow from
+    pub(super) fn mission_panel(&self) -> Panel {
+        let (colours, border) = self.plate_colours(Button::Mission);
+        Panel { points: self.layout.panel(Button::Mission), colours, border, picture: self.mission_picture() }
+    }
+
+    fn mission_picture(&self) -> [f32; 4] {
+        [92.0, 142.0 + self.layout.y / 4.0, 450.0, 210.0]
     }
 
     fn mission(&self, canvas: &Canvas) {
+        self.plate(canvas, Button::Mission);
+        let heat = self.heat[Button::Mission as usize];
+        let [x, y, w, h] = self.mission_picture();
+        let [pw, ph] = self.pictures.stage.size().map(|v| v as f32);
+        canvas.part(&self.pictures.stage, [0.0, 0.0, pw, ph], x, y, w, h, Color32::WHITE);
+        canvas.outline(&[[x, y], [x + w, y], [x + w, y + h], [x, y + h]], 3.0, rgba(ACCENT, 0.55 + 0.4 * heat));
+        self.mission_texts(canvas);
+    }
+
+    /// what's in its panel but the picture
+    pub(super) fn mission_texts(&self, canvas: &Canvas) {
         let (layout, textures, texts) = (&self.layout, self.textures, self.texts);
         let heat = self.heat[Button::Mission as usize];
         let (white, orange) = (rgba(WHITE, 1.0), rgba(ACCENT_HI, 1.0));
-        self.plate(canvas, Button::Mission);
         canvas.say(&textures.opt, &texts.mission_select, 92.0, 74.0, 3.0, mix(orange, white, heat));
-        let y = 142.0 + layout.y / 4.0;
-        let [pw, ph] = self.pictures.stage.size().map(|v| v as f32);
-        canvas.part(&self.pictures.stage, [0.0, 0.0, pw, ph], 92.0, y, 450.0, 210.0, Color32::WHITE);
-        canvas.outline(&[[92.0, y], [542.0, y], [542.0, y + 210.0], [92.0, y + 210.0]], 3.0, rgba(ACCENT, 0.55 + 0.4 * heat));
+        let [_, y, _, _] = self.mission_picture();
         canvas.say(&textures.opt, &texts.level, 580.0, y + 4.0, 4.0, white);
         let w = canvas.say(&textures.opt, &texts.mission, 580.0, y + 86.0, 7.0, white);
         if self.view.star {
@@ -452,7 +517,7 @@ impl Scene<'_> {
 }
 
 /// the game's star for a cleared mission, as a shape
-fn star(canvas: &Canvas, x: f32, y: f32, size: f32) {
+pub(super) fn star(canvas: &Canvas, x: f32, y: f32, size: f32) {
     let centre = [x + size / 2.0, y + size / 2.0];
     let points: Vec<Point> = (0..10)
         .map(|i| {
@@ -530,5 +595,14 @@ mod tests {
     fn an_outline_grows_evenly() {
         near(&outwards(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]], 2.0), &[[-2.0, -2.0], [12.0, -2.0], [12.0, 12.0], [-2.0, 12.0]]);
         near(&band(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]], 2.0, 5.0), &[[10.0, 2.0], [10.0, 5.0], [0.0, 5.0], [0.0, 2.0]]);
+    }
+
+    #[test]
+    fn the_level_messages_break_alike() {
+        for text in ["Access to Mission Level 3 has \r\nbeen granted.", "Access to Mission Level EX\r\nhas been granted."] {
+            let lines = message_lines(text);
+            assert!(lines[0].starts_with("Access to Mission Level ") && !lines[0].contains("has"));
+            assert_eq!(lines[1..], ["has been granted."]);
+        }
     }
 }

@@ -189,10 +189,13 @@ static int play_set_up;
 static unsigned game_frame, last_key = 0xFFFFFFFFu, quiet_reads = PLAY_FRESH + 1;
 /* for the controller's A and B (menu_buttons_frame): in play, start pages too, until the game stops
  * taking the pad (pause, time up, results). The player's step stopping alone doesn't end it, so
- * the buttons can't change under a scene in the mission; PLAY_LOST only if no end is ever seen */
+ * the buttons can't change under a scene in the mission; PLAY_LOST only if no end is ever seen.
+ * After CONTINUE? / results the step runs 4 frames more w/ the pad taken, on the way to the hub and
+ * its save notices: play that only began (PLAY_BRIEF) ends w/ the step */
 #define PLAY_LOST 300 /* game frames */
+#define PLAY_BRIEF 30
 static int playing;
-static unsigned unstepped;
+static unsigned unstepped, stepped; /* since the step stopped; frames it ran since playing began */
 static int pad_taken; /* the pad was taken since the step began running: past the start pages */
 void aim_game_frame(Context *ctx) {
     if (!play_set_up) {
@@ -211,8 +214,8 @@ void aim_game_frame(Context *ctx) {
     else if (takes) pad_taken = 1;
     int in_play = stepping && (takes || !pad_taken);
     zakuro_pointer_hold(in_play);
-    if (in_play) playing = 1, unstepped = 0;
-    else if (!takes || ++unstepped > PLAY_LOST) playing = 0;
+    if (in_play) stepped = playing ? stepped + 1 : 1, playing = 1, unstepped = 0;
+    else if (!takes || ++unstepped > PLAY_LOST || stepped < PLAY_BRIEF) playing = 0;
     menu_buttons_frame(!playing);
     continue_frame(ctx);
     pause_frame(ctx);
