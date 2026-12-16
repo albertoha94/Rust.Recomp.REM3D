@@ -7,9 +7,10 @@
  * unit that drew objects on the touch screen (widescreen.c tells), except
  * while the mission's own touch-screen HUD (uGUI_CockpitSub) draws: its
  * minimap and skills are on the top screen already (single_screen.c), and the
- * parts drawn with it aren't menus. It keeps drawing under the pause menu
- * (uPauseSubMerce), which comes up all the same. REM3D_TOUCH_LOG=<file> logs
- * which units asked.
+ * parts drawn with it aren't menus. It keeps drawing under the mission's own
+ * menus (mission_menus below: the pause and "Continue?", after time up or the
+ * player's death), which come up all the same. REM3D_TOUCH_LOG=<file> logs
+ * which units asked, and which were kept down.
  *
  * Save notices: "Data has been loaded." and the like sit on the top screen
  * waiting for A or a touch with nothing saying so. uSaveDataManager::vf8
@@ -35,23 +36,142 @@ static uint64_t now_ms(void) { return (uint64_t)time(NULL) * 1000; }
 
 /* zakuro, see crates/zakuro/src/lib.rs */
 void zakuro_touch_popup_mark(void);
+void zakuro_touch_popup_level(float level);
 void zakuro_frontend_set(uint32_t slot, uint32_t value);
 void zakuro_menu_input_mark(uint32_t flags);
+void zakuro_menu_buttons(int in_menu);
 uint32_t zakuro_frontend_take(uint32_t slot);
 uint32_t zakuro_frontend_get(uint32_t slot);
 
 static int title_hides_touch(Context *ctx, uint32_t unit);
 static int option_hides_touch(Context *ctx, uint32_t unit);
 static void option_drawn(Context *ctx, uint32_t unit);
+static int hub_hides_touch(Context *ctx, uint32_t unit);
+static int hub_sub_drawn; /* a touch screen of the game's drew since the hub's flow last changed */
 #define TITLE_VTABLE 0x0087B4A4u /* uTitleMerce */
 #define OPTION_VTABLE 0x0087BB38u /* uOptionSubMerce, the options */
+#define HUB_SUB_VTABLE 0x0087C6A4u /* uGUI_MainMenuSub, the hub's main menu */
+#define HUB_MAIN_VTABLE 0x0087DB88u /* uGUI_MainMenuMain, the hub's top screen */
 
-#define PAUSE_SUB_VTABLE 0x0087B648u   /* uPauseSubMerce, the pause menu's touch screen */
+/* the menus the mission's HUD keeps drawing under */
+#define PAUSE_SUB_VTABLE 0x0087B648u /* uPauseSubMerce, its entries on the touch screen */
+#define PAUSE_MAIN_VTABLE 0x0087BC08u /* uPauseMainMerce, its band and the dark behind both */
+#define CONTINUE_VTABLE 0x0087B574u /* uGUI_Continue, "Continue?" (id_merce/13_dead/continue.gui) */
+static const uint32_t mission_menus[] = {PAUSE_SUB_VTABLE, CONTINUE_VTABLE};
 /* the mission's touch-screen HUD: uGUI_CockpitSub, its map and map icons */
 static const uint32_t cockpit[] = {0x0087B994u, 0x0087B7ECu, 0x0087B8C0u};
 #define COCKPIT_QUIET_MS 250u          /* how long after it last drew menus count again */
 
+/* play's other units: the cut-ins, uGUI_CockpitMain, its scope, item parts and mission text. None
+ * was seen to draw on the touch screen; if one does it's still play, the HUD's copies stay */
+static const uint32_t cockpit_main[] = {0x0087C204u, 0x0087BCDCu, 0x0087BDB0u, 0x0087BE84u, 0x0087BF58u, 0x0087C02Cu};
+
 static uint64_t cockpit_ms;
+
+void rem3d_hud_covered(void); /* single_screen.c */
+int rem3d_hud_pieces_gone(void);
+
+/* The pause (the user, 2026-12-15: its menus fade, never pop). The game wipes it over the touch
+ * screen's HUD and off it again, which showed the bright weapon grid over the mission both times,
+ * and between it and the options the popup went away. So the popup has a level here
+ * (zakuro_touch_popup_level, its dimming with it) while uPauseMainMerce draws, the options
+ * included: it fades in once the HUD's copies on the top screen are gone, and out from the press
+ * that closes the pause (+0x18A, set by all of them: back, RESUME, RESTART, QUIT), done before the
+ * mission steps again some 14 frames later. Meanwhile the HUD isn't drawn on the touch screen,
+ * nor the game's options under ours. In game frames. */
+#define PAUSE_FADE 10
+#define PAUSE_IDLE 2  /* not drawn for this long: gone */
+#define PAUSE_BLANK 2 /* the picture without the HUD is on screen */
+static uint32_t pause_unit;
+static int pause_idle = PAUSE_IDLE, pause_blank; /* frames since it drew, since the HUD is left out */
+static float pause_level;
+
+static int pause_up(void) { return pause_idle < PAUSE_IDLE || pause_level > 0.0f; }
+
+void pause_frame(Context *ctx) {
+    if (!pause_up()) return;
+    int open = pause_idle < PAUSE_IDLE && !mem_read8(ctx, pause_unit + 0x18A) && mem_read8(ctx, pause_unit + 0x189) < 2;
+    if (pause_idle < PAUSE_IDLE) pause_idle++;
+    if (!rem3d_hud_pieces_gone()) pause_blank = 0;
+    else if (pause_blank < PAUSE_BLANK) pause_blank++;
+    if (!open) pause_level -= 1.0f / PAUSE_FADE;
+    else if (pause_blank >= PAUSE_BLANK) pause_level += 1.0f / PAUSE_FADE;
+    pause_level = pause_level < 0.001f ? 0.0f : pause_level > 1.0f ? 1.0f : pause_level;
+    zakuro_touch_popup_level(pause_level);
+    if (pause_level > 0.0f) zakuro_touch_popup_mark();
+    rem3d_hud_covered();
+}
+
+/* widescreen.c: a unit about to draw on the touch screen that shouldn't be seen there */
+int rem3d_touch_skips(Context *ctx, uint32_t unit) {
+    uint32_t vtable = mem_read32(ctx, unit);
+    if (!pause_up()) return 0;
+    if (vtable == OPTION_VTABLE) return option_hides_touch(ctx, unit);
+    if (!rem3d_hud_pieces_gone()) return 0;
+    for (size_t i = 0; i < sizeof cockpit / sizeof *cockpit; i++)
+        if (vtable == cockpit[i]) {
+            cockpit_ms = now_ms(); /* it's still the mission's */
+            return 1;
+        }
+    return 0;
+}
+
+/* "Continue?" (the user, 2026-12-15: it was all black but a corner). When time runs out or the
+ * player dies the game fades both screens to black over some 80 frames, the question over the
+ * touch screen's weapon grid. So the launcher darkens the window with it (SLOT_BLACK, 0-255,
+ * launcher/src/menus.rs), the touch screen comes up under the black, and the black goes once
+ * the grid is dark. Answered, black comes over it again, the touch screen goes away under that and
+ * the game's loading screen shows (the unit draws on thru a restart's loading, so it can't tell
+ * the end). Presses before the question can be read don't answer it. The game itself only takes A and a touch there, no B. Counted in game
+ * frames (60 a second), as the game's fade is, from its first draw or from the answer. */
+#define SLOT_BLACK 29
+#define CONTINUE_DARKENS 30 /* black from here to CONTINUE_BLACK */
+#define CONTINUE_BLACK 54
+#define CONTINUE_POPUP 72  /* the touch screen comes up */
+#define CONTINUE_LIGHTS 90 /* the grid is dark, the question drawn */
+#define CONTINUE_FADE 12
+#define CONTINUE_LEFT 40 /* after the answer: the touch screen is away, the loading screen up */
+#define CONTINUE_GONE 18 /* not drawn for this long: gone */
+static int continue_up, continue_drawn;           /* on screen; drew since the last frame */
+static int continue_age, continue_idle;           /* frames since it came up, since it drew */
+static int continue_answered, continue_after;     /* answered, frames since */
+
+/* every game frame (aim.c's aim_game_frame) */
+void continue_frame(Context *ctx) {
+    static int shown, gone_from, gone; /* the black set; what was left of it when the unit went, frames since */
+    int black = 0;
+    if (continue_drawn) {
+        if (!continue_up) continue_up = 1, continue_age = continue_answered = continue_after = 0;
+        continue_drawn = continue_idle = 0;
+    } else if (continue_up && ++continue_idle >= CONTINUE_GONE) {
+        continue_up = 0, gone_from = shown, gone = 0;
+    }
+    if (continue_up) {
+        int t = continue_age++;
+        if (t < CONTINUE_LIGHTS) {
+            uint32_t pad = mem_read32(ctx, 0x008BE7D8u); /* sPad */
+            if (pad) mem_write32(ctx, pad + 0x94, 0);
+        }
+        if (continue_answered) {
+            int a = ++continue_after;
+            black = a < CONTINUE_FADE ? a * 255 / CONTINUE_FADE : a < CONTINUE_LEFT ? 255 : a < CONTINUE_LEFT + CONTINUE_FADE ? 255 - (a - CONTINUE_LEFT) * 255 / CONTINUE_FADE : 0;
+        }
+        else if (t >= CONTINUE_LIGHTS + CONTINUE_FADE) black = 0;
+        else if (t >= CONTINUE_LIGHTS) black = 255 - (t - CONTINUE_LIGHTS) * 255 / CONTINUE_FADE;
+        else if (t >= CONTINUE_BLACK) black = 255;
+        else if (t >= CONTINUE_DARKENS) black = (t - CONTINUE_DARKENS) * 255 / (CONTINUE_BLACK - CONTINUE_DARKENS);
+    } else if (gone_from) {
+        black = ++gone < CONTINUE_FADE ? gone_from * (CONTINUE_FADE - gone) / CONTINUE_FADE : 0;
+        if (!black) gone_from = 0;
+    }
+    if (black != shown) zakuro_frontend_set(SLOT_BLACK, (uint32_t)black);
+    shown = black;
+}
+
+static int mission_menu(uint32_t vtable) {
+    for (size_t i = 0; i < sizeof mission_menus / sizeof *mission_menus; i++) if (vtable == mission_menus[i]) return 1;
+    return 0;
+}
 
 static int log_set_up;
 static FILE *touch_log;
@@ -61,15 +181,30 @@ static int logged_count;
 void rem3d_touch_unit_drawn(Context *ctx, uint32_t unit) {
     uint32_t vtable = mem_read32(ctx, unit);
     uint64_t now = now_ms();
+    int hud = 0;
+    for (size_t i = 0; i < sizeof cockpit / sizeof *cockpit; i++) hud |= vtable == cockpit[i];
+    for (size_t i = 0; i < sizeof cockpit_main / sizeof *cockpit_main; i++) hud |= vtable == cockpit_main[i];
+    if (!hud) rem3d_hud_covered();
     if (title_hides_touch(ctx, unit)) return; /* we draw its menus ourselves */
     if (option_hides_touch(ctx, unit)) return;
+    if (hub_hides_touch(ctx, unit)) return;
+    hub_sub_drawn = 1;
     for (size_t i = 0; i < sizeof cockpit / sizeof *cockpit; i++)
         if (vtable == cockpit[i]) {
             cockpit_ms = now;
             return;
         }
-    if (vtable != PAUSE_SUB_VTABLE && cockpit_ms && now - cockpit_ms < COCKPIT_QUIET_MS) return;
-    zakuro_touch_popup_mark();
+    int kept_down = !mission_menu(vtable) && cockpit_ms && now - cockpit_ms < COCKPIT_QUIET_MS;
+    if (vtable == CONTINUE_VTABLE) {
+        continue_drawn = 1;
+        kept_down = !continue_up || continue_age < CONTINUE_POPUP || continue_after >= CONTINUE_FADE;
+    }
+    if (vtable == PAUSE_MAIN_VTABLE) pause_unit = unit, pause_idle = 0;
+    if (vtable == PAUSE_MAIN_VTABLE || vtable == PAUSE_SUB_VTABLE) kept_down = 1; /* pause_frame's */
+    if (!kept_down) {
+        zakuro_touch_popup_level(1.0f);
+        zakuro_touch_popup_mark();
+    }
     if (!log_set_up) {
         log_set_up = 1;
         const char *path = getenv("REM3D_TOUCH_LOG");
@@ -77,10 +212,10 @@ void rem3d_touch_unit_drawn(Context *ctx, uint32_t unit) {
     }
     if (touch_log) {
         /* the title once per state */
-        uint32_t key = vtable == TITLE_VTABLE ? vtable ^ (uint32_t)mem_read8(ctx, unit + 0x17C) << 24 : vtable;
+        uint32_t key = (vtable == TITLE_VTABLE ? vtable ^ (uint32_t)mem_read8(ctx, unit + 0x17C) << 24 : vtable) | (uint32_t)kept_down << 31;
         for (int i = 0; i < logged_count; i++) if (logged[i] == key) return;
         if (logged_count < 64) logged[logged_count++] = key;
-        fprintf(touch_log, "touch screen menu: unit %08X vtable %08X", unit, vtable);
+        fprintf(touch_log, "touch screen menu%s: unit %08X vtable %08X", kept_down ? " kept down" : "", unit, vtable);
         if (vtable == TITLE_VTABLE) fprintf(touch_log, " state %u", mem_read8(ctx, unit + 0x17C));
         fprintf(touch_log, "\n");
         fflush(touch_log);
@@ -258,6 +393,8 @@ static void title_drawn(Context *ctx, uint32_t unit) {
 static const struct { uint32_t vtable, from, to; } dumps[] = {
     {TITLE_VTABLE, 0x150u, 0x1F0u},
     {OPTION_VTABLE, 0x100u, 0x2D8u},
+    {HUB_SUB_VTABLE, 0x170u, 0x190u},
+    {HUB_MAIN_VTABLE, 0x170u, 0x18Cu},
 };
 #define DUMP_MAX 0x2D8u
 
@@ -553,6 +690,17 @@ static int own_menus_on(void) {
     return own_menus;
 }
 
+/* The controller's A and B on the game's own screens (the user, 2026-12-15): Xbox A selects and B
+ * goes back there too, as in our menus. Called every game frame by aim.c's aim_game_frame, which
+ * knows when a mission is in play: everything else is a menu (the hub's sub-screens, the pause,
+ * results, save notices). Zakuro keeps a button held while this changes
+ * what it was. In the hub it's always a menu: after a mission the player's step runs a few frames
+ * more there. REM3D_OWN_MENUS=0 leaves the bindings alone everywhere. */
+static uint32_t hub_flow; /* the hub's flow of states while it's up, see the hub's notes */
+void menu_buttons_frame(int in_menu) {
+    if (own_menus_on()) zakuro_menu_buttons(in_menu || hub_flow);
+}
+
 static int option_hides_touch(Context *ctx, uint32_t unit) {
     return own_menus_on() && mem_read32(ctx, unit) == OPTION_VTABLE;
 }
@@ -706,6 +854,252 @@ RECOMP_OVERRIDE(0x004B3A1C) { /* uOptionSubMerce::vf8, its update */
     TAIL_CALL(RECOMP_ORIGINAL(0x004B3A1C));
 }
 
+/* The hub's MAIN MENU (approved design: mock 9_hub_measures), drawn by launcher/src/menus/hub.rs.
+ *
+ * aMerceMain runs the hub as a flow of states (0x4E4994 changes it: the flow
+ * has the states at +0x18, the one up at +0x20, the one before at +0x24):
+ *   0 set up, 1 the main menu, 2 leaving (the mission, or the title when the
+ *   state parameter's +0x18 is set), 3 auto save (after a mission, and on the
+ *   way back to the title), 4 MISSION SELECT, 5 CHARACTER SELECT, 6 DUO,
+ *   7 MEDAL. 4, 5 and 7 go back to 1; 3 to 2 when it came from 1, else to 1.
+ * The main menu's state (cMerceMainMainState) makes a uGUI_MainMenuSub (the
+ * touch screen's buttons) at its +8 each time it's entered, and keeps the last
+ * button at +0x10. Its step is at +0xC: 0 waits for the fade in, 1 for a
+ * choice played out, 2 acts on it, 3 START MISSION and 4 Back wait for the
+ * fade out. The top screen is one uGUI_MainMenuMain (*0x8B5C68) for the whole
+ * hub, sub-screens too.
+ *
+ * uGUI_MainMenuSub: its update, vf8 0x4C1C20, reads the pad in state (+0x178) 4
+ * while no choice plays (+0x188 is 0). The states come from its animation's
+ * events (vf31 0x4C18E0): 0 and 1 opening, 2, 3, 4 up, 5 closing, 6 gone, and
+ * the flow moves on. +0x17C is the button: 0x12 START MISSION, 0xE CHARACTER
+ * SELECT, 0xF DUO, 0xD MEDAL, 0x10 MISSION SELECT, -1 Back. The four small
+ * ones are a ring (right: E, F, D, 10), up from them is START MISSION, left
+ * from it E, right 10. A (sPad +0x94 & its +0xBC) chooses, B (& +0xC0) goes
+ * back, which saves and then shows the title; L, R and Start choose 0xE, 0x10
+ * and 0x12 at once.
+ *
+ * What it shows:
+ * - sSaveDataMerce (*0x8D588C): +0x1C the character, 0-7 (chr_name_00-07) and
+ *   8-15 the same in their second outfits (chr_name_10-17); +0x20 + character
+ *   its weapon set, 0-8; +0x30 + 3 * character its skills, -1 none; +0x60 the
+ *   ranks, a byte each, [SOLO / DUO][16 characters][30 missions], 0 SS - 5 D,
+ *   -1 none; +0x420 the high scores, the same but words.
+ * - sSkill (*0x8D58A4), 12 bytes a skill: +0x1C owned, +0x24 its level, 0-2.
+ * - sMission (*0x8D58D4) +0x18, a half: the mission, level << 8 | number.
+ *   Missions count on over the levels (3, 3, 5, 5, 5, 9 of them).
+ * - sAchievement (*0x8D5834) +0x26, 50 bytes: the medals won.
+ * MISSION SELECT shows the best score of all characters (0x4E80E0) and the
+ * star when any character has rank B or better, SOLO or DUO (0x4E7F44).
+ *
+ * The launcher gets all that in the slots below and draws ours; the touch
+ * screen stays down. It also decides where the focus goes, since ours isn't
+ * laid out as the game's: the pad's directions are kept from the game and
+ * handed over, and the button the launcher asks for is reached by one real
+ * press from the one beside it, so the game moves, highlights and sounds as it
+ * would. A choice and Back are the game's own A and B.
+ *
+ * The sub-screens are the game's own. So that its old main menu never shows
+ * between them and ours, ours stays up (HUB_LEAVING) until the sub-screen's
+ * touch menu has drawn, and is back (HUB_OPENING) as soon as the sub-screen
+ * starts to leave, 0.2-0.8 s before the flow is back on 1. They start to leave:
+ * - MISSION SELECT: Back on the levels, its sound (3) played from 0x4CAD38; a
+ *   mission picked (sound 9 from 0x4CB684 / 0x4CB62C) once the top screen's
+ *   +0x17C goes from 5 to 0, which is when sMission has the new one
+ * - CHARACTER SELECT: the top screen's +0x17C goes from 2 to 0, Back or a pick,
+ *   w/ 0 in its +0x188 (its weapon and skill panels put 3 and 2 there)
+ * - DUO: its Back's sound, from 0x4C4FA4
+ * - MEDAL: the top screen's +0x17C from 6 to 0 */
+enum {
+    SLOT_HUB_SHOWN = 20, /* bumped each update */
+    SLOT_HUB_STATE,      /* HUB_* | button << 8 (HUB_BACK: B) | HUB_FROM_BLACK */
+    SLOT_HUB_CHARACTER,  /* character | weapon set << 8 */
+    SLOT_HUB_SKILLS,     /* a byte each: skill (31 none) | level << 5 | owned << 7 */
+    SLOT_HUB_MISSION,    /* level | number << 8 | star << 16 */
+    SLOT_HUB_RECORD,     /* this character's ranks SOLO, DUO (0xFF none), medals won, all medals */
+    SLOT_HUB_SOLO, SLOT_HUB_DUO, /* the best scores */
+    SLOT_HUB_MOVES,      /* count << 4 | up 1, right 2, down 4, left 8 */
+    /* the launcher's requests */
+    SLOT_HUB_FOCUS = 30, /* button + 1 */
+    SLOT_HUB_PRESS = 31, /* OPT_A or OPT_B | (button + 1) << 8, 0 the one focused */
+};
+enum { HUB_NONE, HUB_OPENING, HUB_READY, HUB_LEAVING };
+enum { HUB_START, HUB_MISSION, HUB_CHARACTER, HUB_DUO, HUB_MEDAL, HUB_BACK };
+#define HUB_FROM_BLACK 0x10000u /* it opens from a black screen, not from a sub-screen */
+#define HUB_WAIT_MS 2000u        /* for a sub-screen to draw, or to leave after it started */
+#define HUB_MAIN_PTR 0x008B5C68u
+#define HUB_STATE_VTABLE 0x0087E9ECu /* cMerceMainMainState */
+#define SAVE_PTR 0x008D588Cu
+#define SKILL_PTR 0x008D58A4u
+#define MISSION_PTR 0x008D58D4u
+#define ACHIEVEMENT_PTR 0x008D5834u
+#define MEDALS 50u
+
+static const uint32_t hub_buttons[] = {0x12, 0x10, 0x0E, 0x0F, 0x0D};
+static int hub_left;         /* a choice was made since the main menu came up */
+static uint64_t hub_flow_ms; /* when the flow last changed state */
+static uint64_t hub_back_ms; /* when the sub-screen up started to leave, 0 */
+static int hub_picked;       /* a mission was picked in MISSION SELECT */
+static uint32_t hub_frames, hub_moves;
+
+/* the flow's state `n`, 0 while the hub isn't up */
+static uint32_t hub_state(Context *ctx, uint32_t n) {
+    uint32_t states = hub_flow ? mem_read32(ctx, hub_flow + 0x18) : 0;
+    return states ? mem_read32(ctx, states + n * 4) : 0;
+}
+
+static uint32_t hub_focus(Context *ctx, uint32_t sub) {
+    uint32_t id = mem_read32(ctx, sub + 0x17C);
+    for (uint32_t i = 0; i < sizeof hub_buttons / sizeof *hub_buttons; i++) if (hub_buttons[i] == id) return i;
+    return HUB_BACK;
+}
+
+static int hub_hides_touch(Context *ctx, uint32_t unit) {
+    return own_menus_on() && mem_read32(ctx, unit) == HUB_SUB_VTABLE;
+}
+
+static void hub_log(Context *ctx, const char *what, uint32_t a, uint32_t b) {
+    if (!dump_log) return;
+    uint32_t main = mem_read32(ctx, HUB_MAIN_PTR);
+    fprintf(dump_log, "%7.2f hub %s %X %X main %X\n", (now_ms() - dump_start) / 1000.0, what, a, b, main ? mem_read32(ctx, main + 0x17C) : 0);
+    fflush(dump_log);
+}
+
+static void hub_data(Context *ctx) {
+    static const uint8_t first[] = {0, 3, 6, 11, 16, 21};
+    uint32_t save = mem_read32(ctx, SAVE_PTR), skills = mem_read32(ctx, SKILL_PTR);
+    uint32_t missions = mem_read32(ctx, MISSION_PTR), medals = mem_read32(ctx, ACHIEVEMENT_PTR);
+    if (!save || !skills || !missions || !medals) return;
+    uint32_t who = mem_read8(ctx, save + 0x1C) & 15;
+    zakuro_frontend_set(SLOT_HUB_CHARACTER, who | (uint32_t)mem_read8(ctx, save + 0x20 + who) << 8);
+    uint32_t packed = 0;
+    for (uint32_t i = 0; i < 3; i++) {
+        uint32_t skill = mem_read8(ctx, save + 0x30 + who * 3 + i), b = 31;
+        if (skill < 30)
+            b = skill | (mem_read32(ctx, skills + 0x24 + skill * 12) & 3) << 5 | (mem_read8(ctx, skills + 0x1C + skill * 12) ? 0x80u : 0);
+        packed |= b << i * 8;
+    }
+    zakuro_frontend_set(SLOT_HUB_SKILLS, packed);
+    uint32_t mission = mem_read16(ctx, missions + 0x18), level = mission >> 8, number = mission & 0xFF;
+    uint32_t won = 0, star = 0, ranks = 0xFFFFu, best[2] = {0, 0};
+    for (uint32_t i = 0; i < MEDALS; i++) won += mem_read8(ctx, medals + 0x26 + i) != 0;
+    if (level < sizeof first && first[level] + number < 30) {
+        uint32_t n = first[level] + number;
+        for (uint32_t duo = 0; duo < 2; duo++)
+            for (uint32_t c = 0; c < 16; c++) {
+                uint32_t rank = mem_read8(ctx, save + 0x60 + duo * 0x1E0 + c * 0x1E + n);
+                uint32_t score = mem_read32(ctx, save + 0x420 + duo * 0x780 + c * 0x78 + n * 4);
+                if (rank <= 3) star = 1;
+                if (score > best[duo]) best[duo] = score;
+                if (c == who) ranks = (ranks & ~(0xFFu << duo * 8)) | rank << duo * 8;
+            }
+    }
+    static uint32_t last_who = 99, last_mission = 0xFFFF;
+    if (who != last_who || mission != last_mission) hub_log(ctx, "data", who, mission);
+    last_who = who, last_mission = mission;
+    zakuro_frontend_set(SLOT_HUB_MISSION, level | number << 8 | star << 16);
+    zakuro_frontend_set(SLOT_HUB_RECORD, ranks | won << 16 | MEDALS << 24);
+    zakuro_frontend_set(SLOT_HUB_SOLO, best[0]);
+    zakuro_frontend_set(SLOT_HUB_DUO, best[1]);
+}
+
+/* what of it shows, each time the top screen updates */
+static void hub_show(Context *ctx) {
+    static uint32_t last, last_top;
+    uint32_t main_state = hub_state(ctx, 1);
+    if (!main_state) return;
+    uint32_t up = mem_read32(ctx, hub_flow + 0x20), before = mem_read32(ctx, hub_flow + 0x24);
+    uint32_t top_unit = mem_read32(ctx, HUB_MAIN_PTR), top = top_unit ? mem_read32(ctx, top_unit + 0x17C) : 0;
+    uint32_t phase = HUB_NONE, focus = HUB_START;
+    uint64_t now = now_ms();
+    if (up == 1) {
+        uint32_t sub = mem_read32(ctx, main_state + 8), step = mem_read32(ctx, main_state + 0xC);
+        uint32_t state = sub ? mem_read32(ctx, sub + 0x178) : 0;
+        if (sub) focus = hub_focus(ctx, sub);
+        if (step >= 2 || (sub && mem_read32(ctx, sub + 0x188)) || state >= 5 || focus == HUB_BACK) hub_left = 1;
+        phase = hub_left ? HUB_LEAVING : step == 1 && state == 4 ? HUB_READY : HUB_OPENING;
+    } else if (up >= 4 && up <= 7) {
+        static const uint8_t opened_by[] = {HUB_MISSION, HUB_CHARACTER, HUB_DUO, HUB_MEDAL};
+        focus = opened_by[up - 4];
+        if ((up == 4 && last_top == 5 && !top && hub_picked) || (up == 5 && last_top == 2 && !top && !mem_read8(ctx, top_unit + 0x188)) || (up == 7 && last_top == 6 && !top)) hub_back_ms = now;
+        if (hub_back_ms && now - hub_back_ms < HUB_WAIT_MS) phase = HUB_OPENING;
+        else if (!hub_sub_drawn && now - hub_flow_ms < HUB_WAIT_MS) phase = HUB_LEAVING;
+    }
+    last_top = top;
+    uint32_t value = phase | focus << 8 | (up == 1 && before < 4 ? HUB_FROM_BLACK : 0);
+    if (value != last) hub_log(ctx, "shows", value, up);
+    last = value;
+    hub_data(ctx); /* in the sub-screens too: the launcher gets the pictures ready */
+    if (up == 1) zakuro_menu_input_mark(0);
+    zakuro_frontend_set(SLOT_HUB_STATE, value);
+    zakuro_frontend_set(SLOT_HUB_SHOWN, ++hub_frames);
+}
+
+/* the launcher's requests */
+static struct { uint32_t button, press, frames; } hub_ask; /* button + 1 */
+
+static void hub_input(Context *ctx, uint32_t sub) {
+    uint32_t pad = mem_read32(ctx, PAD_PTR);
+    uint32_t focus_ask = zakuro_frontend_take(SLOT_HUB_FOCUS), press_ask = zakuro_frontend_take(SLOT_HUB_PRESS);
+    if (!pad) return;
+    uint32_t repeat = mem_read32(ctx, pad + 0xA0);
+    uint32_t way = repeat >> 28;
+    mem_write32(ctx, pad + 0xA0, repeat & 0x0FFFFFFFu);
+    if (mem_read32(ctx, sub + 0x178) != 4 || mem_read32(ctx, sub + 0x188)) {
+        memset(&hub_ask, 0, sizeof hub_ask);
+        return;
+    }
+    if (way) zakuro_frontend_set(SLOT_HUB_MOVES, ++hub_moves << 4 | way);
+    if (focus_ask && !hub_ask.press) hub_ask.button = focus_ask, hub_ask.frames = 0;
+    if (press_ask) hub_ask.button = press_ask >> 8, hub_ask.press = press_ask & 0xFF, hub_ask.frames = 0;
+    if (!hub_ask.button && !hub_ask.press) return;
+    if (hub_ask.button > HUB_BACK || ++hub_ask.frames > MOUSE_GIVE_UP) {
+        memset(&hub_ask, 0, sizeof hub_ask);
+        return;
+    }
+    if (hub_ask.button && hub_focus(ctx, sub) != hub_ask.button - 1) {
+        /* from the button beside it, and which way */
+        static const struct { uint32_t from, bit; } steps[] = {
+            [HUB_START] = {0x0F, PAD_UP_REPEAT}, [HUB_MISSION] = {0x0D, PAD_RIGHT_REPEAT},
+            [HUB_CHARACTER] = {0x0F, PAD_LEFT_REPEAT}, [HUB_DUO] = {0x0E, PAD_RIGHT_REPEAT},
+            [HUB_MEDAL] = {0x0F, PAD_RIGHT_REPEAT},
+        };
+        mem_write32(ctx, sub + 0x17C, steps[hub_ask.button - 1].from);
+        mem_write32(ctx, pad + 0xA0, mem_read32(ctx, pad + 0xA0) | steps[hub_ask.button - 1].bit);
+        hub_log(ctx, "focus", hub_ask.button - 1, 0);
+        return;
+    }
+    if (hub_ask.press) mem_write32(ctx, pad + 0x94, mem_read32(ctx, pad + 0x94) | (hub_ask.press == OPT_B ? PAD_B : PAD_A));
+    hub_log(ctx, "press", hub_ask.button, hub_ask.press);
+    memset(&hub_ask, 0, sizeof hub_ask);
+}
+
+RECOMP_OVERRIDE(0x004C1C20) { /* uGUI_MainMenuSub::vf8, its update */
+    if (own_menus_on()) hub_input(ctx, ctx->r[0]);
+    TAIL_CALL(RECOMP_ORIGINAL(0x004C1C20));
+}
+
+RECOMP_OVERRIDE(0x004CA6B0) { /* uGUI_MainMenuMain::vf8, its update */
+    if (own_menus_on()) hub_show(ctx);
+    TAIL_CALL(RECOMP_ORIGINAL(0x004CA6B0));
+}
+
+RECOMP_OVERRIDE(0x004E4994) { /* a flow changes state (the flow, the state) */
+    uint32_t states = mem_read32(ctx, ctx->r[0] + 0x18), first = states ? mem_read32(ctx, states + 4) : 0;
+    if (first && mem_read32(ctx, first) == HUB_STATE_VTABLE) {
+        hub_log(ctx, "flow", mem_read32(ctx, ctx->r[0] + 0x20), ctx->r[1]);
+        hub_left = hub_sub_drawn = hub_picked = 0;
+        hub_back_ms = 0;
+        hub_flow_ms = now_ms();
+        hub_flow = ctx->r[1] == 2 ? 0 : ctx->r[0];
+        if (!hub_flow && own_menus_on()) {
+            zakuro_frontend_set(SLOT_HUB_STATE, HUB_NONE);
+            zakuro_frontend_set(SLOT_HUB_SHOWN, ++hub_frames);
+        }
+    }
+    TAIL_CALL(RECOMP_ORIGINAL(0x004E4994));
+}
+
 /* the game's sounds (that, id, owner): logged while REM3D_MENU_DUMP logs, so a
  * test run shows which played and from where (lr). Ids seen in the menus: title
  * 0xD move, 0xE decide, 0xC back; options 5 move, 8 decide, 3 back, 0x2E an
@@ -716,6 +1110,11 @@ RECOMP_OVERRIDE(0x005AC1D8) {
     if (dump_log) {
         fprintf(dump_log, "%7.2f game sound %X owner %08X from %08X\n", (now_ms() - dump_start) / 1000.0, ctx->r[1], ctx->r[2], ctx->r[14]);
         fflush(dump_log);
+    }
+    switch (ctx->r[14]) { /* a hub sub-screen starts to leave, see the hub's notes */
+    case 0x004CB630: case 0x004CB688: hub_picked = ctx->r[1] == 9; /* 4: denied */ break;
+    case 0x004CAD3C: case 0x004C4FA8: hub_back_ms = now_ms(); break;
+    case 0x004AF8E0: case 0x004AF9E0: continue_answered = 1; /* "Continue?", by itself or by the player */
     }
     TAIL_CALL(RECOMP_ORIGINAL(0x005AC1D8));
 }

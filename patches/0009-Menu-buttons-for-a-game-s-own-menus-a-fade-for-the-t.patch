@@ -1,0 +1,300 @@
+From ad9e4edf30beb60992b82815ef8b35fdb677871d Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Wed, 16 Dec 2026 02:04:56 -0600
+Subject: [PATCH] Menu buttons for a game's own menus; a fade for the touch
+ popup
+
+zakuro_menu_buttons(in_menu): a front end says when the game is in a
+menu, and the controller's A and B select and go back there whatever
+the in-game bindings. A button held while that changes stays what it
+was until let go.
+zakuro_touch_popup_level(level): the touch screen brought up over the
+top one, and its dimming, can fade in and out. It takes no touches
+under a front end's own menu.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro-gpu/src/backend/mod.rs    |  9 +++
+ crates/zakuro-gpu/src/backend/vulkan.rs | 15 ++++-
+ crates/zakuro/src/gamepad.rs            | 78 ++++++++++++++++++++-----
+ crates/zakuro/src/lib.rs                | 31 ++++++++--
+ 4 files changed, 113 insertions(+), 20 deletions(-)
+
+diff --git a/crates/zakuro-gpu/src/backend/mod.rs b/crates/zakuro-gpu/src/backend/mod.rs
+index 6567a15..fe6fd8c 100644
+--- a/crates/zakuro-gpu/src/backend/mod.rs
++++ b/crates/zakuro-gpu/src/backend/mod.rs
+@@ -289,6 +289,15 @@ const POPUP_BOTTOM: (f32, f32) = (288.0, 216.0);
+ /// how much darker the top screen shows behind the bottom one called up over it, 0 not at all, 1 black
+ pub const POPUP_DIM: f32 = 0.6;
+ 
++/// how much the bottom screen called up over the top one shows, its dimming with it: the bits of
++/// an f32, 0 to 1. A game fades its popup with it
++pub static POPUP_LEVEL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000);
++
++/// POPUP_LEVEL as a number
++pub fn popup_level() -> f32 {
++    f32::from_bits(POPUP_LEVEL.load(std::sync::atomic::Ordering::Relaxed)).clamp(0.0, 1.0)
++}
++
+ /// figures out where the screens go in a window, keeping the 3DS's aspect ratio (or the top screen top_w wide),
+ /// rotating and centering them, scaled by a whole number when integer asks and the window has room
+ /// a screen that doesn't show has no place
+diff --git a/crates/zakuro-gpu/src/backend/vulkan.rs b/crates/zakuro-gpu/src/backend/vulkan.rs
+index 41d06ac..b7aa8c5 100644
+--- a/crates/zakuro-gpu/src/backend/vulkan.rs
++++ b/crates/zakuro-gpu/src/backend/vulkan.rs
+@@ -8,7 +8,7 @@ use ash::vk;
+ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+ 
+ use super::vulkan_overlay::OverlayPainter;
+-use super::{place, GpuScreen, OverlayMark, Overlay, PresentError, POPUP_DIM, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
++use super::{place, popup_level, GpuScreen, OverlayMark, Overlay, PresentError, POPUP_DIM, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
+ use crate::raster::hardware::{can_render, render_device};
+ use crate::SharedDevice;
+ 
+@@ -925,17 +925,26 @@ impl VulkanPresenter {
+                     (self.pipeline, self.pipeline_layout, descriptor)
+                 };
+                 // the touch screen called up over the top one: the top screen dimmed behind it first
+-                if shown == Shown::Bottom && self.arrangement == ScreenLayout::TopPopup {
++                let popup = (shown == Shown::Bottom && self.arrangement == ScreenLayout::TopPopup).then(popup_level);
++                if let Some(level) = popup {
+                     for (top, _) in places.iter().filter(|(_, shown)| *shown != Shown::Bottom) {
+                         set_viewport(device, command_buffer, *top, self.extent);
+                         device.cmd_bind_pipeline(command_buffer, vk::PipelineBindPoint::GRAPHICS, self.dim_pipeline);
+-                        device.cmd_set_blend_constants(command_buffer, &[0.0, 0.0, 0.0, POPUP_DIM]);
++                        device.cmd_set_blend_constants(command_buffer, &[0.0, 0.0, 0.0, POPUP_DIM * level]);
+                         device.cmd_bind_descriptor_sets(command_buffer, vk::PipelineBindPoint::GRAPHICS, self.dim_pipeline_layout, 0, &[descriptor], &[]);
+                         device.cmd_push_constants(command_buffer, self.dim_pipeline_layout, vk::ShaderStageFlags::VERTEX, VERT_CONSTANTS_OFFSET, &0i32.to_le_bytes());
+                         device.cmd_push_constants(command_buffer, self.dim_pipeline_layout, vk::ShaderStageFlags::FRAGMENT, FRAG_CONSTANTS_OFFSET, &constants);
+                         device.cmd_draw(command_buffer, 3, 1, 0, 0);
+                     }
+                 }
++                // and it, partly see-through while it fades
++                let (pipeline, layout) = match popup {
++                    Some(level) if level < 1.0 => {
++                        device.cmd_set_blend_constants(command_buffer, &[0.0, 0.0, 0.0, level]);
++                        (self.blend_pipeline, self.blend_pipeline_layout)
++                    }
++                    _ => (pipeline, layout),
++                };
+                 set_viewport(device, command_buffer, viewport, self.extent);
+                 device.cmd_bind_pipeline(command_buffer, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                 device.cmd_bind_descriptor_sets(command_buffer, vk::PipelineBindPoint::GRAPHICS, layout, 0, &[set], &[]);
+diff --git a/crates/zakuro/src/gamepad.rs b/crates/zakuro/src/gamepad.rs
+index 25b65c3..f9e03b4 100644
+--- a/crates/zakuro/src/gamepad.rs
++++ b/crates/zakuro/src/gamepad.rs
+@@ -18,6 +18,10 @@ pub struct Gamepads {
+     pro: Controllers,
+     /// the buttons they held at the last poll, to tell which got pressed since
+     pro_held: Vec<Button>,
++    /// is a menu up, where the south and east buttons are the console's A and B, see follow_menu
++    menu: bool,
++    /// the buttons held down now, and whether a menu was up when each got pressed
++    pressed_in: Vec<(Button, bool)>,
+ }
+ 
+ /// is gilrs's reading of a controller left out, a Pro Controller's while one is read from its reports
+@@ -30,7 +34,7 @@ impl Gamepads {
+         let gilrs = Gilrs::new()
+             .inspect_err(|error| log::warn!("controllers are not available, {error}"))
+             .ok();
+-        Gamepads { gilrs, buttons, pro: Controllers::new(), pro_held: Vec::new() }
++        Gamepads { gilrs, buttons, pro: Controllers::new(), pro_held: Vec::new(), menu: false, pressed_in: Vec::new() }
+     }
+ 
+     pub fn set_buttons(&mut self, buttons: PadButtons) {
+@@ -91,28 +95,49 @@ impl Gamepads {
+             })
+     }
+ 
+-    /// the console's buttons a controller holding these makes, w/ menu (a front end's own menu up)
+-    /// its south and east buttons (Xbox A and B) the console's A and B whatever they're bound to
+-    pub fn console_buttons(&self, menu: bool, held: impl Fn(Button) -> bool) -> PadState {
++    /// each frame, b4 console_buttons and apply: is a menu up, and what else (a script) holds a
++    /// button. One held while a menu comes or goes stays what it was when it got pressed until
++    /// it's let go, so the console never sees it as another button's press
++    pub fn follow_menu(&mut self, menu: bool, others: impl Fn(Button) -> bool) {
++        self.menu = menu;
++        let buttons = self.buttons.map().map(|(_, bound)| bound).into_iter().chain([Button::South, Button::East]);
++        for button in buttons {
++            let held = others(button) || self.holding(button);
++            let known = self.pressed_in.iter().position(|&(other, _)| other == button);
++            match known {
++                None if held => self.pressed_in.push((button, menu)),
++                Some(at) if !held => {
++                    self.pressed_in.swap_remove(at);
++                }
++                _ => {}
++            }
++        }
++    }
++
++    /// the console's buttons a controller holding these makes, in a menu (see follow_menu) its
++    /// south and east buttons (Xbox A and B) the console's A and B whatever they're bound to
++    pub fn console_buttons(&self, held: impl Fn(Button) -> bool) -> PadState {
++        let in_menu = |button| self.pressed_in.iter().find(|&&(other, _)| other == button).map_or(self.menu, |&(_, menu)| menu);
+         let mut state = PadState::empty();
+         for (button, bound) in self.buttons.map() {
+-            let taken = menu && (button == PadState::A || button == PadState::B || matches!(bound, Button::South | Button::East));
++            let taken = in_menu(bound) && (button == PadState::A || button == PadState::B || matches!(bound, Button::South | Button::East));
+             if !taken && held(bound) {
+                 state |= button;
+             }
+         }
+-        if menu {
+-            state.set(PadState::A, held(Button::South));
+-            state.set(PadState::B, held(Button::East));
++        for (button, face) in [(PadState::A, Button::South), (PadState::B, Button::East)] {
++            if in_menu(face) && held(face) {
++                state |= button;
++            }
+         }
+         state
+     }
+ 
+-    /// what the controllers hold down, over what the keyboard does, see console_buttons for menu
+-    pub fn apply(&self, mut state: InputState, menu: bool) -> InputState {
++    /// what the controllers hold down, over what the keyboard does
++    pub fn apply(&self, mut state: InputState) -> InputState {
+         let reports = self.pro.reports();
+         for report in &reports {
+-            state.buttons |= self.console_buttons(menu, |bound| report.buttons.contains(&bound));
++            state.buttons |= self.console_buttons(|bound| report.buttons.contains(&bound));
+             sticks(&mut state, report.left, report.right);
+         }
+         let Some(gilrs) = &self.gilrs else { return state };
+@@ -120,7 +145,7 @@ impl Gamepads {
+             if left_out(&pad, &reports) {
+                 continue;
+             }
+-            state.buttons |= self.console_buttons(menu, |bound| pad.is_pressed(bound));
++            state.buttons |= self.console_buttons(|bound| pad.is_pressed(bound));
+             // the d pad of some controllers is a pair of axes
+             let dpad = [
+                 (PadState::RIGHT, pad.value(Axis::DPadX) > 0.5),
+@@ -192,8 +217,35 @@ mod tests {
+             return;
+         }
+         let state = InputState { buttons: PadState::A, circle_x: 1.0, circle_y: 0.0, touch: Some((1, 2)), ..InputState::default() };
+-        let applied = gamepads.apply(state, false);
++        let applied = gamepads.apply(state);
+         assert_eq!(applied.buttons, PadState::A);
+         assert_eq!((applied.circle_x, applied.circle_y, applied.touch), (1.0, 0.0, Some((1, 2))));
+     }
++
++    /// Xbox A and B are the console's B and A by default and its A and B in a menu; one held
++    /// while the menu comes or goes stays what it was
++    #[test]
++    fn a_and_b_swap_in_menus_once_let_go() {
++        let mut gamepads = Gamepads::new(PadButtons::default());
++        if gamepads.gilrs.as_ref().is_some_and(|gilrs| gilrs.gamepads().any(|(_, pad)| pad.is_pressed(Button::South) || pad.is_pressed(Button::East))) {
++            return;
++        }
++        let mut step = |menu: bool, held: &[Button]| {
++            gamepads.follow_menu(menu, |button| held.contains(&button));
++            gamepads.console_buttons(|button| held.contains(&button))
++        };
++        let (a, b) = (Button::South, Button::East);
++        assert_eq!(step(false, &[a]), PadState::B);
++        assert_eq!(step(true, &[a]), PadState::B);
++        assert_eq!(step(true, &[a, b]), PadState::B);
++        assert_eq!(step(true, &[]), PadState::empty());
++        assert_eq!(step(true, &[a]), PadState::A);
++        assert_eq!(step(false, &[a]), PadState::A);
++        assert_eq!(step(false, &[a, b]), PadState::A);
++        assert_eq!(step(false, &[b]), PadState::A);
++        assert_eq!(step(false, &[]), PadState::empty());
++        // the others are theirs in both
++        assert_eq!(step(false, &[Button::West, Button::North]), PadState::X | PadState::Y);
++        assert_eq!(step(true, &[Button::West, Button::North]), PadState::X | PadState::Y);
++    }
+ }
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 9c68d8a..266459a 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1230,8 +1230,8 @@ impl App {
+         let Some(window) = &self.window else { return };
+         let size = window.inner_size();
+         let (_, bottom) = layout(size.width, size.height, self.screen_layout(), self.orientation.screen_orientation(), self.top_shape.width(), self.active.integer_scale);
+-        // w/ the top screen alone there's nothing to touch
+-        let Some(bottom) = bottom else {
++        // w/ the top screen alone there's nothing to touch, nor under a front end's own menu
++        let Some(bottom) = bottom.filter(|_| !self.menu_up) else {
+             self.keyboard.touch(None);
+             return;
+         };
+@@ -1713,6 +1713,7 @@ impl App {
+             self.script_keys();
+             // a game that doesn't run isn't in play, and won't say when it stops
+             pointer::stopped();
++            MENU_BUTTONS.store(false, std::sync::atomic::Ordering::Relaxed);
+             if let Some(audio) = &self.audio {
+                 // the sound stops w/ the game, which isn't falling behind
+                 audio.hold();
+@@ -1826,6 +1827,9 @@ impl App {
+         // then goes, so motion while it doesn't aim never piles up
+         mouse_aim_frame(self.settings.mouse_aim_sensitivity);
+         pointer::frame();
++        let script_pad = self.script.as_ref().map(|script| script.held().1).unwrap_or_default();
++        let menu_buttons = menu.is_some() || MENU_BUTTONS.load(std::sync::atomic::Ordering::Relaxed);
++        self.gamepads.follow_menu(menu_buttons, |button| script_pad.contains(&button));
+         let Some(game) = &mut self.game else { return };
+         let input = match &mut game.replay {
+             Some(replay) => replay.input(game.frame),
+@@ -1834,14 +1838,14 @@ impl App {
+                 let mut input = if self.options.focus_pad && !self.focused {
+                     self.keyboard.state()
+                 } else {
+-                    self.gamepads.apply(self.keyboard.state(), menu.is_some())
++                    self.gamepads.apply(self.keyboard.state())
+                 };
+                 if let Some(script) = &self.script {
+                     let (console, pad) = script.held();
+                     if !pad.is_empty() {
+                         set_input_scheme(Scheme::Controller);
+                     }
+-                    input.buttons |= console | self.gamepads.console_buttons(menu.is_some(), |button| pad.contains(&button));
++                    input.buttons |= console | self.gamepads.console_buttons(|button| pad.contains(&button));
+                 }
+                 // a front end's menu where A does what the game only takes Start for
+                 if menu.is_some_and(|flags| flags & MENU_A_STARTS != 0)
+@@ -2618,6 +2622,18 @@ pub extern "C" fn zakuro_menu_input_mark(flags: u32) {
+     MENU_INPUT_MARK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+ }
+ 
++/// the game is in a menu it draws itself, see zakuro_menu_buttons
++static MENU_BUTTONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// for a recompiled game's own C patches: whether the game is in a menu of its own now, said when
++/// it changes or each frame: the controller's south and east buttons (Xbox A and B) are the
++/// console's A and B there, as with zakuro_menu_input_mark, but the touch screen, the mouse and
++/// the keyboard stay as they are
++#[no_mangle]
++pub extern "C" fn zakuro_menu_buttons(in_menu: i32) {
++    MENU_BUTTONS.store(in_menu != 0, std::sync::atomic::Ordering::Relaxed);
++}
++
+ /// the mouse's motion for a game's mouse aiming, in the mouse's own counts: what came since the
+ /// last frame began, and what the frame running now may take (zakuro_mouse_aim_take)
+ static MOUSE_AIM: std::sync::Mutex<MouseAim> =
+@@ -2859,6 +2875,13 @@ pub extern "C" fn zakuro_touch_popup_mark() {
+     TOUCH_POPUP_MARK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+ }
+ 
++/// for a recompiled game's own C patches: how much the touch screen brought up over the top one
++/// shows, 0 to 1, its dimming with it, so the game can fade it in and out (1 till it says)
++#[no_mangle]
++pub extern "C" fn zakuro_touch_popup_level(level: f32) {
++    zakuro_gpu::backend::POPUP_LEVEL.store(level.to_bits(), std::sync::atomic::Ordering::Relaxed);
++}
++
+ /// for a recompiled game's own C patches: the pieces belong on screen this frame; they go away a
+ /// few frames after the game stops calling this
+ #[no_mangle]
+-- 
+2.35.1.windows.2
+

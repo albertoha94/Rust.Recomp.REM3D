@@ -1,0 +1,317 @@
+//! The pictures the hub's main menu is drawn from, made from the game's sheets (id_merce
+//! 02_icon and 30_menu) once, off the game's thread: the stage pictures at 3x, the weapon and
+//! skill icons and the characters at 4x (Lanczos, a light sharpening on the last three, as in
+//! the approved mock), and each stage blurred and toned orange for the backdrop.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+use zakuro::egui::{self, TextureHandle, TextureOptions};
+
+use crate::assets::{self, Image};
+
+/// a stage's picture in stage_00, and drawn
+const STAGE_PART: [usize; 2] = [150, 70];
+pub(super) const STAGES: usize = 12;
+/// the characters' places in plof_0 (their first outfits) and plof_1 (their second), by the
+/// game's character number: x, y, w, h, the right edge they're drawn to on a 1920 screen, and
+/// whether the sheet cuts the picture flat at the top
+pub(super) const PEOPLE: [([usize; 4], f32, bool); 16] = [
+    ([2, 3, 242, 247], 1952.0, false),
+    ([246, 9, 180, 241], 1860.0, false),
+    ([657, 13, 187, 237], 1840.0, false),
+    ([3, 264, 202, 247], 1850.0, false),
+    ([209, 255, 217, 247], 1880.0, false),
+    ([427, 5, 229, 245], 1900.0, false),
+    ([437, 254, 279, 248], 1922.0, false),
+    ([717, 254, 246, 248], 1930.0, false),
+    ([3, 5, 261, 245], 1922.0, false),
+    ([266, 8, 183, 242], 1850.0, false),
+    ([656, 2, 163, 248], 1830.0, false),
+    ([2, 264, 244, 238], 1910.0, false),
+    ([252, 254, 222, 248], 1922.0, true),
+    ([451, 5, 199, 244], 1870.0, false),
+    ([475, 254, 280, 248], 1930.0, true),
+    ([766, 254, 253, 248], 1924.0, true),
+];
+
+/// the game's sheets, as read
+struct Sheets {
+    stage: Image,
+    item: Image,
+    skill: Image,
+    weapons: Vec<Image>,
+    people: [Image; 2],
+}
+
+/// a picture being made, then uploaded
+struct Picture {
+    name: String,
+    options: TextureOptions,
+    job: Option<JoinHandle<Image>>,
+    texture: Option<TextureHandle>,
+}
+
+impl Picture {
+    fn new(name: String, make: impl FnOnce() -> Image + Send + 'static) -> Picture {
+        Picture { name, options: TextureOptions::LINEAR, job: Some(std::thread::spawn(make)), texture: None }
+    }
+
+    fn ready(&self) -> bool {
+        self.texture.is_some() || self.job.as_ref().is_none_or(|job| job.is_finished())
+    }
+
+    fn get(&mut self, ctx: &egui::Context) -> &TextureHandle {
+        self.texture.get_or_insert_with(|| {
+            // a job that failed leaves a clear pixel
+            let image = self.job.take().and_then(|job| job.join().ok()).unwrap_or(Image { width: 1, height: 1, pixels: vec![0; 4] });
+            super::super::upload(ctx, &self.name, &image, self.options)
+        })
+    }
+}
+
+pub(super) struct Art {
+    sheets: Arc<Sheets>,
+    wireframe: Picture,
+    plate: Picture,
+    skills: Picture,
+    stages: Vec<Option<Picture>>,
+    backs: Vec<Option<Picture>>,
+    weapons: Vec<Option<Picture>>,
+    people: Vec<Option<Picture>>,
+}
+
+/// what a view is drawn from
+#[derive(Clone)]
+pub(super) struct Pictures {
+    pub wireframe: TextureHandle,
+    /// the dark glossy plate under a weapon
+    pub plate: TextureHandle,
+    /// the skill sheet at 4x
+    pub skills: TextureHandle,
+    pub stage: TextureHandle,
+    pub back: TextureHandle,
+    /// the weapon set's sheet at 4x, 64 x 64 a weapon before that
+    pub weapons: TextureHandle,
+    pub person: TextureHandle,
+}
+
+impl Art {
+    pub(super) fn load(romfs: &Path) -> Result<Art, String> {
+        let read = |name: &str| assets::texture(&romfs.join("id_merce").join(name));
+        let wireframe = read("30_menu/tex/tex_bg_ID_HQ.tex")?;
+        let sheets = Arc::new(Sheets {
+            stage: read("02_icon/tex/stage_00_ID_HQ.tex")?,
+            item: read("02_icon/tex/item_00_ID_HQ.tex")?,
+            skill: read("02_icon/tex/skill_ID_HQ.tex")?,
+            weapons: (0..9).map(|set| read(&format!("02_icon/tex/wpset_{set:02}_ID_HQ.tex"))).collect::<Result<_, _>>()?,
+            people: [read("30_menu/tex/plof_0_ID_HQ.tex")?, read("30_menu/tex/plof_1_ID_HQ.tex")?],
+        });
+        let (item, skill) = (sheets.clone(), sheets.clone());
+        Ok(Art {
+            wireframe: Picture::new("rem3d hub wireframe".into(), move || wireframe),
+            plate: Picture::new("rem3d hub plate".into(), move || enlarge(&crop(&item.item, [192, 192, 64, 64]), 4, true)),
+            skills: Picture::new("rem3d hub skills".into(), move || enlarge(&skill.skill, 4, true)),
+            stages: none(STAGES),
+            backs: none(STAGES),
+            weapons: none(9),
+            people: none(PEOPLE.len()),
+            sheets,
+        })
+    }
+
+    /// starts making what a view needs, if it isn't made yet; whether all of it is ready
+    pub(super) fn prepare(&mut self, stage: usize, weapons: usize, person: usize) -> bool {
+        let (stage, weapons, person) = (stage.min(STAGES - 1), weapons.min(8), person.min(PEOPLE.len() - 1));
+        let sheets = &self.sheets;
+        let start = |slot: &mut Option<Picture>, name: &str, i: usize, make: Box<dyn FnOnce(&Sheets) -> Image + Send>| {
+            let sheets = sheets.clone();
+            slot.get_or_insert_with(|| Picture::new(format!("rem3d hub {name} {i}"), move || make(&sheets))).ready()
+        };
+        let ready = [
+            start(&mut self.stages[stage], "stage", stage, Box::new(move |sheets| enlarge(&stage_part(&sheets.stage, stage), 3, false))),
+            start(&mut self.backs[stage], "back", stage, Box::new(move |sheets| toned(&stage_part(&sheets.stage, stage)))),
+            start(&mut self.weapons[weapons], "weapons", weapons, Box::new(move |sheets| enlarge(&sheets.weapons[weapons], 4, true))),
+            start(&mut self.people[person], "person", person, Box::new(move |sheets| enlarge(&crop(&sheets.people[person / 8], PEOPLE[person].0), 4, true))),
+        ];
+        ready.into_iter().all(|ready| ready) && self.wireframe.ready() && self.plate.ready() && self.skills.ready()
+    }
+
+    /// a view's pictures, waiting for any still being made
+    pub(super) fn pictures(&mut self, ctx: &egui::Context, stage: usize, weapons: usize, person: usize) -> Pictures {
+        self.prepare(stage, weapons, person);
+        let (stage, weapons, person) = (stage.min(STAGES - 1), weapons.min(8), person.min(PEOPLE.len() - 1));
+        let get = |slot: &mut Option<Picture>| slot.as_mut().expect("prepared").get(ctx).clone();
+        Pictures {
+            wireframe: self.wireframe.get(ctx).clone(),
+            plate: self.plate.get(ctx).clone(),
+            skills: self.skills.get(ctx).clone(),
+            stage: get(&mut self.stages[stage]),
+            back: get(&mut self.backs[stage]),
+            weapons: get(&mut self.weapons[weapons]),
+            person: get(&mut self.people[person]),
+        }
+    }
+}
+
+fn none(n: usize) -> Vec<Option<Picture>> {
+    (0..n).map(|_| None).collect()
+}
+
+fn crop(image: &Image, [x, y, w, h]: [usize; 4]) -> Image {
+    let pixels = (y..y + h).flat_map(|row| image.pixels[(row * image.width + x) * 4..][..w * 4].iter().copied()).collect();
+    Image { width: w, height: h, pixels }
+}
+
+fn stage_part(sheet: &Image, stage: usize) -> Image {
+    let mut part = crop(sheet, [stage % 3 * 160 + 5, stage / 3 * 80 + 5, STAGE_PART[0], STAGE_PART[1]]);
+    part.pixels.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 255);
+    part
+}
+
+/// floats, premultiplied RGBA 0-255, while a picture is worked on
+struct Floats {
+    width: usize,
+    height: usize,
+    pixels: Vec<[f32; 4]>,
+}
+
+/// the weights of one output pixel: the first input pixel and theirs from there
+type Weights = Vec<(usize, Vec<f32>)>;
+
+/// Lanczos, 3 lobes, from `from` pixels to `to` (more of them)
+fn lanczos(from: usize, to: usize) -> Weights {
+    let scale = from as f32 / to as f32;
+    let sinc = |x: f32| if x.abs() < 1e-5 { 1.0 } else { (std::f32::consts::PI * x).sin() / (std::f32::consts::PI * x) };
+    (0..to)
+        .map(|i| {
+            let centre = (i as f32 + 0.5) * scale - 0.5;
+            let first = (centre - 3.0).ceil().max(0.0) as usize;
+            let last = ((centre + 3.0).floor() as usize).min(from - 1);
+            let weights: Vec<f32> = (first..=last).map(|j| j as f32 - centre).map(|x| sinc(x) * sinc(x / 3.0)).collect();
+            let sum: f32 = weights.iter().sum();
+            (first, weights.into_iter().map(|w| w / sum).collect())
+        })
+        .collect()
+}
+
+fn gaussian(size: usize, radius: f32) -> Weights {
+    let reach = (radius * 2.6).ceil() as isize;
+    (0..size as isize)
+        .map(|i| {
+            let (first, last) = ((i - reach).max(0), (i + reach).min(size as isize - 1));
+            let weights: Vec<f32> = (first..=last).map(|j| (-((j - i) as f32 / radius).powi(2) / 2.0).exp()).collect();
+            let sum: f32 = weights.iter().sum();
+            (first as usize, weights.into_iter().map(|w| w / sum).collect())
+        })
+        .collect()
+}
+
+/// the picture's rows, then its columns, each output pixel a weighted sum
+fn filter(image: &Floats, across: &Weights, down: &Weights) -> Floats {
+    let width = across.len();
+    let mut rows = vec![[0.0f32; 4]; width * image.height];
+    for (out, row) in rows.chunks_exact_mut(width).zip(image.pixels.chunks_exact(image.width)) {
+        for (to, (first, weights)) in out.iter_mut().zip(across) {
+            for (from, w) in row[*first..].iter().zip(weights) {
+                (0..4).for_each(|c| to[c] += from[c] * w);
+            }
+        }
+    }
+    let mut pixels = vec![[0.0f32; 4]; width * down.len()];
+    for (out, (first, weights)) in pixels.chunks_exact_mut(width).zip(down) {
+        for (row, w) in rows[first * width..].chunks_exact(width).zip(weights) {
+            for (to, from) in out.iter_mut().zip(row) {
+                (0..4).for_each(|c| to[c] += from[c] * w);
+            }
+        }
+    }
+    Floats { width, height: down.len(), pixels }
+}
+
+/// k times as big; sharp: an unsharp mask on its colours (radius 3, 70 %, from 2 up)
+fn enlarge(image: &Image, k: usize, sharp: bool) -> Image {
+    let pixels = image.pixels.chunks_exact(4).map(|p| [p[0], p[1], p[2], 255].map(|c| c as f32 * p[3] as f32 / 255.0)).collect();
+    let small = Floats { width: image.width, height: image.height, pixels };
+    let mut big = filter(&small, &lanczos(image.width, image.width * k), &lanczos(image.height, image.height * k));
+    for p in &mut big.pixels {
+        let alpha = p[3].clamp(0.0, 255.0);
+        let plain = |c: f32| if alpha < 0.5 { 0.0 } else { (c * 255.0 / alpha).clamp(0.0, 255.0) };
+        *p = [plain(p[0]), plain(p[1]), plain(p[2]), alpha];
+    }
+    if sharp {
+        let soft = filter(&big, &gaussian(big.width, 3.0), &gaussian(big.height, 3.0));
+        for (p, soft) in big.pixels.iter_mut().zip(&soft.pixels) {
+            for c in 0..3 {
+                let more = p[c] - soft[c];
+                if more.abs() >= 2.0 {
+                    p[c] += more * 0.7;
+                }
+            }
+        }
+    }
+    bytes(&big)
+}
+
+fn bytes(image: &Floats) -> Image {
+    Image { width: image.width, height: image.height, pixels: image.pixels.iter().flat_map(|p| p.map(|c| c.round().clamp(0.0, 255.0) as u8)).collect() }
+}
+
+/// a stage's picture blurred, its lightness stretched to the full range and toned: dark brown,
+/// the menus' orange brown, light orange
+fn toned(image: &Image) -> Image {
+    const TONES: [[f32; 3]; 3] = [[6.0, 3.0, 1.0], [96.0, 38.0, 8.0], [255.0, 150.0, 60.0]];
+    let pixels = image.pixels.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]].map(|c| c as f32)).collect();
+    let small = Floats { width: image.width, height: image.height, pixels };
+    let big = filter(&small, &lanczos(image.width, 480), &lanczos(image.height, 270));
+    let mut soft = filter(&big, &gaussian(480, 9.0), &gaussian(270, 9.0));
+    let light = |p: &[f32; 4]| p[0] * 0.299 + p[1] * 0.587 + p[2] * 0.114;
+    let (low, high) = soft.pixels.iter().map(light).fold((255.0f32, 0.0f32), |(low, high), l| (low.min(l), high.max(l)));
+    for p in &mut soft.pixels {
+        let t = (light(p) - low) / (high - low).max(1.0) * 2.0;
+        let i = (t as usize).min(1);
+        let tone = |c: usize| TONES[i][c] + (TONES[i + 1][c] - TONES[i][c]) * (t - i as f32);
+        *p = [tone(0), tone(1), tone(2), 255.0];
+    }
+    bytes(&soft)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enlarging_keeps_flat_colours_and_clear_edges() {
+        let mut pixels = vec![0u8; 8 * 8 * 4];
+        for y in 0..8 {
+            for x in 4..8 {
+                pixels[(y * 8 + x) * 4..][..4].copy_from_slice(&[200, 100, 50, 255]);
+            }
+        }
+        let big = enlarge(&Image { width: 8, height: 8, pixels }, 4, false);
+        assert_eq!((big.width, big.height), (32, 32));
+        let at = |x: usize, y: usize| &big.pixels[(y * 32 + x) * 4..][..4];
+        assert_eq!(at(31, 16), [200, 100, 50, 255]);
+        assert_eq!(at(0, 16)[3], 0);
+        // no dark rim: half clear pixels keep their colour
+        let edge = (0..32).map(|x| at(x, 16)).find(|p| p[3] > 60 && p[3] < 200).expect("a soft edge");
+        assert!(edge[0] > 195 && edge[0] < 205, "{edge:?}");
+    }
+
+    #[test]
+    fn the_people_are_inside_their_sheets() {
+        for ([x, y, w, h], _, _) in PEOPLE {
+            assert!(x + w <= 1024 && y + h <= 512);
+        }
+    }
+
+    #[test]
+    fn toned_pictures_span_the_tones() {
+        let pixels = (0..150 * 70).flat_map(|i| [if i % 150 < 75 { 0u8 } else { 255 }; 3].into_iter().chain([255])).collect();
+        let toned = toned(&Image { width: 150, height: 70, pixels });
+        assert_eq!((toned.width, toned.height), (480, 270));
+        assert_eq!(&toned.pixels[..3], [6, 3, 1]);
+        assert_eq!(&toned.pixels[479 * 4..][..3], [255, 150, 60]);
+    }
+}

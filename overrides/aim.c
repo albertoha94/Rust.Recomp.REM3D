@@ -51,6 +51,10 @@
 /* zakuro, see crates/zakuro/src/lib.rs */
 void zakuro_mouse_aim_take(float *dx, float *dy);
 void zakuro_pointer_hold(int in_play);
+void menu_buttons_frame(int in_menu); /* menus.c */
+void continue_frame(Context *ctx);      /* menus.c */
+void hud_pieces_frame(void);            /* single_screen.c */
+void pause_frame(Context *ctx);         /* menus.c */
 
 #define GAMEPAD_PTR 0x008BE7D8u /* -> sGamePad (sPad) */
 #define MAIN_PTR 0x008BE7C0u    /* -> sMain */
@@ -177,11 +181,18 @@ static void aim_vector(Context *ctx, uint32_t which) {
  * MISSION START, the player can't act yet) doesn't: MISSION START is play too
  * (2026-12-13, the user: the pointer wasn't held at the start of play; their
  * log let it go for MISSION START, and it was never held over the pages).
- * Measured by REM3D_PLAY_LOG=<file>, which logs each change. */
+ * Measured by REM3D_PLAY_LOG=<file>, which logs each change, and the game's A
+ * and B as it sees them pressed. */
 #define PLAY_FRESH 3 /* game frames w/o an aim read that still count */
 static FILE *play_log;
 static int play_set_up;
 static unsigned game_frame, last_key = 0xFFFFFFFFu, quiet_reads = PLAY_FRESH + 1;
+/* for the controller's A and B (menu_buttons_frame): in play, start pages too, until the game stops
+ * taking the pad (pause, time up, results). The player's step stopping alone doesn't end it, so
+ * the buttons can't change under a scene in the mission; PLAY_LOST only if no end is ever seen */
+#define PLAY_LOST 300 /* game frames */
+static int playing;
+static unsigned unstepped;
 static int pad_taken; /* the pad was taken since the step began running: past the start pages */
 void aim_game_frame(Context *ctx) {
     if (!play_set_up) {
@@ -200,12 +211,23 @@ void aim_game_frame(Context *ctx) {
     else if (takes) pad_taken = 1;
     int in_play = stepping && (takes || !pad_taken);
     zakuro_pointer_hold(in_play);
-    uint32_t key = takes | acts << 8 | stepping << 16 | (unsigned)pad_taken << 24;
+    if (in_play) playing = 1, unstepped = 0;
+    else if (!takes || ++unstepped > PLAY_LOST) playing = 0;
+    menu_buttons_frame(!playing);
+    continue_frame(ctx);
+    pause_frame(ctx);
+    hud_pieces_frame();
+    uint32_t key = takes | acts << 8 | stepping << 16 | (unsigned)pad_taken << 24 | (unsigned)playing << 25;
     if (play_log && key != last_key) {
-        fprintf(play_log, "%7.2f s %7u pad %u acts %u player step %u taken %d -> in play %d\n", (double)clock() / CLOCKS_PER_SEC, game_frame,
-                takes, acts, stepping, pad_taken, in_play);
+        fprintf(play_log, "%7.2f s %7u pad %u acts %u player step %u taken %d -> in play %d, buttons %s\n", (double)clock() / CLOCKS_PER_SEC, game_frame,
+                takes, acts, stepping, pad_taken, in_play, playing ? "play" : "menu");
         fflush(play_log);
         last_key = key;
+    }
+    uint32_t pressed = pad ? mem_read32(ctx, pad + 0x94) & 0x6000u : 0;
+    if (play_log && pressed) {
+        fprintf(play_log, "%7.2f s %7u pressed%s%s\n", (double)clock() / CLOCKS_PER_SEC, game_frame, pressed & 0x2000u ? " A" : "", pressed & 0x4000u ? " B" : "");
+        fflush(play_log);
     }
 }
 

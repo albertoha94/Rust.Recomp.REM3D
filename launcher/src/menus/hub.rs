@@ -1,0 +1,504 @@
+//! The hub's main menu (approved design: screenshots/mock/m7/9_hub_measures.html; hub/draw.rs
+//! draws it, hub/art.rs makes its pictures). The game's uGUI_MainMenuSub still runs it
+//! (overrides/menus.c): it hands us its phase, the focused button and what the screen shows, and
+//! we ask it for a button to focus and for A and B, so the game moves, sounds and chooses.
+//!
+//! Its sub-screens are the game's own, the touch screen popped up over the dimmed top one. Ours
+//! stays up till a sub-screen has drawn and is back as soon as it starts to leave, so the game's
+//! old main menu never shows between them.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use zakuro::Scheme;
+
+use super::{rgba, Canvas, Mouse, Textures, BLACK};
+
+mod art;
+mod draw;
+
+use art::{Art, Pictures};
+use draw::{Heat, Layout, Scene};
+
+// what overrides/menus.c hands over (hub_show), by zakuro slot
+const SLOT_SHOWN: usize = 20;
+const SLOT_STATE: usize = 21;
+const SLOT_CHARACTER: usize = 22;
+const SLOT_SKILLS: usize = 23;
+const SLOT_MISSION: usize = 24;
+const SLOT_RECORD: usize = 25;
+const SLOT_SOLO: usize = 26;
+const SLOT_DUO: usize = 27;
+const SLOT_MOVES: usize = 28;
+// and what we ask (hub_input): button + 1; PRESS_* | (button + 1) << 8
+const SLOT_FOCUS: usize = 30;
+const SLOT_PRESS: usize = 31;
+const PRESS_A: u32 = 1;
+const PRESS_B: u32 = 2;
+
+/// how long the game may go without updating it before the title being up counts
+const STALE: Duration = Duration::from_millis(500);
+/// crossing over with one of the game's screens
+const CROSS: Duration = Duration::from_millis(200);
+/// the halves parting (START MISSION) or coming together
+const PART: Duration = Duration::from_millis(350);
+/// a button lighting up or going out
+const LIGHT: Duration = Duration::from_millis(100);
+
+/// the main menu's buttons (HUB_* in menus.c)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Button {
+    Start = 0,
+    Mission = 1,
+    Character = 2,
+    Duo = 3,
+    Medal = 4,
+}
+
+const BUTTONS: [Button; 5] = [Button::Start, Button::Mission, Button::Character, Button::Duo, Button::Medal];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Phase {
+    None,
+    /// coming up: shown, no input yet
+    Opening,
+    /// takes input
+    Ready,
+    /// a choice or Back plays out: held as it is, no input
+    Leaving,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Skill {
+    /// 0-29, in the order of the skill_name_ messages (every third label)
+    pub id: u8,
+    /// 1-3
+    pub level: u8,
+    pub owned: bool,
+}
+
+/// what the game's main menu shows
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct View {
+    pub phase: Phase,
+    /// None: Back was chosen
+    pub focus: Option<Button>,
+    /// it opens from a black screen (the title, a mission), not from a sub-screen
+    pub from_black: bool,
+    /// 0-7 Chris, Jill, Rebecca, Claire, HUNK, Barry, Krauser, Wesker
+    pub character: u8,
+    /// in the second outfit, which has a name of its own
+    pub outfit: bool,
+    /// 0-8, see WEAPON_SETS
+    pub weapons: u8,
+    pub skills: [Option<Skill>; 3],
+    /// 0-5 (5: EX) and the number in it, from 0
+    pub level: u8,
+    pub number: u8,
+    /// cleared with rank B or better, by anyone, SOLO or DUO
+    pub star: bool,
+    /// this character's, SOLO and DUO: 0 SS - 5 D
+    pub ranks: [Option<u8>; 2],
+    /// the best of all characters, SOLO and DUO, as MISSION SELECT shows
+    pub scores: [u32; 2],
+    pub medals: u8,
+    pub medals_all: u8,
+}
+
+impl View {
+    fn read() -> View {
+        let [state, character, skills, mission, record] = [SLOT_STATE, SLOT_CHARACTER, SLOT_SKILLS, SLOT_MISSION, SLOT_RECORD].map(zakuro::frontend_value);
+        View::unpack(state, character, skills, mission, record, [SLOT_SOLO, SLOT_DUO].map(zakuro::frontend_value))
+    }
+
+    fn unpack(state: u32, character: u32, skills: u32, mission: u32, record: u32, scores: [u32; 2]) -> View {
+        let skills = skills.to_le_bytes();
+        let [rank_solo, rank_duo, medals, medals_all] = record.to_le_bytes();
+        let [level, number, star, _] = mission.to_le_bytes();
+        View {
+            phase: match state & 0xFF {
+                1 => Phase::Opening,
+                2 => Phase::Ready,
+                3 => Phase::Leaving,
+                _ => Phase::None,
+            },
+            focus: BUTTONS.get((state >> 8 & 0xFF) as usize).copied(),
+            from_black: state >> 16 & 1 != 0,
+            character: (character & 7) as u8,
+            outfit: character >> 3 & 1 != 0,
+            weapons: (character >> 8 & 0xFF) as u8,
+            skills: [0, 1, 2].map(|i| {
+                let skill = skills[i];
+                (skill & 31 < 30).then_some(Skill { id: skill & 31, level: (skill >> 5 & 3) + 1, owned: skill >> 7 != 0 })
+            }),
+            level,
+            number,
+            star: star != 0,
+            ranks: [rank_solo, rank_duo].map(|rank| (rank < 6).then_some(rank)),
+            scores,
+            medals,
+            medals_all,
+        }
+    }
+
+    /// the mission's stage: its picture and its name
+    fn stage(&self) -> usize {
+        STAGES.get(self.level as usize).and_then(|stages| stages.get(self.number as usize)).map_or(0, |&stage| stage as usize)
+    }
+
+    /// 0-15, the second outfits from 8 on
+    fn person(&self) -> usize {
+        self.character as usize + if self.outfit { 8 } else { 0 }
+    }
+}
+
+/// each mission's stage (0x4BBC08): its stage_name_ message, and its picture
+const STAGES: [&[u8]; 6] = [&[0, 1, 0], &[1, 0, 4], &[3, 2, 2, 1, 11], &[6, 3, 10, 0, 4], &[8, 2, 4, 5, 11], &[7, 2, 4, 9, 1, 11, 3, 5, 10]];
+const RANKS: [&str; 6] = ["SS", "S", "A", "B", "C", "D"];
+
+/// the game's texts for a view
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Texts {
+    character: String,
+    /// LEVEL, and 2-2
+    level: String,
+    mission: String,
+    stage: String,
+    // the rest is always the same
+    mission_select: String,
+    character_select: String,
+    start: String,
+    duo: String,
+    medal: String,
+    unlocked: String,
+    high_score: String,
+    record_rank: String,
+}
+
+impl Texts {
+    fn new(messages: &HashMap<String, String>, view: &View) -> Texts {
+        let text = |label: &str| messages.get(label).map_or_else(|| label.to_owned(), |text| text.replace("\r\n", " ").replace('\n', " "));
+        let name = text(&format!("mission_name_s_{}{}", view.level + 1, view.number + 1));
+        let (level, mission) = name.rsplit_once(' ').unwrap_or(("", &name));
+        Texts {
+            character: text(&format!("chr_name_{}{}", view.outfit as u8, view.character)),
+            level: level.to_owned(),
+            mission: mission.to_owned(),
+            stage: text(&format!("stage_name_{:02}", view.stage())),
+            mission_select: text("mission_select"),
+            character_select: text("character_select"),
+            start: text("mission_start"),
+            duo: text("duo"),
+            medal: text("trophy"),
+            unlocked: text("trophy_comp"),
+            high_score: text("hight_score"),
+            record_rank: text("r_rank"),
+        }
+    }
+}
+
+/// the game's presses, its repeats included, as it would have moved (SLOT_HUB_MOVES)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    Up,
+    Right,
+    Down,
+    Left,
+}
+
+/// where a direction goes from a button: MISSION, START, then DUO and MEDAL on the left,
+/// CHARACTER beside all of it on the right, left from it back to the one it was reached from
+fn beside(button: Button, way: Way, reached_from: Button) -> Option<Button> {
+    use Button::*;
+    Some(match (button, way) {
+        (Mission, Way::Down) => Start,
+        (Start, Way::Up) => Mission,
+        (Start, Way::Down) => Duo,
+        (Duo | Medal, Way::Up) => Start,
+        (Duo, Way::Right) => Medal,
+        (Medal, Way::Left) => Duo,
+        (Mission | Start | Medal, Way::Right) => Character,
+        (Character, Way::Left) => reached_from,
+        _ => return None,
+    })
+}
+
+/// which of its ways in or out it's on, and since when
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Show {
+    Hidden,
+    /// in: the halves come together over black (from the title or a mission), or it fades in
+    /// over the sub-screen it's back from
+    In(Instant, bool),
+    /// a choice or Back plays out: the halves part to black (START MISSION), it fades to black
+    /// (Back, None), or it stays as it is till the sub-screen is up
+    Leaving(Instant, Option<Button>),
+    /// the game has moved on: what's left, black or all of it, fades out
+    Out(Instant, bool),
+}
+
+/// what of it to draw: opacities, and how far the halves are apart (0 together, 1 gone)
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Look {
+    /// black under it all
+    black: f32,
+    menu: f32,
+    apart: f32,
+}
+
+impl Show {
+    fn look(self, now: Instant) -> Look {
+        let part = |since: Instant, over: Duration| (now.saturating_duration_since(since).as_secs_f32() / over.as_secs_f32()).clamp(0.0, 1.0);
+        let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
+        match self {
+            Show::Hidden => Look { black: 0.0, menu: 0.0, apart: 0.0 },
+            Show::In(since, true) => Look { black: 1.0, menu: 1.0, apart: 1.0 - smooth(part(since, PART)) },
+            Show::In(since, false) => Look { black: 0.0, menu: part(since, CROSS), apart: 0.0 },
+            Show::Leaving(since, Some(Button::Start)) => Look { black: 1.0, menu: 1.0, apart: smooth(part(since, PART)) },
+            Show::Leaving(since, None) => Look { black: 1.0, menu: 1.0 - part(since, CROSS), apart: 0.0 },
+            Show::Leaving(..) => Look { black: 0.0, menu: 1.0, apart: 0.0 },
+            Show::Out(since, true) => Look { black: 1.0 - part(since, CROSS), menu: 0.0, apart: 0.0 },
+            Show::Out(since, false) => Look { black: 0.0, menu: 1.0 - part(since, CROSS), apart: 0.0 },
+        }
+    }
+}
+
+pub(super) struct HubMenu {
+    messages: HashMap<String, String>,
+    art: Art,
+    pictures: Option<(usize, usize, usize, Pictures)>,
+    shown_mark: u32,
+    shown_at: Option<Instant>,
+    /// the title's mark when the game last updated the hub: moving on since, the title is up
+    title_mark: u32,
+    moves: u32,
+    show: Show,
+    /// the last view it showed, held while it goes, and its texts
+    view: Option<View>,
+    texts: Texts,
+    focus: Button,
+    /// where CHARACTER SELECT was reached from
+    reached_from: Button,
+    heat: Heat,
+    painted: Option<Instant>,
+    /// REM3D_MENU_DUMP: each change goes to stderr
+    log: bool,
+    logged: Option<View>,
+}
+
+impl HubMenu {
+    pub(super) fn load(romfs: &Path, messages: HashMap<String, String>) -> Result<HubMenu, String> {
+        Ok(HubMenu {
+            messages,
+            art: Art::load(romfs)?,
+            pictures: None,
+            shown_mark: 0,
+            shown_at: None,
+            title_mark: 0,
+            moves: 0,
+            show: Show::Hidden,
+            view: None,
+            texts: Texts::default(),
+            focus: Button::Start,
+            reached_from: Button::Start,
+            heat: [0.0; 5],
+            painted: None,
+            log: std::env::var_os("REM3D_MENU_DUMP").is_some_and(|path| !path.is_empty()),
+            logged: None,
+        })
+    }
+
+    /// takes what the game hands over and the mouse (at: in the 16:9 canvas' units), and asks
+    /// the game for moves and presses; whether there is anything to draw
+    pub(super) fn update(&mut self, now: Instant, canvas: &Canvas, mouse: Mouse) -> bool {
+        let (mark, title_mark) = (zakuro::frontend_value(SLOT_SHOWN), zakuro::frontend_value(super::SLOT_TITLE_SHOWN));
+        if mark != self.shown_mark {
+            self.shown_mark = mark;
+            self.shown_at = Some(now);
+            self.title_mark = title_mark;
+        }
+        if mark == 0 {
+            return false;
+        }
+        let mut view = View::read();
+        // it stays while the game is paused (Zakuro's menu); were the game started over, the
+        // title would be up
+        if title_mark != self.title_mark && self.shown_at.is_none_or(|at| now - at > STALE) {
+            view.phase = Phase::None;
+        }
+        if self.log && self.logged != Some(view) {
+            self.logged = Some(view);
+            eprintln!("[rem3d hub] {view:?} {:?}", Texts::new(&self.messages, &view));
+        }
+        let ready = self.art.prepare(view.stage(), view.weapons as usize, view.person());
+        self.follow(now, &view, ready);
+        // the game's moves since the last frame, the last one if there were more
+        let moves = zakuro::frontend_value(SLOT_MOVES);
+        let moved = std::mem::replace(&mut self.moves, moves) != moves;
+        if view.phase == Phase::Ready && matches!(self.show, Show::In(..)) {
+            if let (true, Some(focus)) = (moved, view.focus) {
+                let way = [Way::Up, Way::Right, Way::Down, Way::Left].into_iter().enumerate().find(|(bit, _)| moves >> bit & 1 != 0);
+                if let Some(to) = way.and_then(|(_, way)| beside(focus, way, self.reached_from)) {
+                    zakuro::set_frontend_value(SLOT_FOCUS, to as u32 + 1);
+                }
+            }
+            let (layout, own) = Layout::new(canvas);
+            let over = mouse.at.and_then(|at| layout.button_at(own.unit(canvas.pos(at.x, at.y))));
+            match over {
+                Some(button) if mouse.click => zakuro::set_frontend_value(SLOT_PRESS, PRESS_A | (button as u32 + 1) << 8),
+                Some(button) if mouse.moved && view.focus != Some(button) => zakuro::set_frontend_value(SLOT_FOCUS, button as u32 + 1),
+                _ => {}
+            }
+            if mouse.rclick {
+                zakuro::set_frontend_value(SLOT_PRESS, PRESS_B);
+            }
+        }
+        self.show != Show::Hidden
+    }
+
+    /// whether it's up, on its way in included
+    pub(super) fn up(&self) -> bool {
+        matches!(self.show, Show::In(..))
+    }
+
+    /// from one way in or out to the next
+    fn follow(&mut self, now: Instant, view: &View, ready: bool) {
+        match (view.phase, self.show) {
+            (Phase::None, Show::Hidden | Show::Out(..)) => {}
+            (Phase::None, show) => self.show = Show::Out(now, matches!(show, Show::Leaving(_, None | Some(Button::Start)))),
+            (Phase::Leaving, Show::In(..)) => self.show = Show::Leaving(now, view.focus),
+            (Phase::Leaving, _) => {}
+            // only once its pictures are made, over black till then
+            (Phase::Opening | Phase::Ready, Show::In(_, black)) if self.view.is_none() => {
+                self.show = Show::In(now, black);
+            }
+            (Phase::Opening | Phase::Ready, Show::In(..)) => {}
+            (Phase::Opening | Phase::Ready, _) => {
+                self.view = None;
+                self.show = Show::In(now, view.from_black);
+                if view.from_black {
+                    self.reached_from = Button::Start;
+                }
+            }
+        }
+        match self.show {
+            Show::In(..) if ready || self.view.is_some() => {
+                if self.view != Some(*view) {
+                    self.texts = Texts::new(&self.messages, view);
+                }
+                if let Some(focus) = view.focus {
+                    if focus == Button::Character && self.focus != focus && self.view.is_some() {
+                        self.reached_from = self.focus;
+                    }
+                    if self.view.is_none() {
+                        // the box and the lit button are there from the first frame
+                        self.heat = [0.0; 5];
+                        self.heat[focus as usize] = 1.0;
+                    }
+                    self.focus = focus;
+                }
+                self.view = Some(*view);
+            }
+            Show::Out(since, _) if now - since >= CROSS => (self.show, self.view) = (Show::Hidden, None),
+            _ => {}
+        }
+    }
+
+    pub(super) fn paint(&mut self, canvas: &Canvas, textures: &Textures, now: Instant, scheme: Scheme) {
+        let ctx = canvas.painter.ctx().clone();
+        let look = self.show.look(now);
+        canvas.painter.rect_filled(ctx.content_rect(), 0.0, rgba(BLACK, look.black));
+        let Some(view) = &self.view else { return };
+        let wanted = (view.stage(), view.weapons as usize, view.person());
+        if self.pictures.as_ref().is_none_or(|&(stage, weapons, person, _)| (stage, weapons, person) != wanted) {
+            self.pictures = Some((wanted.0, wanted.1, wanted.2, self.art.pictures(&ctx, wanted.0, wanted.1, wanted.2)));
+        }
+        let Some((.., pictures)) = &self.pictures else { return };
+        // the focused button lights up as the last one goes out
+        let passed = self.painted.replace(now).map_or(0.0, |at| (now - at).as_secs_f32() / LIGHT.as_secs_f32());
+        for button in BUTTONS {
+            let heat = &mut self.heat[button as usize];
+            *heat = (*heat + if self.focus == button { passed } else { -passed }).clamp(0.0, 1.0);
+        }
+        if look.menu == 0.0 {
+            return;
+        }
+        let (layout, own) = Layout::new(canvas);
+        let own = own.faded(look.menu);
+        draw::backdrop(&own, pictures);
+        let scene = Scene { layout, textures, pictures, view, texts: &self.texts, focus: self.focus, heat: self.heat };
+        let (apart, halves) = (look.apart, own.faded((1.0 - 1.1 * look.apart).max(0.0)));
+        scene.character(&halves.moved(600.0 * apart));
+        scene.panels(&halves.moved(-660.0 * apart));
+        low(&halves, &layout).actions(textures, &super::actions(super::VIEW_LIST, scheme));
+        if apart > 0.0 {
+            own.painter.rect_filled(ctx.content_rect(), 0.0, rgba(BLACK, apart.powf(1.5)));
+            draw::split(&own, &layout, (apart / 0.2).min((1.0 - apart) / 0.3).min(1.0));
+        }
+    }
+
+    /// where the scheme notice goes and the scheme icon, at the right edge
+    pub(super) fn notice_canvas(&self, canvas: &Canvas, now: Instant) -> (Canvas, Canvas) {
+        let (layout, own) = Layout::new(canvas);
+        let look = self.show.look(now);
+        let own = own.faded(look.menu * (1.0 - look.apart));
+        let right = own.moved(layout.x);
+        (own, right)
+    }
+}
+
+/// the canvas for what keeps to the bottom edge
+fn low(canvas: &Canvas, layout: &Layout) -> Canvas {
+    let mut low = canvas.clone();
+    low.origin.y += layout.y * low.k;
+    low
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unpacks_what_the_game_hands_over() {
+        // MEDAL focused, HUNK w/ set 4, Medic LV.1, 2-2 w/ its star, rank B alone, 3 of 50 medals
+        let view = View::unpack(0x1_0402, 4 | 4 << 8, 0x1F1F80, 0x1_0101, 0x3203_FF03, [40711, 0]);
+        assert_eq!((view.phase, view.focus, view.from_black), (Phase::Ready, Some(Button::Medal), true));
+        assert_eq!((view.character, view.outfit, view.weapons), (4, false, 4));
+        assert_eq!(view.skills, [Some(Skill { id: 0, level: 1, owned: true }), None, None]);
+        assert_eq!((view.level, view.number, view.star), (1, 1, true));
+        assert_eq!((view.ranks, view.scores), ([Some(3), None], [40711, 0]));
+        assert_eq!((view.medals, view.medals_all), (3, 50));
+        assert_eq!(View::unpack(5 << 8 | 3, 8, 0, 0, 0, [0; 2]).focus, None, "Back");
+    }
+
+    #[test]
+    fn every_button_can_be_reached_and_left() {
+        const WAYS: [Way; 4] = [Way::Up, Way::Right, Way::Down, Way::Left];
+        for from in BUTTONS {
+            let ways = WAYS.map(|way| beside(from, way, Button::Start));
+            assert!(ways.iter().flatten().count() > 0, "{from:?}");
+            assert!(ways.iter().flatten().all(|&to| to != from));
+            assert!(BUTTONS.into_iter().any(|other| WAYS.iter().any(|&way| beside(other, way, Button::Start) == Some(from))));
+        }
+        assert_eq!(beside(Button::Character, Way::Left, Button::Medal), Some(Button::Medal));
+        assert_eq!(beside(Button::Duo, Way::Down, Button::Start), None, "no wrapping");
+    }
+
+    #[test]
+    fn it_comes_and_goes_without_a_gap() {
+        let t = Instant::now();
+        let ms = |n: u64| t + Duration::from_millis(n);
+        // from black: covered from the first frame on, the halves come together
+        let show = Show::In(t, true);
+        assert_eq!(show.look(t), Look { black: 1.0, menu: 1.0, apart: 1.0 });
+        assert_eq!(show.look(ms(350)), Look { black: 1.0, menu: 1.0, apart: 0.0 });
+        // START MISSION: parted, then black till the game moves on, then black fades
+        assert_eq!(Show::Leaving(t, Some(Button::Start)).look(ms(900)), Look { black: 1.0, menu: 1.0, apart: 1.0 });
+        assert!((Show::Out(t, true).look(ms(100)).black - 0.5).abs() < 0.01);
+        // to a sub-screen: as it is till that's up
+        assert_eq!(Show::Leaving(t, Some(Button::Duo)).look(ms(900)), Look { black: 0.0, menu: 1.0, apart: 0.0 });
+        // Back: to black
+        assert_eq!(Show::Leaving(t, None).look(ms(200)), Look { black: 1.0, menu: 0.0, apart: 0.0 });
+    }
+}

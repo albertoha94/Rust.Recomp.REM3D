@@ -177,7 +177,8 @@ and fonts. Until a menu has its replacement, the game's touch-screen version pop
 
 Design (mocks in `screenshots/mock/m7/`, reviewed 2026-12-07): the title shows only its options
 over the title art, no backdrop; options full screen with the game's header; the hub's main
-menu spread to the width of the stage panel under it; pause entries in a band under PAUSED;
+menu full screen, mission on the left and character on the right (mock 9, approved 2026-12-15,
+replaces the first layout); pause entries in a band under PAUSED;
 weapon quick select as the game's weapon panel, opened by holding LB or a D-pad press. In our
 menus Xbox A selects and B goes back (the game's A and B), whatever the in-game mapping. The
 hub's headset button is mission select.
@@ -476,6 +477,66 @@ per mock 1; the game's own logic still runs them.
 - Tests: `cargo test` in `launcher` (hit-testing, volume drag math, Details rows, the bar) and
   zakuro (key updates, menu keys and mouse buttons). Script tokens for the mouse also take
   `mdown`, `mup` (a drag; `down` / `up` are zakuro's D-pad in the same script), `wheel=1`/`-1`; a click on a volume needs `mdown+mup+click` like a real one.
+- The hub's main menu (2026-12-15, mock `screenshots/mock/m7/9_hub_measures.html` approved):
+  MISSION SELECT, START MISSION, DUO, MEDAL and CHARACTER SELECT on one full-screen layout, with
+  the chosen mission, its records, the character, weapons, skills and medals. The sub-screens are
+  still the game's own, as popups. `REM3D_OWN_MENUS=0` keeps the game's main menu.
+  - Game side (`overrides/menus.c`, "The hub's MAIN MENU": the whole map of states, addresses and
+    save data is in that comment). The hub is a flow of states, changed by 0x4E4994: 1 main menu,
+    2 leaving, 3 auto save, 4 MISSION SELECT, 5 CHARACTER SELECT, 6 DUO, 7 MEDAL. uGUI_MainMenuSub
+    (update 0x4C1C20) has the buttons, uGUI_MainMenuMain (0x4CA6B0) the top screen. Slots 20-28
+    carry what it shows, 30 and 31 the launcher's asks. The game's buttons are a ring, ours
+    aren't: the launcher picks the focus, and the game gets there with one real press from a
+    neighbour, so it highlights and sounds as always.
+  - No frame of the game's old main menu: ours stays until the sub-screen's touch menu has drawn,
+    and is back as soon as the sub-screen starts to leave, before the flow changes. Pitfall: the
+    top screen's +0x17C also goes 2 to 0 when CHARACTER SELECT opens its weapon or skill panel;
+    +0x188 is not 0 then. A picked mission is only in sMission once +0x17C goes 5 to 0.
+  - Launcher: `launcher/src/menus/hub.rs` (bridge, focus, fades), `hub/art.rs` (pictures, enlarged
+    once on threads), `hub/draw.rs` (layout for 16:9, 16:10, 21:9, panels, slanted hit areas).
+  - HIGH SCORE is the best of all characters, as in the game's MISSION SELECT; RECORD RANK is the
+    chosen character's.
+  - Next: our own MISSION SELECT, CHARACTER SELECT, Multiplayer (DUO) and MEDAL, the loading
+    screen, and the Z / C / F / Q keys.
+- The controller's A and B on the game's own screens (2026-12-15, the user's decision): Xbox A
+  selects and B goes back there too (the hub's sub-screens, pause, its quit question, time up,
+  notices), as in our menus. Missions keep the bindings, start pages and MISSION START included.
+  - `overrides/aim.c` (`aim_game_frame`) knows when a mission is in play; it ends only when the
+    game stops taking the pad (sGamePad +0x2A8 is 0), not when the player's step stops, so a scene
+    in a mission can't change the buttons. In the hub it's always a menu (`hub_flow`): the step
+    runs a few frames more after a mission. `REM3D_OWN_MENUS=0` keeps the bindings everywhere.
+  - zakuro: `zakuro_menu_buttons(in_menu)`. Not `zakuro_menu_input_mark`, which also takes the
+    touch screen from the mouse and lasts 8 frames more. A button held while the mapping changes
+    stays what it was until let go (`Gamepads::follow_menu`), so no second press.
+  - X and Y stay by position: the game's "Y COSTUME CHANGE" is Xbox X, "X PROFILE" is Xbox Y.
+  - `REM3D_PLAY_LOG` also logs the game's A and B presses and which mapping is on.
+- "Continue?" after time up or the player's death (2026-12-15, the user's report): it was all black
+  but a corner. Cause, older than the hub: uGUI_Continue (vtable 0x87B574, `continue.gui`) is on
+  the touch screen while the mission's touch HUD still draws, so the popup stayed down as for the
+  HUD, and the minimap's copy on the top screen (`single_screen.c`) showed that bit of it. Now it
+  pops up as the pause does, under a black of ours (slot 29) so the HUD's
+  weapon grid doesn't flash while the game fades (`overrides/menus.c`, `continue_frame`; counted
+  in game frames). A, Enter or a click answers, after the question can be read; the game has no
+  Back there. Yes keeps the unit drawing thru the whole restart, so its end isn't the answer's.
+  Time up tested; dying is the same unit and state by the code, not seen in a run yet, DUO neither.
+- The minimap and skill copies on the top screen showed a piece of whatever covered the mission's
+  HUD on the touch screen: the pause, "Quit game?", loading (2026-12-15, the user's report). Now
+  one rule (`single_screen.c`, `hud_pieces_frame`): any unit outside the HUD that draws objects
+  on the touch screen hides them, since in play none does. They fade, 8 game frames out and 12 in;
+  the pause's wipe takes some 10 to reach their part of the touch screen.
+- The pause fades, never pops (2026-12-15, the user's rule). Two flashes, both older than the hub:
+  the game wipes the pause over the touch screen's HUD and off it again, so the popup showed the
+  bright weapon grid; and while our options were up nothing kept the popup up, so the mission
+  showed undimmed between them and the pause. Now (`overrides/menus.c`, `pause_frame`):
+  - While uPauseMainMerce (0x87BC08) draws, options included, the popup has a level of its own,
+    its dimming with it: in over 10 game frames once the minimap and skill copies are gone, out
+    over 10 from the press that closes the pause. That press sets uPauseMainMerce +0x18A: back,
+    RESUME, and Yes to RESTART or QUIT. The game takes longer than that to start again, so
+    nothing waits for the fade.
+  - The mission's HUD, and the game's options under ours, aren't drawn on the touch screen then
+    (`rem3d_touch_skips`, asked by `widescreen.c`): the panel behind the pause is plain black.
+  - zakuro: `zakuro_touch_popup_level(0 to 1)`; the touch screen takes no touches under a front
+    end's own menu, since the popup is now up behind our options.
 - Open: the intro's
   MT Framework logo still pops the touch screen up (title states 5-7, as before).
 

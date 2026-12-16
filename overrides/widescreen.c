@@ -69,6 +69,8 @@ static uint32_t as_bits(float f) { uint32_t b; memcpy(&b, &f, 4); return b; }
 void rem3d_gui_unit_drawn(Context *ctx, uint32_t unit);
 /* menus.c: a GUI unit drew objects on the touch screen last time */
 void rem3d_touch_unit_drawn(Context *ctx, uint32_t unit);
+/* menus.c: not seen there now, so not drawn */
+int rem3d_touch_skips(Context *ctx, uint32_t unit);
 
 #define GUI_GLOBALS   0x0083D510u /* +0xF8, +0xFC: GUI scale x, y */
 #define GUI_SHAKE_PTR 0x008BE790u /* -> object, +0x64 screen id, +0x68/+0x6C offset */
@@ -239,6 +241,7 @@ RECOMP_OVERRIDE(0x00475DB8) {
     mem_write32(ctx, draw + 0x720, block);
     mem_write32(ctx, draw + 0x14, block + size);
     mem_write32(ctx, draw + 0x1A0, mem_read32(ctx, draw + 0x1A0) | 1);
+    int bottom = 0;
     if (block) {
         float sx = 2.0f / (float)(x1 - x0), sy = -2.0f / (float)(y1 - y0), ox, oy = 1.0f;
         uint32_t screen = mem_read32(ctx, GUI_SCREEN_PTR) + 0x6000;
@@ -255,7 +258,7 @@ RECOMP_OVERRIDE(0x00475DB8) {
          * centre or, for a layer at one side, toward that side's edge */
         int axis = x1 - x0 == 400 ? 0 : y1 - y0 == 400 ? 1 : -1;
         /* the touch screen is 320 pixels along its long side */
-        int bottom = x1 - x0 == 320 || y1 - y0 == 320;
+        bottom = x1 - x0 == 320 || y1 - y0 == 320;
         Layer *l = find_layer(self, bottom);
         l->vtable = mem_read32(ctx, self);
         l->axis = axis;
@@ -285,7 +288,7 @@ RECOMP_OVERRIDE(0x00475DB8) {
     mem_write32(ctx, arg + 0x1C, as_bits(layer_depth));
     ctx->vfp[0] = as_bits(layer_depth);
     uint32_t instance = mem_read32(ctx, self + 0xF4);
-    if ((flags & 1) && instance) {
+    if ((flags & 1) && instance && !(bottom && rem3d_touch_skips(ctx, self))) {
         uint32_t d = mem_read32(ctx, draw + 0x1D0);
         mem_write32(ctx, draw + 0x1D0, (d & 0x1F) | (mem_read32(ctx, self + 0x15C) << 5));
         ctx->r[0] = instance;

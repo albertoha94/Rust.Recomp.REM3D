@@ -31,6 +31,7 @@ use zakuro::Scheme;
 
 use crate::assets::{self, Font, Image};
 
+mod hub;
 mod options;
 mod screens;
 
@@ -63,6 +64,9 @@ const SLOT_TITLE_SHOWN: usize = 0;
 const SLOT_TITLE_VIEW: usize = 1;
 const SLOT_TITLE_CURSOR: usize = 2;
 const SLOT_TITLE_ENTRIES: usize = 3;
+/// how black the window is, 0-255, over one of the game's own screens as it comes and goes
+/// ("Continue?", overrides/menus.c continue_frame)
+const SLOT_BLACK: usize = 29;
 const VIEW_PRESS_START: u32 = 1;
 const VIEW_NEW_GAME: u32 = 2;
 const VIEW_LIST: u32 = 3;
@@ -140,6 +144,8 @@ pub struct Assets {
     /// the quit dialog's texts: QUIT, Quit game?, Yes, No
     quit: [String; 4],
     options: Option<options::OptionAssets>,
+    /// the hub's main menu
+    hub: Option<hub::HubMenu>,
 }
 
 /// reads what the title menu needs from the extracted RomFS
@@ -163,6 +169,7 @@ pub fn load() -> Result<Assets, String> {
         // restart_txt_02 is the game's own quit question, whatever its label says
         quit: [text("quit")?, text("restart_txt_02")?, text("yes")?, text("no")?],
         options: Some(options::load(&romfs, &messages)?),
+        hub: Some(hub::HubMenu::load(&romfs, messages)?),
     })
 }
 
@@ -197,6 +204,7 @@ fn upload(ctx: &egui::Context, name: &str, image: &Image, options: TextureOption
 /// the title's menus, drawn while the game shows them
 pub struct TitleMenu {
     options: options::OptionsMenu,
+    hub: hub::HubMenu,
     /// our title screens, fading in and out (PRESS START, NEW GAME / CONTINUE, the list)
     screens: Screens<TitleScreen>,
     /// what's under them (the copyright line, the scheme icon): in w/ the title's menus, out
@@ -232,6 +240,7 @@ impl TitleMenu {
         let options = assets.options.take().expect("load() reads the options' files");
         TitleMenu {
             options: options::OptionsMenu::new(options),
+            hub: assets.hub.take().expect("load() reads the hub's files"),
             screens: Screens::default(),
             whole: screens::Fade::default(),
             assets,
@@ -258,6 +267,13 @@ impl TitleMenu {
         // the mouse, followed even while no menu of ours is up, so one sitting still where a menu
         // comes up doesn't count as moving there
         let mouse = self.mouse(ctx);
+        if self.hub.update(now, &Canvas::new(ctx), mouse) {
+            self.paint_hub(ctx, now, mouse);
+        }
+        let black = zakuro::frontend_value(SLOT_BLACK).min(255);
+        if black > 0 {
+            Canvas::new(ctx).painter.rect_filled(ctx.content_rect(), 0.0, rgba(BLACK, black as f32 / 255.0));
+        }
         if self.options.showing(now) {
             self.screens.hide(now);
             self.whole.set(now, false);
@@ -390,7 +406,8 @@ impl TitleMenu {
         }
         // the scheme icon, from the first frame until a moment after the first press
         let steady = self.first_input.is_none_or(|at| now - at < SCHEME_ICON_AFTER_INPUT);
-        scheme_notice(&canvas.faded(total), textures, now, scheme, self.scheme_changed, steady);
+        let faded = canvas.faded(total);
+        scheme_notice(&faded, &faded, textures, now, scheme, self.scheme_changed, steady);
     }
 
     /// the game's textures, uploaded the first time
@@ -411,6 +428,27 @@ impl TitleMenu {
             keyboard: upload(ctx, "rem3d keyboard", &keyboard_image(), TextureOptions::LINEAR),
             option: upload(ctx, "rem3d option atlas", &assets.option, TextureOptions::LINEAR),
         })
+    }
+
+    /// the hub's main menu (hub.rs), w/ the scheme notice; whatever is used tells whether the
+    /// pointer shows
+    fn paint_hub(&mut self, ctx: &egui::Context, now: Instant, mouse: Mouse) {
+        let scheme = zakuro::input_scheme();
+        if self.hub.up() {
+            if self.scheme.is_some_and(|was| was != scheme) {
+                self.scheme_changed = Some(now);
+            }
+            self.last_used.mouse(now, mouse, None);
+            if scheme == Scheme::Controller || ctx.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))) {
+                self.last_used.key();
+            }
+        }
+        self.scheme = Some(scheme);
+        let textures = Self::textures(&mut self.textures, &self.assets, ctx);
+        let canvas = Canvas::new(ctx);
+        self.hub.paint(&canvas, textures, now, scheme);
+        let (notice, icon) = self.hub.notice_canvas(&canvas, now);
+        scheme_notice(&notice, &icon, textures, now, scheme, self.scheme_changed, false);
     }
 
     /// the options while the game shows them (options.rs), w/ the pointer and the scheme notice
@@ -447,7 +485,7 @@ impl TitleMenu {
                 self.last_used.key();
             }
         }
-        scheme_notice(&canvas, textures, now, scheme, self.scheme_changed, false);
+        scheme_notice(&canvas, &canvas, textures, now, scheme, self.scheme_changed, false);
     }
 
     /// the pointer, over everything (zakuro's top painter, after Zakuro's own menus and windows):
@@ -503,18 +541,18 @@ impl TitleMenu {
 }
 
 /// handoff 5: the scheme icon (steady: shown w/o a change, as the title does at first) and, after
-/// a change, the notice w/ the icon flashing, then fading out
-fn scheme_notice(canvas: &Canvas, textures: &Textures, now: Instant, scheme: Scheme, changed: Option<Instant>, steady: bool) {
+/// a change, the notice w/ the icon flashing, then fading out; `right`: where the icon goes
+fn scheme_notice(canvas: &Canvas, right: &Canvas, textures: &Textures, now: Instant, scheme: Scheme, changed: Option<Instant>, steady: bool) {
     let icon = if scheme == Scheme::Controller { &textures.controller } else { &textures.keyboard };
     match changed.map(|at| now - at).filter(|&since| since < NOTICE_SHOWN + NOTICE_FADE) {
         Some(since) => {
             let fade = if since > NOTICE_SHOWN { 1.0 - (since - NOTICE_SHOWN).as_secs_f32() / NOTICE_FADE.as_secs_f32() } else { 1.0 };
             // 25-100 %, 2.5 times a second
             let flash = if since < NOTICE_FLASH { 0.625 + 0.375 * (since.as_secs_f32() * 2.5 * std::f32::consts::TAU).cos() } else { 1.0 };
-            canvas.scheme_icon(icon, fade, flash);
+            right.scheme_icon(icon, fade, flash);
             canvas.notice(&textures.eng, NOTICE_TEXT, fade);
         }
-        None if steady => canvas.scheme_icon(icon, 1.0, 1.0),
+        None if steady => right.scheme_icon(icon, 1.0, 1.0),
         None => {}
     }
 }
