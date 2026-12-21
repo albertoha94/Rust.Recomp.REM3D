@@ -178,6 +178,7 @@ fn white(mut image: Image) -> Image {
     for pixel in image.pixels.chunks_exact_mut(4) {
         pixel[..3].fill(255);
     }
+    image.big = image.big.map(|big| Box::new(white(*big)));
     image
 }
 
@@ -197,7 +198,68 @@ struct Textures {
     option: TextureHandle,
 }
 
+/// an upscaled picture on the graphics card
+struct Upscaled {
+    /// the size its places are in (Image::width and height)
+    size: [usize; 2],
+    /// itself at half its size, a quarter...: the GUI's textures have no smaller sizes of their own,
+    /// and a big one drawn small would shimmer
+    smaller: Vec<TextureHandle>,
+}
+
+static UPSCALED: std::sync::Mutex<Vec<(egui::TextureId, Upscaled)>> = std::sync::Mutex::new(Vec::new());
+
+/// the size a texture's places are in
+fn size(texture: &TextureHandle) -> [usize; 2] {
+    let upscaled = UPSCALED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    upscaled.iter().find(|(id, _)| *id == texture.id()).map_or(texture.size(), |(_, upscaled)| upscaled.size)
+}
+
+/// how many texels a pixel of the screen may take before the next smaller size is drawn
+const DENSEST: f32 = 1.6;
+
+/// the texture to draw: of an upscaled one the size that suits a part `across` wide in its places,
+/// drawn `points` wide
+fn suited(ctx: &egui::Context, texture: &TextureHandle, across: f32, points: f32) -> egui::TextureId {
+    let upscaled = UPSCALED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some((_, own)) = upscaled.iter().find(|(id, _)| *id == texture.id()) else { return texture.id() };
+    let mut dense = across * texture.size()[0] as f32 / own.size[0] as f32 / (points * ctx.pixels_per_point()).max(0.01);
+    let mut suited = texture.id();
+    for smaller in &own.smaller {
+        if dense <= DENSEST {
+            break;
+        }
+        suited = smaller.id();
+        dense /= 2.0;
+    }
+    suited
+}
+
+/// half as wide and high (its colours are premultiplied, so clear ones don't count)
+fn halved(image: &ColorImage) -> ColorImage {
+    let [width, height] = image.size.map(|side| side / 2);
+    let texel = |i: usize| {
+        let (x, y) = (i % width * 2, i / width * 2);
+        let four = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| image.pixels[(y + dy) * image.size[0] + x + dx].to_array());
+        let [r, g, b, a] = [0, 1, 2, 3].map(|c| ((four.iter().map(|p| p[c] as u32).sum::<u32>() + 2) / 4) as u8);
+        Color32::from_rgba_premultiplied(r, g, b, a)
+    };
+    ColorImage::new([width, height], (0..width * height).map(texel).collect())
+}
+
 fn upload(ctx: &egui::Context, name: &str, image: &Image, options: TextureOptions) -> TextureHandle {
+    if let Some(big) = &image.big {
+        let mut whole = ColorImage::from_rgba_unmultiplied([big.width, big.height], &big.pixels);
+        let mut smaller = Vec::new();
+        let texture = ctx.load_texture(name, whole.clone(), TextureOptions::LINEAR);
+        while smaller.len() < 3 && whole.size.iter().all(|side| side % 2 == 0) {
+            whole = halved(&whole);
+            smaller.push(ctx.load_texture(format!("{name} {}", whole.size[0]), whole.clone(), TextureOptions::LINEAR));
+        }
+        let own = Upscaled { size: [image.width, image.height], smaller };
+        UPSCALED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((texture.id(), own));
+        return texture;
+    }
     ctx.load_texture(name, ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.pixels), options)
 }
 
@@ -1115,11 +1177,16 @@ impl Canvas {
         self.painter.rect_filled(self.rect(x, y, w, h), 0.0, colour);
     }
 
+    /// see suited; w in 1080p units
+    fn suited(&self, texture: &TextureHandle, across: f32, w: f32) -> egui::TextureId {
+        suited(self.painter.ctx(), texture, across, w * self.k)
+    }
+
     /// a part of a texture stretched to x, y, w, h
     fn part(&self, texture: &TextureHandle, [sx, sy, sw, sh]: [f32; 4], x: f32, y: f32, w: f32, h: f32, tint: Color32) {
-        let [tw, th] = texture.size().map(|v| v as f32);
+        let [tw, th] = size(texture).map(|v| v as f32);
         let uv = Rect::from_min_max(Pos2::new(sx / tw, sy / th), Pos2::new((sx + sw) / tw, (sy + sh) / th));
-        self.painter.image(texture.id(), self.rect(x, y, w, h), uv, tint);
+        self.painter.image(self.suited(texture, sw, w), self.rect(x, y, w, h), uv, tint);
     }
 
     /// the mock's halo: a soft dark ring around a shape, for reading over the title art
@@ -1147,6 +1214,7 @@ impl Canvas {
             Align::Center => x - width / 2.0,
         };
         let line = font.font.line_height as f32;
+        let texture = self.suited(&font.texture, 1.0, scale);
         let glyphs = |dx: f32, dy: f32, colour: Color32| {
             let mut pen = left;
             for c in text.chars() {
@@ -1156,7 +1224,7 @@ impl Canvas {
                     Pos2::new(gx / font.size[0], gy / font.size[1]),
                     Pos2::new((gx + gw) / font.size[0], (gy + line) / font.size[1]),
                 );
-                self.painter.image(font.texture.id(), self.rect(pen + dx, y + dy, gw * scale, line * scale), uv, colour);
+                self.painter.image(texture, self.rect(pen + dx, y + dy, gw * scale, line * scale), uv, colour);
                 pen += g.advance as f32 * scale;
             }
         };
@@ -1374,7 +1442,7 @@ impl Canvas {
         self.fill(x, y, w, h, rgba(INK, 0.5 * fade));
         self.fill(x, y + h - PT, w, PT, rgba(ACCENT_HI, fade));
         let cw = 32.0 * PT;
-        let [iw, ih] = icon.size().map(|v| v as f32);
+        let [iw, ih] = size(icon).map(|v| v as f32);
         let tint = Color32::from_white_alpha((fade * flash * 255.0).round() as u8);
         self.part(icon, [0.0, 0.0, iw, ih], x + (w - cw) / 2.0, y + 3.0 * PT, cw, cw * ih / iw, tint);
     }
@@ -1551,7 +1619,7 @@ fn raster(width: usize, height: usize, sample: impl Fn(f32, f32) -> [f32; 4]) ->
             }
         }
     }
-    Image { width, height, pixels }
+    Image { width, height, pixels, big: None }
 }
 
 /// the controller's body, M22,8 L36,5 L64,5 L78,8 L86,12 C95,28 100,50 97,62 C94,71 84,72 78,64

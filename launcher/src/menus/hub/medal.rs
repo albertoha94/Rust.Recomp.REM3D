@@ -12,7 +12,7 @@ use zakuro::Scheme;
 
 use super::super::options::ARROW;
 use super::super::screens::{Fade, Screens};
-use super::super::{rgba, Align, Canvas, Mouse, Prompt, Textures, ACCENT, ACCENT_HI, GREY_BUTTON, PT, WHITE};
+use super::super::{rgba, size, Align, Canvas, Mouse, Prompt, Textures, ACCENT, ACCENT_HI, GREY_BUTTON, PT, WHITE};
 use super::draw::{cut_by, Layout, Scene};
 use super::person::{corners, put, within, wrap, Place, SOFT};
 use super::LIGHT;
@@ -462,8 +462,8 @@ fn star(canvas: &Canvas, sheet: &TextureHandle, cell: [u8; 2], [x, y, w, h]: Pla
     if shine < SWEEP {
         // the star again, added, lit along a slanted band on its way from the lower left
         const N: usize = 16;
-        let (band, [tw, th]) = (lerp(0.1, 0.9, shine / SWEEP), sheet.size().map(|v| v as f32));
-        let mut mesh = Mesh::with_texture(sheet.id());
+        let (band, [tw, th]) = (lerp(0.1, 0.9, shine / SWEEP), size(sheet).map(|v| v as f32));
+        let mut mesh = Mesh::with_texture(canvas.suited(sheet, 132.0, w));
         for i in 0..(N + 1) * (N + 1) {
             let [u, v] = [i % (N + 1), i / (N + 1)].map(|c| c as f32 / N as f32);
             let light = (1.0 - ((u + 1.0 - v) / 2.0 - band).abs() / 0.09).max(0.0);

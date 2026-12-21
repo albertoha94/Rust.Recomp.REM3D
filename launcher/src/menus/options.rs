@@ -591,7 +591,7 @@ impl OptionsMenu {
 
         // the backdrop: the title dimmed, the game's wireframe over it, its header and help strip
         under.fill(0.0, 0.0, 1920.0, 1080.0, rgba(BLACK, 0.72));
-        let [bw, bh] = own.backdrop.size().map(|v| v as f32);
+        let [bw, bh] = super::size(&own.backdrop).map(|v| v as f32);
         under.part(&own.backdrop, [0.0, 0.0, bw, bh], 0.0, 0.0, 1920.0, 1080.0, Color32::WHITE);
         under.part3(&textures.option, super::GREY_BUTTON, 8.0, -6.0, -8.0, 1932.0, 128.0);
         under.fill(0.0, 118.0, 1920.0, PT, rgba(ACCENT, 0.55));
@@ -674,7 +674,7 @@ fn draw_page(canvas: &Canvas, textures: &Textures, own: &OptionTextures, texts: 
                 let (px, py) = (ROW_X + ROW_W - pw, rows[1][1] + ROW_H + 40.0);
                 canvas.fill(px - 9.0, py - 9.0, pw + 18.0, ph + 18.0, rgba(INK, 0.5));
                 canvas.fill(px - 9.0, py + ph + 9.0 - PT, pw + 18.0, PT, rgba(ACCENT_HI, 1.0));
-                let [tw, th] = colour.size().map(|v| v as f32);
+                let [tw, th] = super::size(colour).map(|v| v as f32);
                 canvas.part(colour, [0.0, 0.0, 400.0f32.min(tw), 240.0f32.min(th)], px, py, pw, ph, Color32::WHITE);
             }
             // the Details button under CONTROL TYPES (mock o11)
@@ -918,9 +918,9 @@ pub(super) fn draw_glyph_low(canvas: &Canvas, textures: &Textures, glyph: Glyph,
 impl Canvas {
     /// a sprite drawn mirrored left to right
     pub(super) fn part_flipped(&self, texture: &TextureHandle, [sx, sy, sw, sh]: [f32; 4], x: f32, y: f32, w: f32, h: f32) {
-        let [tw, th] = texture.size().map(|v| v as f32);
+        let [tw, th] = super::size(texture).map(|v| v as f32);
         let uv = egui::Rect::from_min_max(Pos2::new((sx + sw) / tw, sy / th), Pos2::new(sx / tw, (sy + sh) / th));
-        let mut mesh = egui::Mesh::with_texture(texture.id());
+        let mut mesh = egui::Mesh::with_texture(self.suited(texture, sw, w));
         mesh.add_rect_with_uv(self.rect(x, y, w, h), uv, Color32::from_white_alpha((self.painter.opacity() * 255.0) as u8));
         self.painter.add(Shape::mesh(mesh));
     }

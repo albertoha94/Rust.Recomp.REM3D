@@ -1,7 +1,8 @@
 //! The pictures the hub's main menu is drawn from, made from the game's sheets (id_merce
 //! 02_icon and 30_menu) once, off the game's thread: the stage pictures at 3x, the weapon and
 //! skill icons and the characters at 4x (Lanczos, a light sharpening on the last three, as in
-//! the approved mock), and each stage blurred and toned orange for the backdrop.
+//! the approved mock), and each stage blurred and toned orange for the backdrop. With the setup's
+//! upscaled sheets (graphics.rs) the pictures come from those, already 4x as wide and high.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -70,7 +71,7 @@ impl Picture {
     fn get(&mut self, ctx: &egui::Context) -> &TextureHandle {
         self.texture.get_or_insert_with(|| {
             // a job that failed leaves a clear pixel
-            let image = self.job.take().and_then(|job| job.join().ok()).unwrap_or(Image { width: 1, height: 1, pixels: vec![0; 4] });
+            let image = self.job.take().and_then(|job| job.join().ok()).unwrap_or(Image { width: 1, height: 1, pixels: vec![0; 4], big: None });
             super::super::upload(ctx, &self.name, &image, self.options)
         })
     }
@@ -292,7 +293,12 @@ fn none(n: usize) -> Vec<Option<Picture>> {
 
 fn crop(image: &Image, [x, y, w, h]: [usize; 4]) -> Image {
     let pixels = (y..y + h).flat_map(|row| image.pixels[(row * image.width + x) * 4..][..w * 4].iter().copied()).collect();
-    Image { width: w, height: h, pixels }
+    // the same part of the upscaled one, k times as big
+    let big = image.big.as_ref().map(|big| {
+        let k = big.width / image.width;
+        Box::new(crop(big, [x * k, y * k, w * k, h * k]))
+    });
+    Image { width: w, height: h, pixels, big }
 }
 
 /// its lightness alone
@@ -301,12 +307,15 @@ fn grey(mut image: Image) -> Image {
         let light = (p[0] as f32 * 0.213 + p[1] as f32 * 0.715 + p[2] as f32 * 0.072).round() as u8;
         p[..3].fill(light);
     }
+    image.big = image.big.map(|big| Box::new(grey(*big)));
     image
 }
 
 fn stage_part(sheet: &Image, stage: usize) -> Image {
     let mut part = crop(sheet, [stage % 3 * 160 + 5, stage / 3 * 80 + 5, STAGE_PART[0], STAGE_PART[1]]);
-    part.pixels.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 255);
+    for pixels in std::iter::once(&mut part.pixels).chain(part.big.as_mut().map(|big| &mut big.pixels)) {
+        pixels.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 255);
+    }
     part
 }
 
@@ -370,8 +379,12 @@ fn filter(image: &Floats, across: &Weights, down: &Weights) -> Floats {
     Floats { width, height: down.len(), pixels }
 }
 
-/// k times as big; sharp: an unsharp mask on its colours (radius 3, 70 %, from 2 up)
+/// k times as big; sharp: an unsharp mask on its colours (radius 3, 70 %, from 2 up). An upscaled
+/// picture is taken as it is, its places those of one k times as big
 fn enlarge(image: &Image, k: usize, sharp: bool) -> Image {
+    if let Some(big) = &image.big {
+        return Image { width: image.width * k, height: image.height * k, pixels: Vec::new(), big: Some(big.clone()) };
+    }
     let pixels = image.pixels.chunks_exact(4).map(|p| [p[0], p[1], p[2], 255].map(|c| c as f32 * p[3] as f32 / 255.0)).collect();
     let small = Floats { width: image.width, height: image.height, pixels };
     let mut big = filter(&small, &lanczos(image.width, image.width * k), &lanczos(image.height, image.height * k));
@@ -395,7 +408,7 @@ fn enlarge(image: &Image, k: usize, sharp: bool) -> Image {
 }
 
 fn bytes(image: &Floats) -> Image {
-    Image { width: image.width, height: image.height, pixels: image.pixels.iter().flat_map(|p| p.map(|c| c.round().clamp(0.0, 255.0) as u8)).collect() }
+    Image { width: image.width, height: image.height, pixels: image.pixels.iter().flat_map(|p| p.map(|c| c.round().clamp(0.0, 255.0) as u8)).collect(), big: None }
 }
 
 /// a stage's picture blurred, its lightness stretched to the full range and toned: dark brown,
@@ -429,7 +442,7 @@ mod tests {
                 pixels[(y * 8 + x) * 4..][..4].copy_from_slice(&[200, 100, 50, 255]);
             }
         }
-        let big = enlarge(&Image { width: 8, height: 8, pixels }, 4, false);
+        let big = enlarge(&Image { width: 8, height: 8, pixels, big: None }, 4, false);
         assert_eq!((big.width, big.height), (32, 32));
         let at = |x: usize, y: usize| &big.pixels[(y * 32 + x) * 4..][..4];
         assert_eq!(at(31, 16), [200, 100, 50, 255]);
@@ -449,7 +462,7 @@ mod tests {
     #[test]
     fn toned_pictures_span_the_tones() {
         let pixels = (0..150 * 70).flat_map(|i| [if i % 150 < 75 { 0u8 } else { 255 }; 3].into_iter().chain([255])).collect();
-        let toned = toned(&Image { width: 150, height: 70, pixels });
+        let toned = toned(&Image { width: 150, height: 70, pixels, big: None });
         assert_eq!((toned.width, toned.height), (480, 270));
         assert_eq!(&toned.pixels[..3], [6, 3, 1]);
         assert_eq!(&toned.pixels[479 * 4..][..3], [255, 150, 60]);

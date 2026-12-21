@@ -14,7 +14,7 @@ use zakuro::egui::{self, epaint::Vertex, Color32, CornerRadius, Key, Mesh, Pos2,
 use zakuro::{Bind, Scheme};
 
 use super::super::screens::Fade;
-use super::super::{circle_keys, keys, rgba, Align, Canvas, Mouse, Prompt, Textures, ACCENT, ACCENT_HI, BLACK, MOUSE_CLICK, WHITE};
+use super::super::{circle_keys, keys, rgba, size, Align, Canvas, Mouse, Prompt, Textures, ACCENT, ACCENT_HI, BLACK, MOUSE_CLICK, WHITE};
 use super::art::Art;
 use super::draw::{cut_by, Layout};
 use super::person::{one_line, wrap, SETS, SOFT};
@@ -522,7 +522,7 @@ impl Inventory {
         if let Some((cell, at)) = self.refused {
             if now - at < REFUSED_SHOWS {
                 let [x, y, s] = place(cell);
-                let [w, h] = no_use.size().map(|v| v as f32);
+                let [w, h] = size(&no_use).map(|v| v as f32);
                 c.faded(0.92).part(&no_use, [0.0, 0.0, w, h], x + s * 0.14, y + s * 0.1, s * 0.72, s * 0.72, Color32::WHITE);
             } else {
                 self.refused = None;

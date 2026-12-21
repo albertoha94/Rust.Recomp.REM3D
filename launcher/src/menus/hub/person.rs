@@ -11,7 +11,7 @@ use zakuro::egui::{Color32, CornerRadius, Pos2, Stroke, StrokeKind};
 use zakuro::Scheme;
 
 use super::super::screens::{Fade, Screens};
-use super::super::{rgba, Align, Canvas, FontTex, Mouse, Prompt, Textures, ACCENT, ACCENT_HI, BLACK, GREY_BUTTON, PT, WHITE};
+use super::super::{rgba, size, Align, Canvas, FontTex, Mouse, Prompt, Textures, ACCENT, ACCENT_HI, BLACK, GREY_BUTTON, PT, WHITE};
 use super::art::{self, Art, Lists};
 use super::draw::{self, inside, Layout, Point, Scene};
 use super::{Skill, LIGHT};
@@ -1084,7 +1084,7 @@ fn portrait(canvas: &Canvas, lists: &Lists, who: Option<usize>, [x, y, w, h]: Pl
         canvas.part(&lists.tiles, art::tile(who), x, y, w, h, Color32::WHITE);
         return;
     }
-    let [tw, th] = lists.locked.size().map(|v| v as f32);
+    let [tw, th] = size(&lists.locked).map(|v| v as f32);
     canvas.faded(0.34).part(&lists.locked, [0.0, 0.0, tw, th], x, y, w, h, Color32::WHITE);
 }
 

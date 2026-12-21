@@ -4,7 +4,7 @@
 
 use zakuro::egui::{self, Color32, Pos2, Shape, Stroke, TextureHandle};
 
-use super::super::{rgba, Align, Canvas, FontTex, Textures, ACCENT, ACCENT_HI, BLACK, CORNER, GREY_BUTTON, INK, ORANGE_BUTTON, PLATE, PT, WHITE};
+use super::super::{rgba, size, Align, Canvas, FontTex, Textures, ACCENT, ACCENT_HI, BLACK, CORNER, GREY_BUTTON, INK, ORANGE_BUTTON, PLATE, PT, WHITE};
 use super::art::{Pictures, PEOPLE};
 use super::select::Panel;
 use super::{Button, Skill, Texts, View, RANKS};
@@ -190,7 +190,9 @@ impl Canvas {
     /// a convex outline filled top to bottom thru the colours at `stops`, w/ a picture over its
     /// place if there is one
     pub(super) fn shade(&self, points: &[Point], stops: &[(f32, Color32)], picture: Option<(&TextureHandle, [f32; 4])>) {
-        let mut mesh = picture.map_or_else(egui::Mesh::default, |(texture, _)| egui::Mesh::with_texture(texture.id()));
+        let mut mesh = picture.map_or_else(egui::Mesh::default, |(texture, [_, _, w, _])| {
+            egui::Mesh::with_texture(self.suited(texture, size(texture)[0] as f32, w))
+        });
         let mut add = |top: f32, bottom: f32, from: Color32, to: Color32| {
             let part = band(points, top, bottom);
             if part.len() < 3 {
@@ -261,7 +263,7 @@ impl Canvas {
 impl Canvas {
     /// a weapon of a set on its plate; none: the plate alone
     pub(super) fn weapon(&self, plate: &TextureHandle, set: Option<&TextureHandle>, i: usize, [x, y]: Point, size: f32) {
-        let [pw, ph] = plate.size().map(|v| v as f32);
+        let [pw, ph] = super::super::size(plate).map(|v| v as f32);
         self.part(plate, [0.0, 0.0, pw, ph], x, y, size, size, Color32::WHITE);
         if let Some(set) = set {
             self.icon_only(set, i, [x, y], size);
@@ -315,7 +317,7 @@ pub(super) fn backdrop(canvas: &Canvas, pictures: &Pictures, over: &[(TextureHan
     let (min, max) = (canvas.unit(screen.min), canvas.unit(screen.max));
     let (x, y, w, h) = (min.x, min.y, max.x - min.x, max.y - min.y);
     let whole = |texture: &TextureHandle, tint: Color32| {
-        let [tw, th] = texture.size().map(|v| v as f32);
+        let [tw, th] = size(texture).map(|v| v as f32);
         canvas.part(texture, [0.0, 0.0, tw, th], x, y, w, h, tint);
     };
     canvas.fill(x, y, w, h, rgba([5, 2, 1], 1.0));
@@ -550,7 +552,7 @@ impl Scene<'_> {
         self.plate(canvas, Button::Mission);
         let heat = self.heat[Button::Mission as usize];
         let [x, y, w, h] = self.mission_picture();
-        let [pw, ph] = self.pictures.stage.size().map(|v| v as f32);
+        let [pw, ph] = size(&self.pictures.stage).map(|v| v as f32);
         canvas.part(&self.pictures.stage, [0.0, 0.0, pw, ph], x, y, w, h, Color32::WHITE);
         canvas.outline(&[[x, y], [x + w, y], [x + w, y + h], [x, y + h]], 3.0, rgba(ACCENT, 0.55 + 0.4 * heat));
         self.mission_texts(canvas);

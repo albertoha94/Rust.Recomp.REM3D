@@ -10,6 +10,13 @@ first time; build\romfs\.extracted marks a finished extraction (delete build\rom
   .\build.ps1 -Overrides    recompile only overrides\*.c into the existing build, then rebuild
                             rem3d.exe (~1 min); adding or removing an override needs
                             -Recompile, since the function table changes
+  .\build.ps1 -Textures     only upscale the game's textures into build\textures (some minutes on a
+                            graphics card with Vulkan), as the release's setup does; rem3d.exe
+                            then uses them, but with --graphics original. A second run goes on
+                            where a cut-short one was. -RealEsrgan: the unzipped portable
+                            realesrgan-ncnn-vulkan for Windows (v0.2.5.0,
+                            https://github.com/xinntao/Real-ESRGAN/releases), else %REALESRGAN%,
+                            else C:\tools\realesrgan
   .\build.ps1 -Symbols      only re-extract the code and rebuild build\symbols.csv (seconds)
 
 Needs: Rust, 3dsrecomp (cargo install), LLVM clang + llvm-ar, Python 3, Git, and the zakuro clone
@@ -19,6 +26,8 @@ param(
     [switch]$Recompile,
     [switch]$Symbols,
     [switch]$Overrides,
+    [switch]$Textures,
+    [string]$RealEsrgan = $(if ($env:REALESRGAN) { $env:REALESRGAN } else { 'C:\tools\realesrgan' }),
     [string]$Rom = "$PSScriptRoot\File\Resident Evil - The Mercenaries 3D (USA) (En,Fr) (Rev 1).cci"
 )
 $ErrorActionPreference = 'Stop'
@@ -42,7 +51,7 @@ $python = "$root\.venv\Scripts\python.exe"
 $clang = 'C:\Program Files\LLVM\bin\clang.exe'
 $ar = 'C:\Program Files\LLVM\bin\llvm-ar.exe'
 $venvReady = Test-Run $python @('-I', '-c', 'import capstone')
-$makeCode = $Recompile -or -not (Test-Path -LiteralPath "$root\port\code\librecomp.a")
+$makeCode = -not $Textures -and ($Recompile -or -not (Test-Path -LiteralPath "$root\port\code\librecomp.a"))
 
 # what this run uses and isn't there, all told at once
 $missing = @()
@@ -56,6 +65,9 @@ if (-not $Symbols) {
     }
     if (($makeCode -or $Overrides) -and -not ((Test-Path $clang) -and (Test-Path $ar))) {
         $missing += 'LLVM (clang and llvm-ar) in C:\Program Files\LLVM: https://github.com/llvm/llvm-project/releases'
+    }
+    if ($Textures -and -not (Test-Path -LiteralPath "$RealEsrgan\realesrgan-ncnn-vulkan.exe")) {
+        $missing += "Real-ESRGAN in ${RealEsrgan}: the portable realesrgan-ncnn-vulkan for Windows, unzipped, https://github.com/xinntao/Real-ESRGAN/releases (v0.2.5.0); -RealEsrgan <folder> for another place"
     }
     $git = Test-Run 'git' @('--version')
     if (-not $git) { $missing += 'Git: https://git-scm.com/downloads' }
@@ -95,6 +107,13 @@ $romfs = "$root\build\romfs"
 if (-not (Test-Path -LiteralPath "$romfs\.extracted")) {
     Invoke-Step 'extract the data files (RomFS)' { & $python -I "$root\tools\romfs.py" $Rom $romfs }
     Set-Content -Encoding ascii -LiteralPath "$romfs\.extracted" ([IO.Path]::GetFileName($Rom))
+}
+
+if ($Textures) {
+    Push-Location -LiteralPath "$root\setup"
+    try { Invoke-Step 'build rem3d-setup.exe' { cargo build --release } } finally { Pop-Location }
+    Invoke-Step 'upscale the textures' { & "$root\setup\target\release\rem3d-setup.exe" --only-textures "$root\build" --upscaler $RealEsrgan }
+    return
 }
 
 if ($makeCode) {

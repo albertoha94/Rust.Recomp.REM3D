@@ -7,12 +7,14 @@
 //! - The game is found by itself: the path given on the command line, the one remembered from
 //!   last time, a .cci/.3ds beside the program or in a File folder above it, or one picked once.
 //! - Its own options (widescreen, HUD) come first in the settings, Esc opens the menu.
+//! - `--graphics upscaled|original`: the textures the setup upscaled, or the game's (graphics.rs).
 //! - The release (feature `dll`) holds nothing of the game: it loads the code from
 //!   game\rem3d_game.dll beside it, which rem3d-setup.exe (setup/) compiles on the player's PC.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assets;
+mod graphics;
 mod menus;
 
 #[cfg(not(feature = "dll"))]
@@ -127,6 +129,13 @@ fn key_updates() -> Vec<zakuro::KeyUpdate> {
 }
 
 fn main() {
+    let asked = match graphics::asked(cli_value(graphics::OPTION).as_deref()) {
+        Ok(asked) => asked,
+        Err(error) => {
+            eprintln!("[rem3d] {error}");
+            std::process::exit(2);
+        }
+    };
     let folder = app_folder();
     if let Some(folder) = &folder {
         bring_zakuro_saves(folder);
@@ -151,6 +160,9 @@ fn main() {
         return;
     }
 
+    // before our menus read their pictures
+    let textures = graphics::start(folder.as_deref(), asked);
+
     let frontend = zakuro::Frontend {
         name: NAME.to_owned(),
         folder,
@@ -165,6 +177,8 @@ fn main() {
             option("REM3D_60FPS", "60 fps", "Runs the game twice as often as the console did, at the same speed.", true),
             option("REM3D_HUD_ANCHOR", "HUD at the screen edges", "In widescreen, HUD parts at the sides move out to the edges.", true),
             option("REM3D_SINGLE_SCREEN", "Map on the top screen", "In missions, the touch screen's minimap also shows on the top screen.", true),
+            // Upscaled / Original, for a screen of ours: kept, but not in Zakuro's settings
+            zakuro::FrontendOption { hidden: true, ..option(graphics::SETTING, "Upscaled textures", "", graphics::DEFAULT) },
         ],
         // the touch screen comes up by itself for the game's menus (overrides/menus.c), never by hand
         touch_by_game: true,
@@ -182,6 +196,8 @@ fn main() {
         grid: std::env::var_os("REM3D_OWN_MENUS").is_none_or(|value| value != "0"),
         // E: the game's Action (pick up, time bonus...), never a shot (overrides/keyboard.c)
         action_keys: vec![zakuro::KeyCode::KeyE],
+        textures,
+        arguments: vec![graphics::OPTION.to_owned()],
     };
 
     // our own menus (M7), drawn from the game's files; without them the game's own stay
@@ -329,14 +345,14 @@ mod release {
 }
 
 fn option(key: &str, label: &str, hint: &str, default: bool) -> zakuro::FrontendOption {
-    zakuro::FrontendOption { key: key.to_owned(), label: label.to_owned(), hint: hint.to_owned(), default }
+    zakuro::FrontendOption { key: key.to_owned(), label: label.to_owned(), hint: hint.to_owned(), default, hidden: false }
 }
 
-/// zakuro's options that take a value (zakuro/crates/zakuro/src/cli.rs)
-const VALUE_OPTIONS: [&str; 10] =
-    ["--renderer", "--rasterizer", "--scale", "--headless", "--recompiled", "--data", "--state-save", "--state-load", "--fast-forward", "--at"];
+/// the options that take a value: zakuro's (zakuro/crates/zakuro/src/cli.rs) and ours
+const VALUE_OPTIONS: [&str; 11] =
+    [graphics::OPTION, "--renderer", "--rasterizer", "--scale", "--headless", "--recompiled", "--data", "--state-save", "--state-load", "--fast-forward", "--at"];
 
-/// the value of a zakuro option on the command line
+/// the value of an option on the command line
 fn cli_value(name: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     args.iter().position(|arg| arg == name).and_then(|at| args.get(at + 1).cloned())

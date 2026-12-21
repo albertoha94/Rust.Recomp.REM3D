@@ -1,21 +1,28 @@
 //! rem3d-setup: the setup step of a release. It makes the game on the player's PC from their own
 //! copy of it; the release itself holds nothing of the game (no code, no data, no icon).
 //!
-//!   rem3d-setup.exe [<game file>] [--force]
+//!   rem3d-setup.exe [<game file>] [--force] [--no-textures]
 //!
 //! The game file is a decrypted dump of RE: The Mercenaries 3D, USA, Rev 1 (.cci or .3ds): the one
 //! given, else one beside this program or kept in game\ from an earlier setup, else picked in a
 //! dialog. Beside this program the release has clang\ (a trimmed llvm-mingw), overrides\ (the
-//! port's C, which the code is compiled with) and link\librem3d.a (what rem3d.exe exports to it).
+//! port's C, which the code is compiled with), link\librem3d.a (what rem3d.exe exports to it) and
+//! realesrgan\ (Real-ESRGAN, which upscales the textures).
 //! Into game\ it writes:
 //!   <the game>.cci        a copy of the player's file, which rem3d.exe runs (theirs can go)
 //!   romfs\                the game's data files, read by the port's file loading and menus
 //!   icon.rgba             the game's 48x48 icon, for the window
 //!   rem3d_game.dll        the game's code, recompiled by 3dsrecomp and compiled with clang (code.rs)
 //!   objects\              its compiled files, so the next setup compiles only what changed
-//!   setup.version         which setup finished last, written at the very end
+//!   setup.version         which setup finished last, written once the game can be played
+//!   textures\             the game's textures upscaled (textures.rs), with textures.version
 //!   setup.log             what each run did, the last one at the end
 //! The C goes to game\build and is deleted at the end. Exit code 0 = done.
+//!
+//! The textures come last and are extra: without them (--no-textures, no Vulkan, cut short) the game
+//! plays with its own. A later run without --no-textures makes them. A developer's build gets them
+//! from `rem3d-setup --only-textures <folder with romfs\> --upscaler <Real-ESRGAN's folder>`
+//! (build.ps1 -Textures), which does this step alone.
 //!
 //! Each step has a mark of its own, written when it's done, and says itself what it needs, never
 //! by the release's version: a new release redoes only the steps that changed, and a setup cut
@@ -36,7 +43,10 @@ use recomp3ds::rom::Title;
 use sha2::Digest;
 
 mod code;
+mod pictures;
 mod pieces;
+mod texture_set;
+mod textures;
 
 const NAME: &str = "RE: The Mercenaries 3D";
 const TITLE_ID: u64 = 0x0004_0000_0003_5900;
@@ -56,8 +66,9 @@ enum Step {
     Copy,
     Data,
     Code,
+    Textures,
 }
-const SHARES: [(Step, f64); 3] = [(Step::Copy, 1.0), (Step::Data, 1.0), (Step::Code, 48.0)];
+const SHARES: [(Step, f64); 4] = [(Step::Copy, 1.0), (Step::Data, 1.0), (Step::Code, 48.0), (Step::Textures, 36.0)];
 
 /// where part (0 to 1) of a step is in the whole setup
 fn whole(step: Step, part: f64) -> f64 {
@@ -115,15 +126,23 @@ fn main() {
 struct Args {
     game: Option<PathBuf>,
     force: bool,
+    textures: bool,
+    /// a developer's build: the folder to make only the textures in, and the upscaler's
+    only_textures: Option<PathBuf>,
+    upscaler: Option<PathBuf>,
 }
 
 fn args() -> Result<Args, String> {
-    let mut args = Args { game: None, force: false };
-    for arg in std::env::args_os().skip(1) {
+    let mut args = Args { game: None, force: false, textures: true, only_textures: None, upscaler: None };
+    let mut given = std::env::args_os().skip(1);
+    while let Some(arg) = given.next() {
         match arg.to_str() {
             Some("--force") => args.force = true,
+            Some("--no-textures") => args.textures = false,
+            Some("--only-textures") => args.only_textures = Some(given.next().ok_or("--only-textures needs a folder")?.into()),
+            Some("--upscaler") => args.upscaler = Some(given.next().ok_or("--upscaler needs a folder")?.into()),
             Some("--help" | "-h" | "/?") => {
-                println!("{NAME} setup\n\n  rem3d-setup.exe [<game file>] [--force]\n\n{WANTED}\nWithout a file it looks beside this program, then asks.\nAfter an update only what changed is made again. --force makes everything again.");
+                println!("{NAME} setup\n\n  rem3d-setup.exe [<game file>] [--force] [--no-textures]\n\n{WANTED}\nWithout a file it looks beside this program, then asks.\nAfter an update only what changed is made again. --force makes everything again.\n--no-textures leaves the textures as the game has them; run it again without to upscale them.");
                 std::process::exit(0);
             }
             Some(other) if other.starts_with("--") => return Err(format!("unknown option {other} (see --help)")),
@@ -139,6 +158,10 @@ fn run(started: Instant) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("this program's folder is unknown: {e}"))?;
     let root = exe.parent().ok_or("this program's folder is unknown")?.to_path_buf();
     let out = root.join("game");
+    let upscaler = args.upscaler.clone().unwrap_or_else(|| root.join("realesrgan"));
+    if let Some(dir) = &args.only_textures {
+        return only_textures(dir, &upscaler, args.force);
+    }
 
     say(&format!("{NAME} setup ({SETUP})"));
     say("It recompiles the game on this PC from your own copy of it. Nothing is downloaded.\n");
@@ -160,7 +183,12 @@ fn run(started: Instant) -> Result<(), String> {
     let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_secs());
     log(&format!("\n== {SETUP}, in {} (Unix time {when})", root.display()));
 
-    let done = set_up(&out, &pieces);
+    // the game itself, and the textures, which it can do without
+    let playable = set_up(&out, &pieces);
+    if playable && !args.textures {
+        textures::skip(&out);
+    }
+    let done = playable && (!args.textures || textures::made(&out, &upscaler));
     let game = match args.game {
         Some(game) => Some(game),
         None if done && !args.force => {
@@ -191,6 +219,14 @@ fn run(started: Instant) -> Result<(), String> {
         return Ok(());
     }
 
+    if playable && !args.force {
+        // only the textures are left to do, and the game can be played meanwhile
+        say("The game itself is set up already.");
+        textures::make(&out.join("romfs"), &upscaler, &out);
+        finished(started);
+        return Ok(());
+    }
+
     // a setup cut short is never taken for a finished one
     let _ = std::fs::remove_file(out.join("setup.version"));
     if args.force {
@@ -198,6 +234,9 @@ fn run(started: Instant) -> Result<(), String> {
             let _ = std::fs::remove_dir_all(out.join(dir));
         }
         let _ = std::fs::remove_file(out.join("code.version"));
+        if args.textures {
+            textures::forget(&out);
+        }
     }
     if let Some(free) = free_space(&out) {
         let needed = needed(&game, &out);
@@ -254,6 +293,35 @@ fn run(started: Instant) -> Result<(), String> {
     }
 
     std::fs::write(out.join("setup.version"), SETUP).map_err(|e| format!("could not write game\\setup.version: {e}"))?;
+
+    // 5. the textures: whatever comes of it, the game can be played now
+    if !args.textures {
+        textures::skip(&out);
+        say("Textures: left as they are (--no-textures).");
+    } else if textures::made(&out, &upscaler) {
+        say("Textures: there already.");
+    } else {
+        textures::make(&romfs, &upscaler, &out);
+    }
+    finished(started);
+    Ok(())
+}
+
+/// build.ps1 -Textures: a developer's build\ has romfs\ but nothing else of a release's game\
+fn only_textures(dir: &Path, upscaler: &Path, force: bool) -> Result<(), String> {
+    let _only = only_one(dir)?;
+    if force {
+        textures::forget(dir);
+    }
+    if textures::made(dir, upscaler) {
+        say("Textures: there already.");
+        return Ok(());
+    }
+    textures::make(&dir.join("romfs"), upscaler, dir);
+    texture_set::whole(dir).map(|_| ())
+}
+
+fn finished(started: Instant) {
     if !stdout_is_console() {
         say("progress 1.000 Done");
     }
@@ -264,7 +332,6 @@ fn run(started: Instant) -> Result<(), String> {
     if let Some(saves) = saves {
         say(&format!("Your saves and settings will be in {}.", saves.display()));
     }
-    Ok(())
 }
 
 /// does game\ have all this release needs, from a setup that finished

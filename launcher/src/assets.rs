@@ -20,11 +20,15 @@ pub fn romfs() -> Option<PathBuf> {
 }
 
 /// a decoded texture, rows top first as the GUI uses them
+#[derive(Clone)]
 pub struct Image {
     pub width: usize,
     pub height: usize,
     /// RGBA, not premultiplied
     pub pixels: Vec<u8>,
+    /// the setup's upscaled one (graphics.rs), drawn in its place; the size above is still what
+    /// the menus' places in it are in
+    pub big: Option<Box<Image>>,
 }
 
 /// a pixel's place in its 8x8 tile
@@ -173,7 +177,11 @@ pub fn texture(path: &Path) -> Result<Image, String> {
     } else {
         return Err(format!("{}: format {format}", path.display()));
     }
-    Ok(Image { width, height, pixels })
+    let big = romfs().and_then(|romfs| {
+        let name = path.strip_prefix(romfs).ok()?.with_extension("").to_string_lossy().replace('\\', "/");
+        crate::graphics::upscaled(&name).map(Box::new)
+    });
+    Ok(Image { width, height, pixels, big })
 }
 
 /// a glyph of a bitmap font, in pixels of its texture

@@ -27,12 +27,13 @@
     "args": [
       "{input:game}"
     ],
-    "label": "Setting up the game from your copy (about 10 minutes the first time)",
+    "label": "Setting up the game from your copy (about 15 minutes the first time)",
     "done": [
       "{install}/game/rem3d_game.dll",
       "{install}/game/code.version",
       "{install}/game/romfs/.extracted",
-      "{install}/game/setup.version"
+      "{install}/game/setup.version",
+      "{install}/game/textures.version"
     ],
     "keeps_copy": true
   },
@@ -78,6 +79,6 @@
         "vulkan": "1.3"
       }
     },
-    "notes": "Without Vulkan 1.3 the game falls back to OpenGL or to drawing in software, which is slower and hasn't been tested. Setup needs about 3 GB of free disk space and takes about 10 minutes the first time; after an update it makes only what changed."
+    "notes": "Without Vulkan 1.3 the game falls back to OpenGL or to drawing in software, which is slower and hasn't been tested. Setup needs about 4.5 GB of free disk space and takes about 15 minutes the first time, about half of it upscaling the game's textures on the graphics card (longer on a slow one); without Vulkan the game keeps its original textures. After an update it makes only what changed."
   }
 }

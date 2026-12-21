@@ -666,6 +666,39 @@ per mock 1; the game's own logic still runs them.
 
 ## Releases
 
+- **Upscaled textures (2026-12-21, for the next release).** The setup's last step (`setup/src/textures.rs`) makes the
+  game's textures 4 times as wide and high on the player's PC, with the bundled Real-ESRGAN (`realesrgan-x4plus`).
+  - What: the 617 pictures among the 1087 textures in `romfs\`; 590 go through the upscaler, 27 small ones (up to
+    64 x 64) are only enlarged. Normal maps, light maps, effects and flat colours stay as they are. Each picture is at
+    most 2048 wide in the pack. `treatment` decides by path; an ignored test compares its list with a saved one.
+  - Files: `game\textures\pack` (a Citra-style pack: `tex1_<w>x<h>_<CityHash64>_<format>.png`), `textures\menu` (the
+    portraits, uncut, for our menus) and `game\textures.version`, the mark: the id (method, program, model), a state
+    (`made`, `off`, `skipped`) and every file with its size and SHA-256 (`setup/src/texture_set.rs`, also built into
+    `rem3d.exe`). `METHOD` in `textures.rs` goes up when the pictures should be made again. None of it is part of the
+    code's id, so it never makes anyone recompile.
+  - It never fails the setup. One picture goes through as a trial; no Vulkan, a wrong picture or no room gives the
+    state `off`, and the next run of the setup tries again. A run cut short goes on from `textures\made.txt`.
+  - `rem3d.exe` (`launcher/src/graphics.rs`): `--graphics upscaled|original`, else `REM3D_UPSCALED` under `[frontend]`
+    in `settings.toml`, else upscaled. The set must be whole (every file there with its size), else it's Original for
+    everything, with a line in the log. For the Recomp settings screen: `graphics::SETTING` is a hidden
+    `FrontendOption`, so it's kept in `settings.toml`; it takes effect at the next start.
+  - A player's own pack in zakuro's `mods` folder is laid over ours: theirs wins texture by texture, and zakuro's
+    "Texture packs" switch turns only theirs off.
+  - A `_BM` texture's alpha is a shine mask, not a shape. zakuro weighs colours by alpha when it makes the smaller
+    copies, which changed far surfaces by 6 of 255 on average (33 at most). Our `pack.json` lists these textures in
+    `data_alpha` and they get plain averages; packs without that list work as before.
+  - Our menus draw the upscaled pictures too: `Image::big`, with places still in the original's units
+    (`menus::size`), and copies at 1/2, 1/4 and 1/8 chosen by the size on screen, since egui has no mipmaps. The
+    (R) by the title's logo comes from the plain enlargement; the upscaler garbles it.
+  - Measured (i9-10850K, RTX 3060 Ti): a fresh setup from the package 12:55, of it 5:39 upscaling; a second run
+    1.8 s; one damaged and one deleted picture 8.5 s; no Vulkan or no working upscaler about 5 s, ending `off`; a
+    setup killed while upscaling left 209 pictures, and the next run made a set equal to the first. The set: 620
+    files, 991 MB; the package grew from 58.8 to 90.8 MB. In play 59.8 fps both ways, at 1x and at 8x; 80 to 570 MB
+    more graphics memory and about 250 MB more of the PC's (1.3 GB at most, against 0.8); `rem3d.exe` starts about
+    0.6 s later. Original gives the same pictures as before (a frame in play and three menus compared).
+  - Checked: all 12 stages with all 8 characters, both ways from the same saved moment; the title, OPTIONS and its
+    pages, hub, MISSION SELECT, CHARACTER SELECT and its lists, MEDAL, help, inventory, pause, also in a 427x240
+    window. Not reached: the bosses that come late in a mission (their textures were compared as pictures only).
 - **Updating without the 10 minutes (2026-12-21, for the next release).** The setup no longer goes by the release's
   version: each step has its own mark in `game\` and is redone only when what it needs changed.
   - The copy: compared byte for byte with the file given. The data files: `romfs\.extracted` holds `rem3d-romfs 1`
@@ -695,8 +728,6 @@ per mock 1; the game's own logic still runs them.
     it 3dsrecomp writing the C). 0.1.0 kept no objects, so updating from it compiles everything once more.
   - RecompLauncher keeps `game\` when it updates (seen in its library: RE4's and RE:D's `game\` are older than
     their last update) and runs the setup after each one.
-  - Next step to add (AI textures): a `Step` with its share in `SHARES` (`setup/src/main.rs`), its own mark, its
-    room in `needed`, and its check in `set_up` and in `rem3d.exe`'s `load`.
 - **0.1.0, Windows x64 (2026-12-21).** `package.ps1` makes
   `build\release\Rust.Recomp.REM3D-v0.1.0-windows-x64.zip` (58.8 MB): `rem3d.exe` built with the launcher's
   `dll` feature, `rem3d-setup.exe` (`setup/`), `overrides\*.c`, `link\librem3d.a`, a trimmed llvm-mingw in

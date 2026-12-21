@@ -18,6 +18,8 @@ dll = ["dep:sha2"]
 [dependencies]
 zakuro = { path = "../zakuro/crates/zakuro" }
 rfd = { version = "0.17.2", default-features = false }
+# our menus' upscaled pictures (src/graphics.rs)
+png = "0.18.1"
 # only the release's check that game\ holds the code it needs (setup/src/pieces.rs)
 sha2 = { version = "0.10", optional = true }
 

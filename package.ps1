@@ -6,7 +6,7 @@ rem3d-setup.exe makes all of that on the player's PC from their own copy (setup\
 its rem3d.exe (launcher\, feature dll) loads the code the setup compiled. This script refuses a
 file that isn't on its list.
 
-  .\package.ps1 [-LlvmMingw <llvm-mingw folder>] [-Out <folder>]
+  .\package.ps1 [-LlvmMingw <llvm-mingw folder>] [-RealEsrgan <folder>] [-Out <folder>]
 
 -Out: another folder than build\release, for a trial package that leaves a published one alone.
 
@@ -15,9 +15,14 @@ compiler's trimmed headers and libraries are those its C uses), Python 3 (.venv)
 llvm-mingw (UCRT, x86_64 host: https://github.com/mstorsjo/llvm-mingw/releases), whose clang and
 lld go into the zip, trimmed (tools\release\trim-llvm-mingw.py). Its folder: -LlvmMingw, else
 %LLVM_MINGW%.
+
+-RealEsrgan: the unzipped portable realesrgan-ncnn-vulkan for Windows (v0.2.5.0,
+https://github.com/xinntao/Real-ESRGAN/releases), else %REALESRGAN%, else C:\tools\realesrgan. Only
+what the setup runs goes into the zip, each file checked by its SHA-256.
 #>
 param(
     [string]$LlvmMingw = $env:LLVM_MINGW,
+    [string]$RealEsrgan = $(if ($env:REALESRGAN) { $env:REALESRGAN } else { 'C:\tools\realesrgan' }),
     [string]$Out
 )
 $ErrorActionPreference = 'Stop'
@@ -48,6 +53,18 @@ if (-not $LlvmMingw -or -not (Test-Path -LiteralPath "$LlvmMingw\bin\clang-targe
 }
 if (-not (Test-Path -LiteralPath "$root\port\code\entries.c")) {
     throw "no port\code: run .\build.ps1 -Recompile first (the compiler is trimmed to what its C uses)"
+}
+# what upscales the textures (setup\src\textures.rs): these files of that release and no others
+$upscaler = [ordered]@{
+    'realesrgan-ncnn-vulkan.exe'     = '07e49f7cbb4ede01ae4dd4c399d3a7e5846e3d2085c3128eff881e55cb7b1a0c'
+    'vcomp140.dll'                   = '8f72ef2e483465444b2059fc6744d6cb22cd8d8a27f6fa56befd2a42dcd0f78b'
+    'models\realesrgan-x4plus.bin'   = '713ee713b0353afaa27976f0563a64a5043bd70b9bd8936c2e26e25ebcdbcddf'
+    'models\realesrgan-x4plus.param' = '35330ececcea33b6c397a72548e788d5d53becee4734c50b7fada36e89f10a86'
+}
+foreach ($file in $upscaler.Keys) {
+    if (-not (Test-Path -LiteralPath "$RealEsrgan\$file") -or (Get-FileHash -Algorithm SHA256 -LiteralPath "$RealEsrgan\$file").Hash -ne $upscaler[$file]) {
+        throw "$RealEsrgan\$file is missing or isn't the expected one: give the folder of the portable realesrgan-ncnn-vulkan (v0.2.5.0) with -RealEsrgan"
+    }
 }
 $python = "$root\.venv\Scripts\python.exe"
 if (-not (Test-Path -LiteralPath $python)) { $python = 'python' }
@@ -88,6 +105,9 @@ Copy-Item -LiteralPath "$root\tools\release\recomplauncher.json" -Destination $s
 Copy-Item -LiteralPath "$link\librem3d.a" -Destination "$stage\link"
 Copy-Item -Path "$root\overrides\*.c" -Destination "$stage\overrides"
 Copy-Item -Recurse -LiteralPath "$out\clang" -Destination "$stage\clang"
+New-Item -ItemType Directory -Force "$stage\realesrgan\models" | Out-Null
+foreach ($file in $upscaler.Keys) { Copy-Item -LiteralPath "$RealEsrgan\$file" -Destination "$stage\realesrgan\$file" }
+Copy-Item -LiteralPath "$root\tools\release\realesrgan-license.txt" -Destination "$stage\realesrgan\LICENSE.txt"
 # the list the setup and rem3d.exe tell this release's code by (setup\src\pieces.rs): the version,
 # one hash over the compiler's files, and the overrides, so an older release's in the same folder
 # are left out
@@ -122,9 +142,12 @@ rem3d-setup.exe recompiles it on your PC from your own copy, into the game\ fold
 clang\            LLVM $llvmVersion clang and lld from llvm-mingw (https://github.com/mstorsjo/llvm-mingw),
                   Apache-2.0 with LLVM exceptions (clang\LICENSE.TXT), with the MinGW-w64
                   headers and runtime libraries (clang\licenses-mingw-w64\).
+realesrgan\       Real-ESRGAN (BSD-3-Clause) with realesrgan-ncnn-vulkan (MIT), ncnn (BSD-3-Clause)
+                  and Microsoft's OpenMP runtime, unchanged from its portable release; the setup
+                  upscales the game's textures with it (realesrgan\LICENSE.txt has the licences).
 rem3d-setup.exe   includes 3dsrecomp (https://github.com/fearkov/3dsrecomp, MIT), the
-                  recompiler, and Rust crates (sha2, rfd and their dependencies; MIT and/or
-                  Apache-2.0).
+                  recompiler, zakuro's texture code (MIT, below), and Rust crates (sha2, rfd, png,
+                  flate2, rayon and their dependencies; MIT and/or Apache-2.0).
 rem3d.exe         includes zakuro (https://github.com/fearkov/zakuro, MIT), with this port's
                   changes (patches\ in the repository), and the Rust crates listed in the
                   repository's Cargo.lock files, under their own licences (MIT, Apache-2.0,
@@ -144,6 +167,7 @@ $(Get-Content -Raw -LiteralPath "$root\zakuro\LICENSE")
 # 5. nothing but what's on the list (nothing of the game can slip in)
 $allowed = @(
     '^rem3d\.exe$', '^rem3d-setup\.exe$', '^README\.md$', '^LICENSE$', '^THIRD-PARTY\.txt$', '^recomplauncher\.json$',
+    '^realesrgan\\(realesrgan-ncnn-vulkan\.exe|vcomp140\.dll|LICENSE\.txt|models\\realesrgan-x4plus\.(bin|param))$',
     '^link\\librem3d\.a$', '^link\\pieces\.txt$', '^overrides\\[a-z_]+\.c$', '^licenses\\egui-fonts\\[\w.-]+\.txt$',
     '^clang\\LICENSE\.TXT$', '^clang\\licenses-mingw-w64\\COPYING[\w.-]*$',
     '^clang\\bin\\[\w.+-]+\.(exe|dll|cfg)$',

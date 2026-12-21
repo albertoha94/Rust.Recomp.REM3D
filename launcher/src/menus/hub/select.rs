@@ -11,7 +11,7 @@ use zakuro::egui::{Color32, Pos2, TextureHandle};
 use zakuro::Scheme;
 
 use super::super::screens::{Fade, Screens};
-use super::super::{rgba, Align, Canvas, FontTex, Mouse, Prompt, Textures, ACCENT, ACCENT_HI, BLACK, GREY_BUTTON, PT, WHITE};
+use super::super::{rgba, size, Align, Canvas, FontTex, Mouse, Prompt, Textures, ACCENT, ACCENT_HI, BLACK, GREY_BUTTON, PT, WHITE};
 use super::draw::{cut_by, mix, star, Layout, Point};
 use super::{stage_of, LIGHT, RANKS};
 
@@ -475,7 +475,7 @@ impl Select {
             let light = ((0.6 + 0.4 * lit) * 255.0).round() as u8;
             let tint = Color32::from_rgb(light, light, light);
             let picture = &stages[stage_of(view.level, i as u8)];
-            let [pw, ph] = picture.size().map(|v| v as f32);
+            let [pw, ph] = size(picture).map(|v| v as f32);
             if w >= 470.0 {
                 // the mock's: the picture at the left, the number and the star beside it
                 canvas.part(picture, [0.0, 0.0, pw, ph], x, y, 300.0, h, tint);
@@ -581,7 +581,7 @@ fn prompts_key(view: &View) -> u32 {
 }
 
 fn whole(canvas: &Canvas, texture: &TextureHandle, [x, y, w, h]: [f32; 4], opacity: f32) {
-    let [tw, th] = texture.size().map(|v| v as f32);
+    let [tw, th] = size(texture).map(|v| v as f32);
     canvas.part(texture, [0.0, 0.0, tw, th], x, y, w, h, Color32::from_white_alpha((opacity * 255.0).round() as u8));
 }
 

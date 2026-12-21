@@ -3173,6 +3173,7 @@ name = "rem3d-launcher"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "png",
  "rfd",
  "sha2",
  "zakuro",

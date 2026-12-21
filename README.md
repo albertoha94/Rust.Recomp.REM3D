@@ -34,6 +34,7 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | 60 fps, at the game's normal speed | ✅ Tested |
 | The game's files read straight from disk (easy to mod) | ✅ Tested |
 | Saves and settings in `%APPDATA%\REM3D` | ✅ Tested |
+| Upscaled textures: the setup makes the game's textures and menu pictures 4 times as wide and high, on your PC, from your copy; `--graphics original` turns them off | ✅ Tested |
 
 ### Menus
 
@@ -78,14 +79,24 @@ keyboard and mouse;** controllers and TYPE B, C and D haven't been tested with i
    The game file has to be a decrypted `.cci` (or `.3ds`) dump of *Resident Evil: The Mercenaries 3D*, **USA,
    Rev 1**, made from your own cartridge; the setup says so if it is another one. It copies the file into the
    `game` folder, takes the game's data files out of it, and recompiles the game's code on your PC with the
-   bundled 3dsrecomp and clang: about 10 minutes, about 3 GB of free disk space, nothing downloaded. If it is
-   closed halfway, run it again: it goes on with what is left.
+   bundled 3dsrecomp and clang. Last, it upscales the game's textures on your graphics card with the bundled
+   Real-ESRGAN. In all about 15 minutes and 4.5 GB of free disk space, nothing downloaded; a slow graphics chip
+   can take much longer for the textures, and the game can already be played meanwhile. If it is closed
+   halfway, run it again: it goes on with what is left.
+
+   `rem3d-setup.exe --no-textures` leaves the textures as they are (10 minutes, 3 GB); a later run without it
+   adds them. Without Vulkan the game simply keeps its original textures.
 3. **Play:** start `rem3d.exe`. Without a set-up game it offers to run the setup.
 
 **Updating:** unzip the new version over the old folder, replacing its files, and keep the `game` folder. Start
 `rem3d.exe`: if the new version needs it, it offers to run the setup, which makes only what changed, usually in about a minute.
 Updating from 0.1.0 takes the 10 minutes one last time, because 0.1.0 didn't keep what the setup needs for this.
+The upscaled textures come with the setup too: if the game starts without them, run `rem3d-setup.exe` once.
 `rem3d-setup.exe --force` makes everything again.
+
+**Upscaled or original textures:** the game uses the upscaled ones when the setup has made them. To see the game's
+own, start it with `rem3d.exe --graphics original`. A texture pack of your own (zakuro's `mods` folder) works with
+both, and wins where it has a texture.
 
 Your saves and settings go to `%APPDATA%\REM3D`, so they stay when you delete or replace the release folder. The
 `game` folder holds your game and everything made from it: keep it to yourself.
@@ -155,6 +166,13 @@ The first build makes a Python environment in `.venv` (it installs `capstone`), 
 files out of your dump (into `build\romfs`, which the port and its menus read from disk), recompiles the code and
 builds `rem3d.exe`.
 
+For the upscaled textures (optional, some minutes on a graphics card with Vulkan), unzip the portable
+[Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN/releases) for Windows (v0.2.5.0) and give its folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build.ps1 -Textures -RealEsrgan "<its folder>"
+```
+
 ### 5. Play
 
 ```powershell
@@ -218,15 +236,16 @@ zakuro's hold-to-fast-forward everywhere else, as before. Tab also goes from the
 |---|---|
 | `REM3D_WINDOWED=1` | start in a window |
 | `REM3D_OWN_MENUS=0` | the game's own menus instead of ours |
+| `REM3D_TEXTURES=<folder>` | where the setup's `textures.version` and `textures` are (default `build`, or `game` beside `rem3d.exe`) |
 | `REM3D_ROMFS=<folder>` | where the extracted data files are (default `build\romfs`, or `romfs` or `game\romfs` beside `rem3d.exe`) |
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `build.ps1` | builds everything, data files included; see its header for `-Recompile`, `-Overrides` and `-Symbols` |
+| `build.ps1` | builds everything, data files included; see its header for `-Recompile`, `-Overrides`, `-Textures` and `-Symbols` |
 | `package.ps1` | makes the release zip (`build\release`), with `setup/` and the trimmed compiler (`tools/release/`) |
-| `setup/` | builds `rem3d-setup.exe`, the release's setup: it recompiles the game on the player's PC |
+| `setup/` | builds `rem3d-setup.exe`, the release's setup: it recompiles the game and upscales its textures on the player's PC |
 | `launcher/` | builds `rem3d.exe`: the game with zakuro as its engine, our menus, settings and icon |
 | `overrides/` | hand-written C replacing game functions (3dsrecomp overrides) |
 | `patches/` | our zakuro changes, also on the `rem3d` branch of the `zakuro/` clone |
@@ -246,6 +265,7 @@ How the port works and what comes next: [PORT_ROADMAP.md](PORT_ROADMAP.md).
 - Built at compile time, not stored here: the crates in `launcher/Cargo.lock` and `setup/Cargo.lock`, under their own
   licences.
 - The release zip also holds clang and lld from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (Apache-2.0 with
-  LLVM exceptions, and MinGW-w64's licences), for the setup; its `THIRD-PARTY.txt` lists everything.
+  LLVM exceptions, and MinGW-w64's licences), and [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)
+  (BSD-3-Clause), for the setup; its `THIRD-PARTY.txt` lists everything.
 - Resident Evil: The Mercenaries 3D and everything in it belong to Capcom. This repository holds none of it, and it
   is not affiliated with or endorsed by Capcom.
