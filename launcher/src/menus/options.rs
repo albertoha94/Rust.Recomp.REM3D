@@ -13,7 +13,7 @@
 use std::time::{Duration, Instant};
 
 use zakuro::egui::{self, Color32, CornerRadius, Pos2, Shape, Stroke, TextureHandle};
-use zakuro::{Bind, Scheme};
+use zakuro::{Bind, ExtraInput, PadButton, Scheme};
 
 use super::screens::Fade;
 use super::{rgba, Align, Canvas, FontTex, Mouse, Prompt, Textures, ACCENT, ACCENT_HI, BLACK, FACE, INK, PT, WHITE};
@@ -203,11 +203,37 @@ pub(super) enum Glyph {
     Plus,
     /// the port's "Aim": moving the mouse
     MouseMove,
+    /// either of two
+    Slash,
+    /// a fixed key or controller button, not one of the console's ("F1", "View")
+    Key(&'static str),
+    /// the D-pad, any way
+    DPad,
+    /// the mouse's wheel, both ways
+    Wheel,
+}
+
+/// TYPE C's controls of the port's own (main.rs, extras), those no binding of the player's took
+fn type_c_rows(keyboard: bool, free: impl Fn(ExtraInput) -> bool) -> Vec<(&'static str, Vec<Glyph>)> {
+    use Glyph::*;
+    let pad = |button, name| free(ExtraInput::Pad(button)).then_some(Key(name));
+    let (weapon, herb) = if keyboard {
+        (vec![Wheel], free(ExtraInput::Key(zakuro::KeyCode::KeyF)).then_some(Key("F")))
+    } else {
+        let weapon = match (pad(PadButton::LeftTrigger2, "LT"), pad(PadButton::RightTrigger2, "RT")) {
+            (Some(previous), Some(next)) => vec![previous, Slash, next],
+            (one, other) => one.or(other).into_iter().collect(),
+        };
+        (weapon, pad(PadButton::RightThumb, "RS"))
+    };
+    let rows = [("Change Weapon", weapon), ("Use Herb", herb.into_iter().collect())];
+    rows.into_iter().filter(|(_, glyphs)| !glyphs.is_empty()).collect()
 }
 
 /// the game's Details rows for a control type (its glyphs, contoroller_settings_menu_04_04..12),
 /// for the keyboard and mouse w/ the port's Aim row (mock o5, o9, o10): the right button is
-/// already held while aiming, so TYPE B's R + L + circle pad shows as L + circle pad
+/// already held while aiming, so TYPE B's R + L + circle pad shows as L + circle pad. TYPE C has the
+/// port's own weapon and herb controls too
 pub(super) fn details_rows(control_type: u8, keyboard: bool) -> Vec<(&'static str, Vec<Glyph>)> {
     use Glyph::*;
     const WALK: &str = "contoroller_settings_menu_04_04";
@@ -253,6 +279,9 @@ pub(super) fn details_rows(control_type: u8, keyboard: bool) -> Vec<(&'static st
             (STRAFE, vec![Button("L"), Plus, Circle("")]),
         ],
     };
+    if control_type == 2 {
+        rows.extend(type_c_rows(keyboard, zakuro::extra_free));
+    }
     if keyboard {
         rows.push(("Aim", vec![MouseMove]));
     }
@@ -498,6 +527,11 @@ impl OptionsMenu {
             whole: Fade::default(),
             painted: None,
         }
+    }
+
+    /// one of the game's texts the options use, by its label; another text as it is
+    pub(super) fn text(&self, label: &'static str) -> String {
+        tr(&self.assets.texts, label).to_owned()
     }
 
     /// whether the game shows its options now
@@ -811,25 +845,46 @@ fn draw_details(canvas: &Canvas, textures: &Textures, rows: &[(&'static str, Vec
     }
     points.push(inset.right_top());
     canvas.painter.add(Shape::line(points, stroke));
-    let pitch = (h - 30.0) / rows.len() as f32;
+    // TYPE C's, two rows more, as close as the help screen's, the key clusters and round buttons smaller
+    let many = rows.len() > 7;
+    let margin = if many { 7.0 } else { 15.0 };
+    let (cluster_key, round) = if many { (29.0, 54.0) } else { (CLUSTER_KEY, G) };
+    let pitch = (h - 2.0 * margin) / rows.len() as f32;
     let cx = 930.0;
     for (i, (label, glyphs)) in rows.iter().enumerate() {
-        let yc = top + 15.0 + pitch * (i as f32 + 0.5);
+        let yc = top + margin + pitch * (i as f32 + 0.5);
         canvas.text_right(&textures.eng, text(label), cx, yc - 30.0, 4.0, rgba(ACCENT, 1.0));
         let mut gx = cx + 28.0;
         for glyph in glyphs {
-            gx += draw_glyph(canvas, textures, *glyph, gx, yc, scheme) + 12.0;
+            gx += draw_glyph_low(canvas, textures, *glyph, gx, yc, scheme, cluster_key, round) + 12.0;
         }
     }
 }
 
-/// a Details glyph at x, centred on yc, as the PC's binding for the scheme; its width
-fn draw_glyph(canvas: &Canvas, textures: &Textures, glyph: Glyph, x: f32, yc: f32, scheme: Scheme) -> f32 {
+/// the height of a key in a cluster
+const CLUSTER_KEY: f32 = 34.0;
+
+/// a Details glyph at x, centred on yc, as the PC's binding for the scheme; its width. The clusters'
+/// keys and the controller's buttons can be of another height than CLUSTER_KEY and G, their letters as large
+pub(super) fn draw_glyph_low(canvas: &Canvas, textures: &Textures, glyph: Glyph, x: f32, yc: f32, scheme: Scheme, cluster_key: f32, round: f32) -> f32 {
     let top = yc - G / 2.0;
+    // the controller's buttons, this large, in the room of a glyph
+    let button = |letter: &str| canvas.prompt_sized(textures, letter, x + (G - round) / 2.0, yc - round / 2.0, round) + G - round;
     match (glyph, scheme) {
         (Glyph::Plus, _) => {
             canvas.text(&textures.eng, "+", x + 6.0, yc - 24.0, 3.0, rgba(WHITE, 1.0), Align::Left, true, false);
             36.0
+        }
+        (Glyph::Slash, _) => {
+            canvas.text(&textures.eng, "/", x + 2.0, yc - 24.0, 3.0, rgba(ACCENT, 1.0), Align::Left, true, false);
+            28.0
+        }
+        (Glyph::Key(name), Scheme::Keyboard) => canvas.keycap_sized(&textures.eng, name, x, top, G, 3.0),
+        (Glyph::Key(name), Scheme::Controller) => button(name),
+        (Glyph::DPad, Scheme::Controller) => canvas.dpad(x, top, G, ""),
+        (Glyph::DPad, Scheme::Keyboard) => {
+            let names = ["D-pad up", "D-pad left", "D-pad down", "D-pad right"].map(super::key_name);
+            canvas.key_cluster(textures, x, yc, &names, [true; 4], cluster_key)
         }
         (Glyph::Circle(lit), Scheme::Controller) => canvas.stick(textures, x, top, lit),
         (Glyph::Circle(lit), Scheme::Keyboard) => {
@@ -837,18 +892,20 @@ fn draw_glyph(canvas: &Canvas, textures: &Textures, glyph: Glyph, x: f32, yc: f3
             let on = |dir: char| lit.is_empty() || match dir {
                 'u' => lit.contains('u'),
                 'l' | 'r' => lit.contains('l') || lit.contains('r'),
+                'd' => lit.contains('d'),
                 _ => false,
             };
-            canvas.key_cluster(textures, x, yc, &names, [on('u'), on('l'), on('d'), on('r')])
+            canvas.key_cluster(textures, x, yc, &names, [on('u'), on('l'), on('d'), on('r')], cluster_key)
         }
         (Glyph::MouseMove, _) => canvas.mouse(x, top, None, true),
+        (Glyph::Wheel, _) => canvas.mouse_wheel(x, top),
         (Glyph::Button(button), Scheme::Keyboard) => match zakuro::console_bind(button) {
-            Some(Bind::Mouse(mouse)) => canvas.mouse(x, top, Some(mouse), false),
+            Some(Bind::Mouse(mouse @ (zakuro::MouseButton::Left | zakuro::MouseButton::Right))) => canvas.mouse(x, top, Some(mouse), false),
             _ => canvas.keycap_sized(&textures.eng, &super::key_name(button), x, top, G, 3.0),
         },
-        (Glyph::Button(button), Scheme::Controller) => match zakuro::console_pad_button(button).as_deref() {
+        (Glyph::Button(code), Scheme::Controller) => match zakuro::console_pad_button(code).as_deref() {
             Some(dpad) if dpad.starts_with("DPad") => canvas.dpad(x, top, G, &dpad[4..].to_ascii_lowercase()),
-            _ => canvas.prompt_sized(textures, super::pad_letter(button), x, top, G),
+            _ => button(super::pad_letter(code)),
         },
     }
 }
@@ -885,6 +942,9 @@ impl Canvas {
         if lit.contains('l') {
             arrow([(0.0, 30.0), (9.0, 20.0), (9.0, 40.0)]);
         }
+        if lit.contains('d') {
+            arrow([(30.0, 60.0), (20.0, 51.0), (40.0, 51.0)]);
+        }
         if lit.contains('r') {
             arrow([(60.0, 30.0), (51.0, 20.0), (51.0, 40.0)]);
         }
@@ -911,14 +971,16 @@ impl Canvas {
 
     /// the circle pad's keys as an inverted T (mock kc), the ones a glyph marks lit; up, left,
     /// down, right
-    fn key_cluster(&self, textures: &Textures, x: f32, yc: f32, names: &[String; 4], lit: [bool; 4]) -> f32 {
-        let (k, gap) = (34.0, 3.0);
-        let t0 = yc - k - gap / 2.0;
-        let places = [(x + k + gap, t0), (x, t0 + k + gap), (x + k + gap, t0 + k + gap), (x + 2.0 * (k + gap), t0 + k + gap)];
+    fn key_cluster(&self, textures: &Textures, x: f32, yc: f32, names: &[String; 4], lit: [bool; 4], high: f32) -> f32 {
+        let (k, gap) = (CLUSTER_KEY, 3.0);
+        let t0 = yc - high - gap / 2.0;
+        // as wide as the longest name: letters fit a square, "Left" doesn't
+        let w = names.iter().map(|name| if name.chars().count() > 1 { textures.eng.font.width(name) * 2.0 + 12.0 } else { k }).fold(k, f32::max);
+        let places = [(x + w + gap, t0), (x, t0 + high + gap), (x + w + gap, t0 + high + gap), (x + 2.0 * (w + gap), t0 + high + gap)];
         for ((name, (kx, ky)), on) in names.iter().zip(places).zip(lit) {
-            self.faded(if on { 1.0 } else { 0.35 }).keycap_sized(&textures.eng, name, kx, ky, k, 2.0);
+            self.faded(if on { 1.0 } else { 0.35 }).keycap_wide(&textures.eng, name, kx, ky, w, high, 2.0);
         }
-        3.0 * k + 2.0 * gap
+        3.0 * w + 2.0 * gap
     }
 
     /// the mouse (mock M-): a body in the palette, the button used lit, or arrows around it for
@@ -943,6 +1005,19 @@ impl Canvas {
             }
         }
         w
+    }
+
+    /// the mouse w/ its wheel lit, and arrows for turning it either way
+    fn mouse_wheel(&self, x: f32, top: f32) -> f32 {
+        let hi = rgba(ACCENT_HI, 1.0);
+        let body = self.mouse(x, top, None, false);
+        self.painter.rect(self.rect(x + 16.5, top + 8.0, 11.0, 20.0), (5.5 * self.k) as u8, hi, Stroke::new(2.5 * self.k, rgba(INK, 1.0)), egui::StrokeKind::Outside);
+        let ax = x + body + 6.0;
+        for (tip, base) in [(top + 10.0, top + 24.0), (top + 50.0, top + 36.0)] {
+            let points = [(ax + 9.0, tip), (ax, base), (ax + 18.0, base)].map(|(px, py)| self.pos(px, py)).to_vec();
+            self.painter.add(Shape::convex_polygon(points, hi, Stroke::NONE));
+        }
+        body + 24.0
     }
 }
 
@@ -1053,6 +1128,23 @@ mod tests {
         assert_eq!(details_rows(1, false)[5].1.len(), 5);
         assert_eq!(details_rows(2, false)[1].0, "contoroller_settings_menu_04_12");
         assert_eq!(details_rows(3, false)[2].1, vec![Glyph::Circle("u"), Glyph::Plus, Glyph::Button("B")]);
+        // TYPE C's own weapon and herb controls, and only TYPE C's
+        for keyboard in [false, true] {
+            let own = |control_type| details_rows(control_type, keyboard).into_iter().filter(|(label, _)| ["Change Weapon", "Use Herb"].contains(label)).count();
+            assert_eq!([0, 1, 2, 3].map(own), [0, 0, 2, 0]);
+            assert!(details_rows(2, keyboard).len() <= 9, "the most that fit");
+        }
+    }
+
+    #[test]
+    fn a_players_binding_takes_a_type_c_row() {
+        use Glyph::{Key, Slash, Wheel};
+        let but = |taken: &'static [ExtraInput]| move |input| !taken.contains(&input);
+        assert_eq!(type_c_rows(true, but(&[])), [("Change Weapon", vec![Wheel]), ("Use Herb", vec![Key("F")])]);
+        assert_eq!(type_c_rows(false, but(&[])), [("Change Weapon", vec![Key("LT"), Slash, Key("RT")]), ("Use Herb", vec![Key("RS")])]);
+        assert_eq!(type_c_rows(true, but(&[ExtraInput::Key(zakuro::KeyCode::KeyF)])), [("Change Weapon", vec![Wheel])]);
+        assert_eq!(type_c_rows(false, but(&[ExtraInput::Pad(PadButton::LeftTrigger2), ExtraInput::Pad(PadButton::RightThumb)])), [("Change Weapon", vec![Key("RT")])]);
+        assert_eq!(type_c_rows(false, but(&[ExtraInput::Pad(PadButton::LeftTrigger2), ExtraInput::Pad(PadButton::RightTrigger2), ExtraInput::Pad(PadButton::RightThumb)])), []);
     }
 
     #[test]

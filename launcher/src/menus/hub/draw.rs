@@ -27,7 +27,7 @@ const MEDAL_ICON: [[f32; 4]; 2] = [[136.0, 171.0, 64.0, 64.0], [203.0, 171.0, 64
 /// the layout for a window's shape, in units of 1/1080 of its height, or 1/1920 of its width
 /// when it's narrower than 16:9
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Layout {
+pub(in crate::menus) struct Layout {
     /// the screen: 1920 wide for 16:9 and 16:10, more when wider; 1080 tall, up to 1200 (16:10)
     pub w: f32,
     pub h: f32,
@@ -38,7 +38,7 @@ pub(super) struct Layout {
 
 impl Layout {
     /// the layout for a window, and the canvas it's drawn on
-    pub(super) fn new(canvas: &Canvas) -> (Layout, Canvas) {
+    pub(in crate::menus) fn new(canvas: &Canvas) -> (Layout, Canvas) {
         let screen = canvas.painter.ctx().content_rect();
         let (w, h) = (screen.width().max(1.0), screen.height().max(1.0));
         let k = if w * 9.0 >= h * 16.0 { h / 1080.0 } else { w / 1920.0 };

@@ -73,9 +73,12 @@ static void set_up(void) {
 }
 
 void aim_game_frame(Context *ctx); /* aim.c: a mission in play, for zakuro's pointer hold */
+uint32_t help_sound(Context *ctx, uint32_t at); /* menus.c: our help screen's */
+int help_sound_back(Context *ctx, uint32_t at);
 static void step_frame(Context *ctx); /* below */
 
 RECOMP_OVERRIDE(0x00609790) {
+    if (help_sound_back(ctx, 0x00609790u)) TAIL_CALL(RECOMP_ORIGINAL(0x00609790));
     uint32_t self = ctx->r[0];
     aim_game_frame(ctx);
     step_frame(ctx);
@@ -107,6 +110,7 @@ RECOMP_OVERRIDE(0x00609790) {
             delta_min = 1e9f;
         }
     }
+    if (help_sound(ctx, 0x00609790u) == RECOMP_STOPPED) return RECOMP_STOPPED;
     TAIL_CALL(RECOMP_ORIGINAL(0x00609790));
 }
 

@@ -39,6 +39,8 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | Mouse: point at a row and click; drag, click or wheel the volume bars | ✅ Tested |
 | Actions bar (bottom left): what each key, mouse button or controller button does on the screen, for the device you last used | ✅ Tested |
 | B / Esc goes back; on the title it asks before quitting | ✅ Tested |
+| Help screen (F1 / View): the controls of your control type, with your own keys, for the device you last used | ✅ Tested |
+| Esc opens and closes the pause in a mission | ✅ Tested |
 
 ### Controls
 
@@ -128,22 +130,29 @@ are yours only. The same goes for saves, textures and dumps.
 
 ## Controls
 
-Keyboard and mouse defaults, all rebindable in **F2** → **Settings** → controls. In missions, the game's own
-CONTROL page (OPTIONS → CONTROL → Details) shows what each one does in your control type.
+Keyboard and mouse defaults, all rebindable in **F2** → **Settings** → controls. In missions, the
+help screen (**F1**, or **View** on an Xbox controller) shows what each one does in your control type, with your
+own bindings. It opens from the title, the main menu, the pause and in a mission, which goes on behind it.
 
 | 3DS button | Keyboard / mouse | Xbox controller |
 |---|---|---|
 | Circle pad (move) | W A S D | left stick |
-| R (ready weapon, hold) | right mouse | RB / RT |
+| R (ready weapon, hold) | right mouse | RB |
 | Y | left mouse | X |
 | A | E | B |
 | B | R | A |
 | X | Q | Y |
-| L | Left Shift | LB / LT |
+| L | Left Shift | LB |
 | D-pad up / right / down / left | 1 / 2 / 3 / 4 | D-pad |
-| ZL / ZR | Z / C | |
-| Start (pause) | P | Start |
-| Select | Backspace | Back |
+| ZL / ZR (the game doesn't use them) | Z / C | LT / RT |
+| Previous / next weapon, only in TYPE C | mouse wheel up / down | LT / RT |
+| Use herb, only in TYPE C | F | right stick click |
+| Start (pause) | P; **Esc** too, always | Menu |
+| Help | F1 | View |
+| Select (the game doesn't use it) | Backspace | |
+
+The 3DS game's TYPE C changes weapons and uses the herb only on the touch screen, so the port gives it those two rows
+of its own. They can't be moved, but if you bind one of them to another button, your binding wins.
 
 In every menu, **Enter** or **Space** selects, **Esc** or **Backspace** goes back, and the arrows or W A S D move.
 On an Xbox controller, **A** selects and **B** goes back.

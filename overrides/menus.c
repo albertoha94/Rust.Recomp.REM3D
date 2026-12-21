@@ -40,6 +40,7 @@ void zakuro_touch_popup_level(float level);
 void zakuro_frontend_set(uint32_t slot, uint32_t value);
 void zakuro_menu_input_mark(uint32_t flags);
 void zakuro_menu_buttons(int in_menu);
+void zakuro_escape_starts(int starts);
 uint32_t zakuro_frontend_take(uint32_t slot);
 uint32_t zakuro_frontend_get(uint32_t slot);
 
@@ -87,6 +88,8 @@ int rem3d_hud_pieces_gone(void);
 static uint32_t pause_unit;
 static int pause_idle = PAUSE_IDLE, pause_blank; /* frames since it drew, since the HUD is left out */
 static float pause_level;
+static uint32_t pause_list; /* uPauseSubMerce, for help_frame, and frames since it drew */
+static int pause_list_idle = PAUSE_IDLE;
 
 static int pause_up(void) { return pause_idle < PAUSE_IDLE || pause_level > 0.0f; }
 
@@ -206,6 +209,7 @@ void rem3d_touch_unit_drawn(Context *ctx, uint32_t unit) {
         kept_down = !continue_up || continue_age < CONTINUE_POPUP || continue_after >= CONTINUE_FADE;
     }
     if (vtable == PAUSE_MAIN_VTABLE) pause_unit = unit, pause_idle = 0;
+    if (vtable == PAUSE_SUB_VTABLE) pause_list = unit, pause_list_idle = 0;
     if (vtable == PAUSE_MAIN_VTABLE || vtable == PAUSE_SUB_VTABLE) kept_down = 1; /* pause_frame's */
     if (!kept_down) {
         zakuro_touch_popup_level(1.0f);
@@ -322,7 +326,7 @@ enum { SLOT_MOUSE_ROW = 8, SLOT_MOUSE_PRESS = 9 };
 /* B asked to quit (bumped), and the launcher's quit dialog is open (nonzero) */
 enum { SLOT_QUIT_ASK = 4, SLOT_DIALOG_OPEN = 10 };
 enum { SLOT_DIALOG_SOUND = 11 };
-enum { DIALOG_MOVE = 1, DIALOG_DECIDE = 2, DIALOG_CANCEL = 4 };
+enum { DIALOG_MOVE = 1, DIALOG_DECIDE = 2, DIALOG_CANCEL = 4, HELP_OPENS = 8, HELP_CLOSES = 16 }; /* the last two: help_sound */
 #define SOUND_PTR 0x008D58ACu  /* -> what the title plays its menu sounds through */
 #define PLAY_SOUND 0x005AC1D8u /* (that, sound id, owner) */
 #define ATTRACT_HOLD 300.0f /* frames of PRESS START's 600 before the attract movie */
@@ -616,7 +620,9 @@ static uint32_t unit_sound(Context *ctx, uint32_t at, uint32_t unit, uint32_t id
 
 /* one of the sounds the launcher's dialog asked for, the rest next time */
 static uint32_t title_sounds(Context *ctx, uint32_t unit) {
-    uint32_t asked = zakuro_frontend_take(SLOT_DIALOG_SOUND);
+    uint32_t asked = zakuro_frontend_get(SLOT_DIALOG_SOUND), title = DIALOG_MOVE | DIALOG_DECIDE | DIALOG_CANCEL;
+    zakuro_frontend_set(SLOT_DIALOG_SOUND, asked & ~title);
+    asked &= title;
     if (!asked) return 0;
     if (!mem_read32(ctx, SOUND_PTR)) return 0;
     static const uint32_t ids[][2] = {{DIALOG_MOVE, 0xD}, {DIALOG_DECIDE, 0xE}, {DIALOG_CANCEL, 0xC}};
@@ -627,6 +633,21 @@ static uint32_t title_sounds(Context *ctx, uint32_t unit) {
         return unit_sound(ctx, 0x004AD8A4u, unit, ids[i][1]);
     }
     return 0;
+}
+
+/* the help screen's sounds, from sMain::vf7 (framerate.c) w/ its registers (see sound_call);
+ * help_sound_back: the host had taken over, and this is the sound coming back */
+int help_sound_back(Context *ctx, uint32_t at) {
+    if (sound_call.at != at) return 0;
+    sound_call_back(ctx);
+    return 1;
+}
+
+uint32_t help_sound(Context *ctx, uint32_t at) {
+    uint32_t asked = zakuro_frontend_get(SLOT_DIALOG_SOUND), ours = asked & (HELP_OPENS | HELP_CLOSES);
+    if (!ours || sound_call.at || !mem_read32(ctx, SOUND_PTR)) return 0;
+    zakuro_frontend_set(SLOT_DIALOG_SOUND, asked & ~ours);
+    return unit_sound(ctx, at, ctx->r[0], ours & HELP_OPENS ? 8 : 3);
 }
 
 RECOMP_OVERRIDE(0x004AD8A4) { /* uTitleMerce::vf8, its update */
@@ -704,8 +725,35 @@ static int own_menus_on(void) {
  * what it was. In the hub it's always a menu: after a mission the player's step runs a few frames
  * more there. REM3D_OWN_MENUS=0 leaves the bindings alone everywhere. */
 static uint32_t hub_flow; /* the hub's flow of states while it's up, see the hub's notes */
+int hub_is_up(void) { return hub_flow != 0; }
 void menu_buttons_frame(int in_menu) {
-    if (own_menus_on()) zakuro_menu_buttons(in_menu || hub_flow);
+    if (!own_menus_on()) return;
+    in_menu = in_menu || hub_flow;
+    zakuro_menu_buttons(in_menu);
+    /* Esc pauses in play (the user, 2026-12-19), whatever Start is on. Never in the hub, where the
+     * game's Start begins the mission */
+    zakuro_escape_starts(!in_menu);
+}
+
+/* The help screen on F1 (approved mock: 10_help), drawn by launcher/src/menus/help.rs: it opens in
+ * play and on the pause's list here, on the title and the hub's main menu by what the launcher knows
+ * of them. SLOT_HELP: where the game is, and the control type in use << 8. Its sounds are the ones
+ * the options and the pause play, 8 and 3; they come from here, as it opens over all of them.
+ * uPauseSubMerce +0x16C is 0x15 or 0x1D while its list takes a press (0x4B022C: B and Start
+ * resume there), 0xC and 0xD on its questions. */
+#define SLOT_HELP 63
+enum { HELP_NOWHERE, HELP_PLAY, HELP_PAUSED };
+#define PAD_DATA_TYPE 0x145u /* sGamePad's PadData for player 0, +5: the control type */
+void help_frame(Context *ctx, int playing, int takes) {
+    if (!own_menus_on()) return;
+    uint32_t place = HELP_NOWHERE, pad = mem_read32(ctx, PAD_PTR);
+    if (playing && takes && !hub_flow) place = HELP_PLAY;
+    else if (pause_list_idle < PAUSE_IDLE) {
+        uint32_t state = mem_read32(ctx, pause_list + 0x16C);
+        if ((state == 0x15 || state == 0x1D) && pause_level >= 1.0f) place = HELP_PAUSED;
+    }
+    if (pause_list_idle < PAUSE_IDLE) pause_list_idle++;
+    zakuro_frontend_set(SLOT_HELP, place | (pad ? (uint32_t)mem_read8(ctx, pad + PAD_DATA_TYPE) << 8 : 0));
 }
 
 static int option_hides_touch(Context *ctx, uint32_t unit) {

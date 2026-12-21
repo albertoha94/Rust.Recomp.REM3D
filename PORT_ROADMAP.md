@@ -396,7 +396,7 @@ per mock 1; the game's own logic still runs them.
     was seen in any run.
   - zakuro (`crates/zakuro/src/pointer.rs`, `App::update_pointer`) checks every frame: held only
     while the game said "in play" within 3 frames and the window has focus, the game runs (not
-    F1 / Zakuro's menu), Zakuro's menu or windows don't have the pointer, our menus and the touch
+    Zakuro's menu), Zakuro's menu or windows don't have the pointer, our menus and the touch
     popup aren't up, and the window isn't closing. Focus loss and closing let go in the event
     itself. Letting go shows it where it is, the window's middle (where it was held, so it never
     jumps; menus then start their drawn pointer in the middle, as RE4 does); the pointer is moved
@@ -571,6 +571,27 @@ per mock 1; the game's own logic still runs them.
     takes none for over a second after it opens.
   - Q / E are its pages on the keyboard (2026-12-19, the user), with their own letter set (zakuro's
     MENU_PAGES), from the main menu's press on; Z and C do nothing there.
+- Esc and the pause (2026-12-19, `docs/DESIGN-CONTROLS.md`): Esc is the 3DS's Start while a mission is
+  in play, and only then (`zakuro_escape_starts`, `menus.c`), so it can't start a mission from the
+  hub. One press is one step; P still works. Its bar: Select, Help, Resume.
+- Help (2026-12-19, mock `screenshots/mock/m7/10_help.html`): F1 / View, on the title, the main menu,
+  the PAUSED list and in a mission, which runs on behind it. `launcher/src/menus/help.rs`; slot 63
+  of `menus.c` says where it may open and plays its sounds. The player steps aside (input) while it's up.
+  - The drawing and the rows follow the bindings. The rows start from Details' own table
+    (`details_rows`), so the two can't disagree; the rest were each checked in the game.
+  - What the buttons do (pad getters by control type, sPad +0x145): Action is Y, R in TYPE C: the
+    shoot button, not aiming. A uses the herb and D-pad up / down change weapons, not in TYPE C,
+    which has only the touch panel for both (next entry). Quick turn is circle pad down + B; D-pad up in TYPE C.
+    D-pad right is Wesker's dash. No code reads Select, ZL or ZR.
+  - F1 was zakuro's freeze; it still is with `REM3D_OWN_MENUS=0`.
+- TYPE C's weapons and herb (2026-12-19, the user): the wheel or LT / RT, and F or the right stick
+  click, in play in TYPE C only. `overrides/type_c.c`: 0x584574 asks three getters for a press of each
+  (0x6F8B38 next, 0x6F9218 previous, 0x6F9C40 herb), which say no in TYPE C; there they now say yes
+  for ours, so the rest is the game's. The inputs are zakuro's `extras.rs` (Frontend::extras, listed
+  in the launcher's `main.rs`), taken once a game frame. `REM3D_WEAPON_LOG=<file>` logs the weapon,
+  the health, the type and these presses.
+  - The right stick click, held, is also zakuro's fast forward when no button is on it. In TYPE C in
+    play it's only the herb; in the other types it still speeds the game up.
 - Keys in menus (2026-12-16, the user: E must not select): in every menu, ours and the game's, the
   keys bound to the 3DS A, B and D-pad (E, R, 1-4) do nothing. Enter / Space, Esc / Backspace and
   the arrows are A, B and the D-pad there, the circle pad's keys move, and the keys bound to X, Y,

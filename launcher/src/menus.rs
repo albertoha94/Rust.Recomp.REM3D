@@ -31,6 +31,7 @@ use zakuro::Scheme;
 
 use crate::assets::{self, Font, Image};
 
+mod help;
 mod hub;
 mod options;
 mod screens;
@@ -204,6 +205,7 @@ fn upload(ctx: &egui::Context, name: &str, image: &Image, options: TextureOption
 pub struct TitleMenu {
     options: options::OptionsMenu,
     hub: hub::HubMenu,
+    help: help::HelpScreen,
     /// our title screens, fading in and out (PRESS START, NEW GAME / CONTINUE, the list)
     screens: Screens<TitleScreen>,
     /// what's under them (the copyright line, the scheme icon): in w/ the title's menus, out
@@ -230,6 +232,8 @@ pub struct TitleMenu {
     /// the quit dialog while it's open, and the game's last ask for it
     dialog: Option<QuitDialog>,
     quit_ask: u32,
+    /// the help screen is over one of the menus
+    helped: bool,
     /// the options' page and cursor last frame, to tell who changed them
     options_last: Option<(u32, u32)>,
 }
@@ -240,6 +244,7 @@ impl TitleMenu {
         TitleMenu {
             options: options::OptionsMenu::new(options),
             hub: assets.hub.take().expect("load() reads the hub's files"),
+            help: help::HelpScreen::new(),
             screens: Screens::default(),
             whole: screens::Fade::default(),
             assets,
@@ -256,6 +261,7 @@ impl TitleMenu {
             scheme_changed: None,
             dialog: None,
             quit_ask: 0,
+            helped: false,
             options_last: None,
         }
     }
@@ -266,6 +272,31 @@ impl TitleMenu {
         // the mouse, followed even while no menu of ours is up, so one sitting still where a menu
         // comes up doesn't count as moving there
         let mouse = self.mouse(ctx);
+        let place = if self.hub.waits(now) {
+            Some(help::Place::Hub)
+        } else {
+            self.title_waits(now).then_some(help::Place::Title)
+        };
+        let scheme = zakuro::input_scheme();
+        // a menu under the help screen takes no mouse, and none's presses
+        self.helped = self.help.update(now, place, scheme);
+        if self.helped {
+            self.last_used.mouse(now, mouse, None);
+            zakuro::take_menu_presses();
+        }
+        self.paint_menus(ctx, now, if self.helped { Mouse { at: None, ..Mouse::default() } } else { mouse });
+        let textures = Self::textures(&mut self.textures, &self.assets, ctx);
+        let options = &self.options;
+        self.help.paint(&Canvas::new(ctx), textures, &|label| options.text(label), now, scheme);
+    }
+
+    /// one of the title's menus waits for the player, w/o a dialog over it
+    fn title_waits(&self, now: Instant) -> bool {
+        let slot = zakuro::frontend_value(SLOT_TITLE_VIEW);
+        self.shown_at.is_some_and(|at| now - at < STALE) && self.screens.active().is_some() && slot & 0xFF != 0 && slot >> 8 & 1 == 0 && self.dialog.is_none()
+    }
+
+    fn paint_menus(&mut self, ctx: &egui::Context, now: Instant, mouse: Mouse) {
         if self.hub.update(now, &Canvas::new(ctx), mouse) {
             self.paint_hub(ctx, now, mouse);
         }
@@ -346,7 +377,8 @@ impl TitleMenu {
                     }
                 }
             }
-            zakuro::set_frontend_value(SLOT_DIALOG_OPEN, self.dialog.is_some() as u32);
+            // under the help screen too the title takes no press and its movie waits
+            zakuro::set_frontend_value(SLOT_DIALOG_OPEN, (self.dialog.is_some() || self.helped) as u32);
             // the menu under the dialog takes no mouse
             let menu_mouse = if self.dialog.is_some() { Mouse { at: None, ..mouse } } else { mouse };
             let (hover, press) = requests(&rows, view, cursor, menu_mouse);
@@ -399,7 +431,7 @@ impl TitleMenu {
             canvas.faded(total).actions(textures, &dialog_actions(scheme));
         } else {
             for &(screen, opacity) in &layers {
-                canvas.faded(opacity).actions(textures, &actions(screen.view, scheme));
+                canvas.faded(opacity * self.help.bar_left(now)).actions(textures, &help::with_help(actions(screen.view, scheme), scheme));
             }
         }
         // the scheme icon, from the first frame until a moment after the first press
@@ -444,7 +476,8 @@ impl TitleMenu {
         self.scheme = Some(scheme);
         let textures = Self::textures(&mut self.textures, &self.assets, ctx);
         let canvas = Canvas::new(ctx);
-        self.hub.paint(&canvas, textures, now, scheme);
+        let bar = self.help.bar_left(now);
+        self.hub.paint(&canvas, textures, now, scheme, bar);
         let (notice, icon) = self.hub.notice_canvas(&canvas, now);
         scheme_notice(&notice, &icon, textures, now, scheme, self.scheme_changed, false);
     }
@@ -466,7 +499,7 @@ impl TitleMenu {
         }
         for (screen, opacity) in self.screens.layers(now) {
             draw_title_screen(&canvas.faded(opacity), textures, &self.assets, screen);
-            canvas.faded(opacity).actions(textures, &actions(screen.view, scheme));
+            canvas.faded(opacity * self.help.bar_left(now)).actions(textures, &help::with_help(actions(screen.view, scheme), scheme));
         }
         let Some(view) = self.options.paint(ctx, &canvas, textures, now, mouse, scheme) else { return };
         // the pointer: the mouse's while it moved last; a change it didn't ask for (a key, the
@@ -773,6 +806,8 @@ enum Prompt {
     Key(String),
     /// keys side by side (Left Right: change)
     Keys(Vec<String>),
+    /// controller buttons side by side
+    Buttons(Vec<&'static str>),
     /// the D-pad's left and right
     DPadLeftRight,
 }
@@ -845,8 +880,48 @@ fn key_name(button: &str) -> String {
         "ShiftLeft" | "ShiftRight" => "Shift".to_owned(),
         "ControlLeft" | "ControlRight" => "Ctrl".to_owned(),
         "AltLeft" | "AltRight" => "Alt".to_owned(),
-        _ => name,
+        _ => short_name(&name),
     }
+}
+
+/// the rest of winit's key names, short enough for a keycap
+fn short_name(name: &str) -> String {
+    let short = match name {
+        "PageUp" => "Page Up",
+        "PageDown" => "Page Down",
+        "Backspace" => "Bksp",
+        "CapsLock" => "Caps",
+        "Delete" => "Del",
+        "Insert" => "Ins",
+        "PrintScreen" => "Print",
+        "ScrollLock" => "Scroll",
+        "NumLock" => "Num Lock",
+        "ContextMenu" => "Menu",
+        "SuperLeft" | "SuperRight" => "Win",
+        "Semicolon" => ";",
+        "Quote" => "'",
+        "Comma" => ",",
+        "Period" => ".",
+        "Slash" => "/",
+        "Backslash" | "IntlBackslash" => "\\",
+        "BracketLeft" => "[",
+        "BracketRight" => "]",
+        "Minus" => "-",
+        "Equal" => "=",
+        "Backquote" => "`",
+        "NumpadAdd" => "Num +",
+        "NumpadSubtract" => "Num -",
+        "NumpadMultiply" => "Num *",
+        "NumpadDivide" => "Num /",
+        "NumpadDecimal" => "Num .",
+        "Mouse left" => "Left Click",
+        "Mouse right" => "Right Click",
+        "Mouse middle" => "Mouse 3",
+        "Mouse back" => "Mouse 4",
+        "Mouse forward" => "Mouse 5",
+        _ => return name.strip_prefix("Numpad").map_or_else(|| name.to_owned(), |rest| format!("Num {rest}")),
+    };
+    short.to_owned()
 }
 
 /// the rows of a view, x y w h in 1080p units, as drawn: every title screen has the same rows
@@ -1168,6 +1243,12 @@ impl Canvas {
     fn prompt_font(&self, font: &FontTex, letter: &str, x: f32, y: f32, size: f32) -> f32 {
         let border = (size / 13.0).max(2.0);
         let scale = if size >= 36.0 { 2.0 } else { 1.5 };
+        if matches!(letter, "View" | "Menu") {
+            let r = size / 2.0;
+            self.painter.circle(self.pos(x + r, y + r), (r - border / 2.0) * self.k, rgba(INK, 1.0), Stroke::new(border * self.k, rgba(ACCENT_HI, 1.0)));
+            self.system_sign(letter, x + r, y + r, size / 39.0 * 1.05, rgba(ACCENT_HI, 1.0));
+            return size;
+        }
         if letter.chars().count() > 1 {
             let w = (size * 1.45).max(font.font.width(letter) * scale + size * 0.5);
             let r = (size * 0.3 * self.k).round().clamp(0.0, 255.0) as u8;
@@ -1195,6 +1276,13 @@ impl Canvas {
                 }
                 w
             }
+            Prompt::Buttons(letters) => {
+                let mut w = -PT;
+                for letter in letters {
+                    w += PT + self.prompt_sized(textures, letter, x + w + PT, y, size);
+                }
+                w
+            }
             Prompt::DPadLeftRight => self.dpad(x, y, size, "leftright"),
         }
     }
@@ -1208,6 +1296,13 @@ impl Canvas {
     /// a keycap at any size and text scale; its width
     fn keycap_sized(&self, font: &FontTex, name: &str, x: f32, y: f32, size: f32, scale: f32) -> f32 {
         let w = (font.font.width(name) * scale + 8.0 * PT).max(size);
+        self.keycap_wide(font, name, x, y, w, size, scale);
+        w
+    }
+
+    /// a keycap of a set width
+    #[allow(clippy::too_many_arguments)]
+    fn keycap_wide(&self, font: &FontTex, name: &str, x: f32, y: f32, w: f32, size: f32, scale: f32) {
         let rim = (size / 13.0).max(2.0);
         let radius = 3.0 * PT;
         // two tones for each gradient, top half and bottom half
@@ -1222,7 +1317,6 @@ impl Canvas {
         half(x, y, w, size, radius, ACCENT_HI, ACCENT);
         half(x + rim, y + rim, w - 2.0 * rim, size - 2.0 * rim, radius - rim, FACE, INK);
         self.text(font, name, x + w / 2.0, y + (size - 16.0 * scale) / 2.0 + 1.0, scale, rgba(ACCENT_HI, 1.0), Align::Center, false, false);
-        w
     }
 
     /// handoff 2: the actions bar, bottom left
@@ -1230,9 +1324,15 @@ impl Canvas {
         let (h, pad, label_scale) = (18.0 * PT, 6.0 * PT, 2.5);
         let disc = 13.0 * PT;
         let key = |name: &str| (textures.eng.font.width(name) * 2.0 + 8.0 * PT).max(disc);
+        let button = |letter: &str| match letter {
+            "View" | "Menu" => disc,
+            _ if letter.chars().count() > 1 => (disc * 1.45).max(textures.opt.font.width(letter) * 2.0 + disc * 0.5),
+            _ => disc,
+        };
         let width = |prompt: &Prompt| match prompt {
-            Prompt::Button(letter) if letter.chars().count() > 1 => (disc * 1.45).max(textures.opt.font.width(letter) * 2.0 + disc * 0.5),
-            Prompt::Button(_) | Prompt::DPadLeftRight => disc,
+            Prompt::Button(letter) => button(letter),
+            Prompt::Buttons(letters) => letters.iter().map(|letter| button(letter) + PT).sum::<f32>() - PT,
+            Prompt::DPadLeftRight => disc,
             Prompt::Key(name) => key(name),
             Prompt::Keys(names) => names.iter().map(|name| key(name) + PT).sum::<f32>() - PT,
         };

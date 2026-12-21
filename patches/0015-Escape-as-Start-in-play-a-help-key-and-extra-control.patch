@@ -1,0 +1,839 @@
+From fc75460626193bb9c5091e4a00ec129cc53864d8 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Sun, 20 Dec 2026 21:23:07 -0600
+Subject: [PATCH] Escape as Start in play, a help key and extra controls for
+ front ends
+
+- Escape is Start in play when the game's patches ask for it.
+- F1 and Back / Select open and close a front end's own help screen.
+- A front end can give its game presses the 3DS has no button for, on a
+  key, a controller button or the mouse wheel. A player's binding wins.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro/src/extras.rs  | 288 +++++++++++++++++++++++++++++++++++
+ crates/zakuro/src/gamepad.rs |  42 ++++-
+ crates/zakuro/src/input.rs   |  53 ++++++-
+ crates/zakuro/src/lib.rs     | 185 +++++++++++++++++++++-
+ 4 files changed, 561 insertions(+), 7 deletions(-)
+ create mode 100644 crates/zakuro/src/extras.rs
+
+diff --git a/crates/zakuro/src/extras.rs b/crates/zakuro/src/extras.rs
+new file mode 100644
+index 0000000..e6b4711
+--- /dev/null
++++ b/crates/zakuro/src/extras.rs
+@@ -0,0 +1,288 @@
++//! a front end's own controls, beside the console's buttons: presses of a key, a controller button
++//! or the mouse wheel its game's C patches take (zakuro_extras), for what the game only has on the
++//! touch screen
++
++use std::time::{Duration, Instant};
++
++use gilrs::Button;
++use winit::keyboard::KeyCode;
++
++use crate::settings::{Bind, Keys, PadButtons};
++use zakuro_core::services::hid::PadState;
++
++/// what an extra control is on
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum ExtraInput {
++    Key(KeyCode),
++    Pad(Button),
++    /// the mouse wheel, a notch a press
++    WheelUp,
++    WheelDown,
++}
++
++/// a front end's extra control: the bits the game gets for a press of any of these
++#[derive(Debug, Clone)]
++pub struct Extra {
++    pub bits: u32,
++    pub on: Vec<ExtraInput>,
++}
++
++/// the least time between two notches the game gets. One more notch waits out the rest of it, the
++/// newest, so a fast spin goes on evenly and nothing is left to do after the wheel stops
++const WHEEL_STEP: Duration = Duration::from_millis(100);
++/// parts of a notch (a fine wheel's, a touchpad's) this far apart don't add up
++const WHEEL_REST: Duration = Duration::from_millis(300);
++
++/// whether nothing the game reads is bound to it. A player's binding wins over an extra control;
++/// the New 3DS's ZL, ZR and C-stick aren't counted, which a game w/ extras leaves unread
++pub fn free(input: ExtraInput, keys: &Keys, pad: &PadButtons) -> bool {
++    let unread = |name: &str| name == "ZL" || name == "ZR" || name.starts_with("C-stick");
++    match input {
++        ExtraInput::Key(key) => keys.clone().all_mut().into_iter().all(|(name, bound)| unread(name) || *bound != Bind::Key(key)),
++        ExtraInput::Pad(button) => pad.map().iter().all(|&(console, bound)| (PadState::ZL | PadState::ZR).contains(console) || bound != button),
++        ExtraInput::WheelUp | ExtraInput::WheelDown => true,
++    }
++}
++
++#[derive(Default)]
++pub struct Extras {
++    controls: Vec<Extra>,
++    /// the game takes them now; presses made before are nothing, nor are keys held since
++    armed: bool,
++    pressed: u32,
++    /// parts of a notch so far, and when the last came
++    turned: f32,
++    turned_at: Option<Instant>,
++    /// a notch for the game, and when it got the last one
++    notch: Option<ExtraInput>,
++    notch_at: Option<Instant>,
++    /// the controls' controller buttons held, and whether each was ever held while armed
++    held: Vec<(Button, bool)>,
++}
++
++impl Extras {
++    pub fn new(controls: Vec<Extra>) -> Extras {
++        Extras { controls, ..Extras::default() }
++    }
++
++    fn bits(&self, input: ExtraInput) -> u32 {
++        self.controls.iter().filter(|extra| extra.on.contains(&input)).fold(0, |bits, extra| bits | extra.bits)
++    }
++
++    pub fn armed(&self) -> bool {
++        self.armed
++    }
++
++    /// the game takes them or not, each of its frames: what got pressed since the last one
++    pub fn take(&mut self, on: bool, now: Instant) -> u32 {
++        if !on || !self.armed {
++            self.armed = on;
++            (self.pressed, self.notch, self.turned) = (0, None, 0.0);
++            return 0;
++        }
++        if self.notch.is_some() && self.notch_at.is_none_or(|at| now.saturating_duration_since(at) >= WHEEL_STEP) {
++            let bits = self.notch.take().map_or(0, |notch| self.bits(notch));
++            self.pressed |= bits;
++            self.notch_at = Some(now);
++        }
++        std::mem::take(&mut self.pressed)
++    }
++
++    pub fn key(&mut self, key: KeyCode, keys: &Keys, pad: &PadButtons) {
++        self.press(ExtraInput::Key(key), keys, pad);
++    }
++
++    fn press(&mut self, input: ExtraInput, keys: &Keys, pad: &PadButtons) {
++        if self.armed && free(input, keys, pad) {
++            self.pressed |= self.bits(input);
++        }
++    }
++
++    /// the wheel turned, in notches, up positive
++    pub fn wheel(&mut self, notches: f32, now: Instant) {
++        if !self.armed || notches == 0.0 {
++            return;
++        }
++        let rested = self.turned_at.is_none_or(|at| now.saturating_duration_since(at) > WHEEL_REST);
++        if rested || self.turned * notches < 0.0 {
++            self.turned = 0.0;
++        }
++        self.turned_at = Some(now);
++        self.turned += notches;
++        if self.turned.abs() > 0.99 {
++            self.notch = Some(if self.turned > 0.0 { ExtraInput::WheelUp } else { ExtraInput::WheelDown });
++            self.turned = 0.0;
++        }
++    }
++
++    /// each frame: which of the controller's buttons are held
++    pub fn pad(&mut self, holding: impl Fn(Button) -> bool, keys: &Keys, pad: &PadButtons) {
++        let mut buttons: Vec<Button> = self.controls.iter().flat_map(|extra| &extra.on).filter_map(|on| if let ExtraInput::Pad(button) = *on { Some(button) } else { None }).collect();
++        buttons.dedup();
++        for button in buttons {
++            let known = self.held.iter().position(|&(held, _)| held == button);
++            match (known, holding(button)) {
++                (None, true) => {
++                    self.held.push((button, self.armed));
++                    self.press(ExtraInput::Pad(button), keys, pad);
++                }
++                (Some(at), true) => self.held[at].1 |= self.armed,
++                (Some(at), false) => {
++                    self.held.swap_remove(at);
++                }
++                (None, false) => {}
++            }
++        }
++    }
++
++    /// is a controller button theirs now, not zakuro's fast forward: while the game takes them, and
++    /// after it till it's let go
++    pub fn owns(&self, button: Button) -> bool {
++        self.bits(ExtraInput::Pad(button)) != 0 && (self.armed || self.held.iter().any(|&(held, ours)| held == button && ours))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const UP: u32 = 1;
++    const DOWN: u32 = 2;
++    const USE: u32 = 4;
++
++    fn extras() -> Extras {
++        Extras::new(vec![
++            Extra { bits: UP, on: vec![ExtraInput::WheelUp, ExtraInput::Pad(Button::LeftTrigger2)] },
++            Extra { bits: DOWN, on: vec![ExtraInput::WheelDown, ExtraInput::Pad(Button::RightTrigger2)] },
++            Extra { bits: USE, on: vec![ExtraInput::Key(KeyCode::KeyF), ExtraInput::Pad(Button::RightThumb)] },
++        ])
++    }
++
++    fn bound() -> (Keys, PadButtons) {
++        (Keys::default(), PadButtons::default())
++    }
++
++    fn ms(ms: u64) -> Duration {
++        Duration::from_millis(ms)
++    }
++
++    #[test]
++    fn a_key_is_one_press_while_the_game_takes_them() {
++        let (keys, pad) = bound();
++        let now = Instant::now();
++        let mut extras = extras();
++        extras.key(KeyCode::KeyF, &keys, &pad);
++        assert_eq!(extras.take(true, now), 0, "pressed before");
++        extras.key(KeyCode::KeyF, &keys, &pad);
++        extras.key(KeyCode::KeyG, &keys, &pad);
++        assert_eq!(extras.take(true, now), USE);
++        assert_eq!(extras.take(true, now), 0);
++        // a pause between the press and the game's next frame
++        extras.key(KeyCode::KeyF, &keys, &pad);
++        assert_eq!(extras.take(false, now), 0);
++        assert_eq!(extras.take(true, now), 0);
++        assert_eq!(extras.take(true, now), 0);
++    }
++
++    #[test]
++    fn a_button_held_is_one_press_and_none_if_held_from_before() {
++        let (keys, pad) = bound();
++        let now = Instant::now();
++        let mut extras = extras();
++        let step = |extras: &mut Extras, on: bool, held: &[Button]| {
++            extras.pad(|button| held.contains(&button), &keys, &pad);
++            extras.take(on, now)
++        };
++        let (lt, rt) = (Button::LeftTrigger2, Button::RightTrigger2);
++        step(&mut extras, true, &[]);
++        assert_eq!([0; 3].map(|_| step(&mut extras, true, &[lt])), [UP, 0, 0]);
++        assert_eq!(step(&mut extras, true, &[]), 0);
++        assert_eq!(step(&mut extras, true, &[lt, rt]), UP | DOWN);
++        // held across a menu, and pressed in one
++        step(&mut extras, false, &[lt]);
++        step(&mut extras, false, &[lt, rt]);
++        assert_eq!([0; 3].map(|_| step(&mut extras, true, &[lt, rt])), [0; 3]);
++        step(&mut extras, true, &[]);
++        assert_eq!(step(&mut extras, true, &[rt]), DOWN);
++    }
++
++    #[test]
++    fn notches_are_presses_evenly_and_none_is_left_after() {
++        let start = Instant::now();
++        let mut extras = extras();
++        extras.take(true, start);
++        extras.wheel(1.0, start);
++        assert_eq!(extras.take(true, start), UP);
++        assert_eq!(extras.take(true, start + ms(500)), 0);
++        // two close together: both
++        extras.wheel(-1.0, start + ms(1000));
++        assert_eq!(extras.take(true, start + ms(1000)), DOWN);
++        extras.wheel(-1.0, start + ms(1030));
++        assert_eq!(extras.take(true, start + ms(1033)), 0);
++        assert_eq!(extras.take(true, start + ms(1100)), DOWN);
++        // a spin, a notch each 10 ms for half a second, the game running at 60 fps
++        let (mut steps, mut last) = (0, 0);
++        for t in 2000..3000 {
++            if t < 2500 && t % 10 == 0 {
++                extras.wheel(1.0, start + ms(t));
++            }
++            if t % 17 == 0 && extras.take(true, start + ms(t)) == UP {
++                (steps, last) = (steps + 1, t);
++            }
++        }
++        assert!((4..=6).contains(&steps), "{steps}");
++        assert!(last < 2620, "{last}");
++    }
++
++    #[test]
++    fn parts_of_a_notch_add_up_to_one() {
++        let start = Instant::now();
++        let mut extras = extras();
++        extras.take(true, start);
++        for i in 0..10 {
++            assert_eq!(extras.take(true, start + ms(10 * i)), 0, "{i}");
++            extras.wheel(0.1, start + ms(10 * i));
++        }
++        assert_eq!(extras.take(true, start + ms(100)), UP);
++        // the other way, or much later, starts over
++        extras.wheel(0.6, start + ms(1000));
++        extras.wheel(-0.6, start + ms(1010));
++        extras.wheel(-0.6, start + ms(2000));
++        assert_eq!(extras.take(true, start + ms(2000)), 0);
++    }
++
++    #[test]
++    fn a_binding_of_the_players_wins() {
++        let (mut keys, mut pad) = bound();
++        let f = ExtraInput::Key(KeyCode::KeyF);
++        (keys.c_left, keys.zl) = (Bind::Key(KeyCode::KeyF), Bind::Key(KeyCode::KeyF));
++        assert!(free(f, &keys, &pad), "the game reads neither");
++        assert!(free(ExtraInput::Pad(Button::LeftTrigger2), &keys, &pad), "ZL");
++        keys.y = Bind::Key(KeyCode::KeyF);
++        (pad.l, pad.zl) = (Button::LeftTrigger2, Button::RightThumb);
++        assert!(!free(f, &keys, &pad));
++        assert!(!free(ExtraInput::Pad(Button::LeftTrigger2), &keys, &pad));
++        assert!(free(ExtraInput::Pad(Button::RightThumb), &keys, &pad));
++        let mut extras = extras();
++        extras.take(true, Instant::now());
++        extras.key(KeyCode::KeyF, &keys, &pad);
++        extras.pad(|_| true, &keys, &pad);
++        assert_eq!(extras.take(true, Instant::now()), DOWN | USE, "the triggers' and the stick's, not F's and LT's");
++    }
++
++    #[test]
++    fn a_button_is_theirs_till_let_go() {
++        let (keys, pad) = bound();
++        let now = Instant::now();
++        let mut extras = extras();
++        let stick = Button::RightThumb;
++        assert!(!extras.owns(stick));
++        extras.take(true, now);
++        assert!(extras.owns(stick) && !extras.owns(Button::LeftThumb));
++        extras.pad(|button| button == stick, &keys, &pad);
++        extras.take(false, now);
++        assert!(extras.owns(stick));
++        extras.pad(|_| false, &keys, &pad);
++        assert!(!extras.owns(stick));
++    }
++}
+diff --git a/crates/zakuro/src/gamepad.rs b/crates/zakuro/src/gamepad.rs
+index f9e03b4..098bc96 100644
+--- a/crates/zakuro/src/gamepad.rs
++++ b/crates/zakuro/src/gamepad.rs
+@@ -22,6 +22,11 @@ pub struct Gamepads {
+     menu: bool,
+     /// the buttons held down now, and whether a menu was up when each got pressed
+     pressed_in: Vec<(Button, bool)>,
++    /// buttons the game doesn't see till they're let go, and the sticks the same till they're back
++    eaten: Vec<Button>,
++    sticks_eaten: bool,
++    /// the console's Select isn't on Back / Select, which a front end took
++    no_select: bool,
+ }
+ 
+ /// is gilrs's reading of a controller left out, a Pro Controller's while one is read from its reports
+@@ -34,7 +39,7 @@ impl Gamepads {
+         let gilrs = Gilrs::new()
+             .inspect_err(|error| log::warn!("controllers are not available, {error}"))
+             .ok();
+-        Gamepads { gilrs, buttons, pro: Controllers::new(), pro_held: Vec::new(), menu: false, pressed_in: Vec::new() }
++        Gamepads { gilrs, buttons, pro: Controllers::new(), pro_held: Vec::new(), menu: false, pressed_in: Vec::new(), eaten: Vec::new(), sticks_eaten: false, no_select: false }
+     }
+ 
+     pub fn set_buttons(&mut self, buttons: PadButtons) {
+@@ -95,11 +100,37 @@ impl Gamepads {
+             })
+     }
+ 
++    /// whether the console's Select stays off a controller's Back / Select
++    pub fn leave_out_select(&mut self, out: bool) {
++        self.no_select = out;
++    }
++
++    /// the game doesn't see this button till it's let go and pressed again
++    pub fn eat(&mut self, button: Button) {
++        if !self.eaten.contains(&button) {
++            self.eaten.push(button);
++        }
++    }
++
++    /// eat for all that's held now, the sticks too; others: what else (a script) holds a button
++    pub fn eat_held(&mut self, others: impl Fn(Button) -> bool) {
++        for button in self.buttons.map().map(|(_, bound)| bound).into_iter().chain([Button::South, Button::East]) {
++            if others(button) || self.holding(button) {
++                self.eat(button);
++            }
++        }
++        self.sticks_eaten = true;
++    }
++
+     /// each frame, b4 console_buttons and apply: is a menu up, and what else (a script) holds a
+     /// button. One held while a menu comes or goes stays what it was when it got pressed until
+     /// it's let go, so the console never sees it as another button's press
+     pub fn follow_menu(&mut self, menu: bool, others: impl Fn(Button) -> bool) {
+         self.menu = menu;
++        let mut eaten = std::mem::take(&mut self.eaten);
++        eaten.retain(|&button| others(button) || self.holding(button));
++        self.eaten = eaten;
++        self.sticks_eaten &= self.leaning();
+         let buttons = self.buttons.map().map(|(_, bound)| bound).into_iter().chain([Button::South, Button::East]);
+         for button in buttons {
+             let held = others(button) || self.holding(button);
+@@ -117,6 +148,7 @@ impl Gamepads {
+     /// the console's buttons a controller holding these makes, in a menu (see follow_menu) its
+     /// south and east buttons (Xbox A and B) the console's A and B whatever they're bound to
+     pub fn console_buttons(&self, held: impl Fn(Button) -> bool) -> PadState {
++        let held = |button| held(button) && !self.eaten.contains(&button) && !(self.no_select && button == Button::Select);
+         let in_menu = |button| self.pressed_in.iter().find(|&&(other, _)| other == button).map_or(self.menu, |&(_, menu)| menu);
+         let mut state = PadState::empty();
+         for (button, bound) in self.buttons.map() {
+@@ -138,7 +170,9 @@ impl Gamepads {
+         let reports = self.pro.reports();
+         for report in &reports {
+             state.buttons |= self.console_buttons(|bound| report.buttons.contains(&bound));
+-            sticks(&mut state, report.left, report.right);
++            if !self.sticks_eaten {
++                sticks(&mut state, report.left, report.right);
++            }
+         }
+         let Some(gilrs) = &self.gilrs else { return state };
+         for (_, pad) in gilrs.gamepads() {
+@@ -160,7 +194,9 @@ impl Gamepads {
+             }
+             let left = [pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY)];
+             let right = [pad.value(Axis::RightStickX), pad.value(Axis::RightStickY)];
+-            sticks(&mut state, left, right);
++            if !self.sticks_eaten {
++                sticks(&mut state, left, right);
++            }
+         }
+         state
+     }
+diff --git a/crates/zakuro/src/input.rs b/crates/zakuro/src/input.rs
+index 7769628..7f5ebdf 100644
+--- a/crates/zakuro/src/input.rs
++++ b/crates/zakuro/src/input.rs
+@@ -26,6 +26,10 @@ pub struct Keyboard {
+     /// the letters its menu shows, MENU_LETTERS or MENU_PAGES, none: they work, and nothing else
+     /// bound to letters_own() does
+     letters: &'static [(KeyCode, PadState)],
++    /// Escape is Start while no menu is up, whatever Start is bound to, see set_escape_starts
++    escape_starts: bool,
++    /// Escape is held as Start
++    escape: bool,
+     /// the buttons and the circle pad keys pressed since the last state: one let go before a frame
+     /// saw it (a tap during a hitch) still counts for that frame
+     tapped: PadState,
+@@ -84,9 +88,16 @@ impl Keyboard {
+         self.touch = None;
+         self.tilt = [0.0; 2];
+         self.menu_buttons = PadState::default();
++        self.escape = false;
+         self.forget_taps();
+     }
+ 
++    /// whether Escape is Start now, outside menus: a game in play that pauses w/ it
++    pub fn set_escape_starts(&mut self, starts: bool) {
++        self.escape_starts = starts;
++        self.escape &= starts;
++    }
++
+     fn forget_taps(&mut self) {
+         self.tapped = PadState::default();
+         self.tapped_circle = [false; 4];
+@@ -100,6 +111,9 @@ impl Keyboard {
+     pub fn set_menu(&mut self, menu: bool, fixed_only: bool, letters: &'static [(KeyCode, PadState)]) {
+         if !menu {
+             self.menu_buttons = PadState::default();
++        } else {
++            // the Escape that opened it is done w/: the menu's own Back takes a new press
++            self.escape = false;
+         }
+         if (menu, fixed_only, letters) != (self.menu, self.fixed_only, self.letters) {
+             self.forget_taps();
+@@ -144,6 +158,13 @@ impl Keyboard {
+         let PhysicalKey::Code(code) = key else {
+             return;
+         };
++        if code == KeyCode::Escape {
++            self.escape = pressed && self.escape_starts && !self.menu;
++            if self.escape {
++                self.tapped |= PadState::START;
++                return;
++            }
++        }
+         if let Some(&(_, button)) = MENU_KEYS.iter().find(|(menu_key, _)| *menu_key == code) {
+             // in a menu a menu key is only that; letting go always lets go
+             if self.menu || !pressed {
+@@ -206,7 +227,7 @@ impl Keyboard {
+         let axis = |plus: bool, minus: bool| plus as i8 as f32 - minus as i8 as f32;
+         let [up, down, left, right] = [0, 1, 2, 3].map(|i| self.circle[i] || self.tapped_circle[i]);
+         let [c_up, c_down, c_left, c_right] = self.c_stick;
+-        let tapped = self.tapped;
++        let tapped = self.tapped | if self.escape { PadState::START } else { PadState::default() };
+         self.forget_taps();
+         InputState {
+             buttons: self.buttons | tapped | if self.menu { self.menu_buttons } else { PadState::default() },
+@@ -386,6 +407,36 @@ mod tests {
+         }
+     }
+ 
++    /// in play Escape is Start, whatever that's bound to; in the menu it opened it's B, pressed
++    /// anew, and the one that closed the menu isn't Start till pressed anew
++    #[test]
++    fn escape_pauses_in_play_only() {
++        let mut keyboard = Keyboard::new(Keys { start: Bind::Key(KeyCode::KeyP), ..Keys::default() });
++        let press = |keyboard: &mut Keyboard, down: bool| keyboard.key(PhysicalKey::Code(KeyCode::Escape), down);
++        press(&mut keyboard, true);
++        assert_eq!(keyboard.state().buttons, PadState::default(), "not asked for");
++        press(&mut keyboard, false);
++        keyboard.set_escape_starts(true);
++        press(&mut keyboard, true);
++        assert_eq!(keyboard.state().buttons, PadState::START);
++        assert_eq!(keyboard.state().buttons, PadState::START, "held");
++        keyboard.set_escape_starts(false);
++        keyboard.set_menu(true, true, &[]);
++        assert_eq!(keyboard.state().buttons, PadState::default());
++        press(&mut keyboard, false);
++        press(&mut keyboard, true);
++        assert_eq!(keyboard.state().buttons, PadState::B);
++        keyboard.set_menu(false, false, &[]);
++        keyboard.set_escape_starts(true);
++        assert_eq!(keyboard.state().buttons, PadState::default());
++        press(&mut keyboard, false);
++        // a tap between two frames counts, once
++        press(&mut keyboard, true);
++        press(&mut keyboard, false);
++        assert_eq!(keyboard.state().buttons, PadState::START);
++        assert_eq!(keyboard.state().buttons, PadState::default());
++    }
++
+     #[test]
+     fn the_c_stick_keys_push_the_c_stick() {
+         let mut keyboard = Keyboard::new(Keys::default());
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 2af08a1..023720f 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -4,6 +4,7 @@
+ mod audio;
+ mod camera;
+ mod cli;
++mod extras;
+ mod gamepad;
+ mod gui;
+ mod input;
+@@ -29,6 +30,9 @@ pub use winit::keyboard::KeyCode;
+ /// for a front end's bindings to mouse buttons
+ pub use winit::event::MouseButton;
+ pub use settings::Bind;
++/// for a front end's extra controls on a controller
++pub use gilrs::Button as PadButton;
++pub use extras::{Extra, ExtraInput};
+ use winit::keyboard::PhysicalKey;
+ use winit::window::{Fullscreen, Window, WindowId};
+ 
+@@ -95,7 +99,7 @@ pub struct Frontend {
+     pub background: bool,
+     /// presses a test run makes by itself, "ms:button+button,..." w/ ms counted from the start, each
+     /// held a moment; the console's buttons (a b x y l r start select up down left right) or a
+-    /// controller's (pad_a pad_b pad_x pad_y pad_lb pad_rb pad_start pad_up pad_down pad_left pad_right), keyboard
++    /// controller's (pad_a pad_b pad_x pad_y pad_lb pad_rb pad_lt pad_rt pad_rs pad_view pad_start pad_up pad_down pad_left pad_right), keyboard
+     /// keys (key_w, key_enter...), the mouse's buttons (mouse_left mouse_right) and its motion for
+     /// mouse aiming ("mmove=40x-10", counts right and down, spread over the hold), "unfocus" (a
+     /// background run's window acts as if it lost focus while it's held); "name~ms" holds one for ms
+@@ -106,6 +110,11 @@ pub struct Frontend {
+     /// key bindings the front end changed since players saved their settings, oldest first; each
+     /// made once, see KeyUpdate
+     pub key_updates: Vec<KeyUpdate>,
++    /// it has a help screen of its own (see take_help_presses): F1 asks for it and stops no game,
++    /// and so does a controller's Back / Select, which the console's Select isn't on then
++    pub help: bool,
++    /// controls of its own beside the console's buttons, which its game's C patches take (zakuro_extras)
++    pub extras: Vec<Extra>,
+ }
+ 
+ /// bindings a front end moved: a name (made once, kept in settings.toml's key_updates) and
+@@ -225,6 +234,8 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         menu_asked: Default::default(),
+         menu_up: false,
+         held_before: Default::default(),
++        help_was: Help::Away,
++        help_pad: [false; 2],
+         script: frontend().and_then(|frontend| frontend.script.as_deref()).map(Script::parse),
+         orientation: settings.orientation,
+         top_shape: settings.top_shape,
+@@ -562,6 +573,10 @@ struct App {
+     menu_up: bool,
+     /// the console's buttons held last frame (the circle pad as the D-pad), to tell which got pressed
+     held_before: zakuro_core::services::hid::PadState,
++    /// a front end's help screen on the last frame, and whether a controller held the buttons that
++    /// open and close it (Back / Select, east) then
++    help_was: Help,
++    help_pad: [bool; 2],
+     /// presses a test run makes by itself
+     script: Option<Script>,
+     orientation: Orientation,
+@@ -777,6 +792,17 @@ impl ApplicationHandler for App {
+                 self.key(event, consumed)
+             }
+             WindowEvent::MouseInput { state, button, .. } => self.mouse_button(button, state == ElementState::Pressed, consumed),
++            // the wheel, for a front end's extra controls; its menus get it from egui
++            WindowEvent::MouseWheel { delta, .. } if self.mouse_in_play(consumed) && with_extras(|extras| extras.armed()) => {
++                set_input_scheme(Scheme::Keyboard);
++                set_mouse_used_last(true);
++                // a touchpad's 50 pixels are about a notch
++                let notches = match delta {
++                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
++                    winit::event::MouseScrollDelta::PixelDelta(by) => by.y as f32 / 50.0,
++                };
++                with_extras(|extras| extras.wheel(notches, Instant::now()));
++            }
+             WindowEvent::CursorMoved { position, .. } => {
+                 // (the pointer moved to the window's middle to be held isn't the user's doing)
+                 if (position.x as f32, position.y as f32) != self.cursor && self.pointer_held.is_none() {
+@@ -1042,7 +1068,7 @@ impl App {
+                     self.keyboard.release();
+                     return;
+                 }
+-                KeyCode::F1 => {
++                KeyCode::F1 if !frontend().is_some_and(|frontend| frontend.help) => {
+                     self.paused = !self.paused;
+                     log::info!("{}", if self.paused { "paused" } else { "resumed" });
+                 }
+@@ -1055,6 +1081,9 @@ impl App {
+                 _ => {}
+             }
+         }
++        if self.help_key(code, pressed, event.repeat) {
++            return;
++        }
+         let to_game = self.game.is_some()
+             && !self.menus.over_game()
+             && !consumed
+@@ -1068,6 +1097,57 @@ impl App {
+         if (to_game && !event.repeat) || !pressed {
+             self.keyboard.key(event.physical_key, pressed);
+         }
++        if to_game && !event.repeat && pressed {
++            with_extras(|extras| extras.key(code, &self.settings.keys, &self.settings.pad));
++        }
++    }
++
++    /// F1 for a front end's help screen, and Escape and Backspace while it's up, which close it and
++    /// do nothing else; true: the key was one of those
++    fn help_key(&mut self, code: KeyCode, pressed: bool, repeat: bool) -> bool {
++        if !pressed || self.game.is_none() || self.menus.over_game() || !frontend().is_some_and(|frontend| frontend.help) {
++            return false;
++        }
++        let ask = match code {
++            KeyCode::F1 => HELP_TOGGLE,
++            KeyCode::Escape | KeyCode::Backspace if help_up() != Help::Away => HELP_CLOSE,
++            _ => return false,
++        };
++        if !repeat {
++            HELP_ASKS.fetch_or(ask, std::sync::atomic::Ordering::Relaxed);
++        }
++        true
++    }
++
++    /// a controller's side of help_key, each frame: Back / Select opens and closes the help screen,
++    /// east closes it. As it goes from over a menu, what's held down stays off till let go, so
++    /// nothing held under it is a press in the menu
++    fn help_frame(&mut self, script_pad: &[gilrs::Button]) -> Help {
++        use gilrs::Button;
++        let help = help_up();
++        if !frontend().is_some_and(|frontend| frontend.help) {
++            return help;
++        }
++        // a player who put another button of the console's on Back / Select keeps that
++        let free = !self.settings.pad.map().iter().any(|&(button, bound)| bound == Button::Select && button != zakuro_core::services::hid::PadState::SELECT);
++        self.gamepads.leave_out_select(free);
++        let held = [Button::Select, Button::East].map(|button| script_pad.contains(&button) || self.gamepads.holding(button));
++        let pressed = [0, 1].map(|i| held[i] && !self.help_pad[i]);
++        self.help_pad = held;
++        if pressed[0] && free {
++            HELP_ASKS.fetch_or(HELP_TOGGLE, std::sync::atomic::Ordering::Relaxed);
++        }
++        if pressed[1] && help != Help::Away {
++            HELP_ASKS.fetch_or(HELP_CLOSE, std::sync::atomic::Ordering::Relaxed);
++            self.gamepads.eat(Button::East);
++        }
++        if self.help_was == Help::OverMenu && help != Help::OverMenu {
++            self.keyboard.release();
++            self.mouse_down = false;
++            self.gamepads.eat_held(|button| script_pad.contains(&button));
++        }
++        self.help_was = help;
++        help
+     }
+ 
+     /// takes in the controllers' buttons, a binding waiting for one takes it, and Home opens and closes the menu over the game
+@@ -1688,8 +1768,13 @@ impl App {
+         // Tab or a controller's right trigger, or the right stick's click while ZR has the trigger, whichever no console button is on
+         let free = |button: gilrs::Button| self.settings.pad.map().iter().all(|&(_, bound)| bound != button);
+         let trigger = [gilrs::Button::RightTrigger2, gilrs::Button::RightThumb].into_iter().find(|&button| free(button));
++        // not while it's one of the front end's extra controls
++        let trigger = trigger.filter(|&button| !with_extras(|extras| extras.owns(button)));
+         let pad = self.focused || !self.options.focus_pad;
+-        let fast = playing && (self.fast_forward_key || (pad && trigger.is_some_and(|trigger| self.gamepads.holding(trigger))));
++        // a test run's script holds it as a controller does
++        let script_pad = self.script.as_ref().map(|script| script.held().1).unwrap_or_default();
++        let held = |button| pad && self.gamepads.holding(button) || script_pad.contains(&button);
++        let fast = playing && (self.fast_forward_key || trigger.is_some_and(held));
+         if fast {
+             // the output waits out fast forward instead of running dry
+             if let Some(audio) = &self.audio {
+@@ -1715,6 +1800,7 @@ impl App {
+             // a game that doesn't run isn't in play, and won't say when it stops
+             pointer::stopped();
+             MENU_BUTTONS.store(false, std::sync::atomic::Ordering::Relaxed);
++            with_extras(|extras| extras.take(false, now));
+             if let Some(audio) = &self.audio {
+                 // the sound stops w/ the game, which isn't falling behind
+                 audio.hold();
+@@ -1797,8 +1883,14 @@ impl App {
+                     self.keyboard.release();
+                     continue;
+                 }
++                if self.help_key(key, pressed, false) {
++                    continue;
++                }
+             }
+             self.keyboard.key(winit::keyboard::PhysicalKey::Code(key), pressed);
++            if pressed {
++                with_extras(|extras| extras.key(key, &self.settings.keys, &self.settings.pad));
++            }
+         }
+     }
+ 
+@@ -1819,6 +1911,7 @@ impl App {
+             Some(flags) if flags & MENU_LETTERS != 0 => &input::MENU_LETTERS,
+             _ => &[],
+         };
++        self.keyboard.set_escape_starts(ESCAPE_STARTS.load(std::sync::atomic::Ordering::Relaxed));
+         self.keyboard.set_menu(menu_buttons || touch_menu, menu_buttons, letters);
+         self.script_keys();
+         // its mouse buttons and motion, thru the same paths as real ones
+@@ -1836,7 +1929,11 @@ impl App {
+         mouse_aim_frame(self.settings.mouse_aim_sensitivity);
+         pointer::frame();
+         let script_pad = self.script.as_ref().map(|script| script.held().1).unwrap_or_default();
++        let help = self.help_frame(&script_pad);
+         self.gamepads.follow_menu(menu_buttons, |button| script_pad.contains(&button));
++        // with --focus-pad, a window in front of the game keeps the controller
++        let pad = self.focused || !self.options.focus_pad;
++        with_extras(|extras| extras.pad(|button| script_pad.contains(&button) || pad && self.gamepads.holding(button), &self.settings.keys, &self.settings.pad));
+         let Some(game) = &mut self.game else { return };
+         let input = match &mut game.replay {
+             Some(replay) => replay.input(game.frame),
+@@ -1864,6 +1961,10 @@ impl App {
+                 if menu.is_some() {
+                     input.touch = None;
+                 }
++                // a menu under a help screen takes nothing
++                if help == Help::OverMenu {
++                    input = Default::default();
++                }
+                 input
+             }
+         };
+@@ -2527,6 +2628,31 @@ pub fn console_pad_button(button: &str) -> Option<String> {
+     name
+ }
+ 
++/// whether an extra control's input is its own, no console button the game reads bound to it, for a
++/// front end's lists of keys
++pub fn extra_free(input: ExtraInput) -> bool {
++    let keys = CONSOLE_KEYS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone().unwrap_or_default();
++    let pad = CONSOLE_PAD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone().unwrap_or_default();
++    extras::free(input, &keys, &pad)
++}
++
++static EXTRAS: std::sync::Mutex<Option<extras::Extras>> = std::sync::Mutex::new(None);
++
++fn with_extras<T>(act: impl FnOnce(&mut extras::Extras) -> T) -> T {
++    let mut extras = EXTRAS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++    act(extras.get_or_insert_with(|| extras::Extras::new(frontend().map_or(Vec::new(), |frontend| frontend.extras.clone()))))
++}
++
++/// for a recompiled game's own C patches, called each of the game's frames: the bits of the front
++/// end's extra controls (Frontend::extras) pressed since the last call. Not while on is 0, the
++/// front end's help screen is up or the game isn't running, and a press then, or a key held since
++/// then, isn't one later
++#[no_mangle]
++pub extern "C" fn zakuro_extras(on: i32) -> u32 {
++    let on = on != 0 && help_up() == Help::Away;
++    with_extras(|extras| extras.take(on, Instant::now()))
++}
++
+ static QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+ 
+ /// quits as zakuro's own Quit does, at the next frame
+@@ -2647,6 +2773,55 @@ pub extern "C" fn zakuro_menu_buttons(in_menu: i32) {
+     MENU_BUTTONS.store(in_menu != 0, std::sync::atomic::Ordering::Relaxed);
+ }
+ 
++/// Escape is the console's Start, see zakuro_escape_starts
++static ESCAPE_STARTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// for a recompiled game's own C patches: whether Escape is the console's Start now, whatever else
++/// Start is bound to, said when it changes or each frame: a game in play, which pauses w/ it. In a
++/// menu Escape goes back as ever
++#[no_mangle]
++pub extern "C" fn zakuro_escape_starts(starts: i32) {
++    ESCAPE_STARTS.store(starts != 0, std::sync::atomic::Ordering::Relaxed);
++}
++
++/// a front end's help screen (Frontend::help), see set_help_up
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum Help {
++    #[default]
++    Away,
++    /// over the game in play, which goes on and takes its input
++    OverPlay,
++    /// over a menu, which takes none meanwhile
++    OverMenu,
++}
++
++static HELP_UP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++/// HELP_TOGGLE and HELP_CLOSE since the last take_help_presses
++static HELP_ASKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++const HELP_TOGGLE: u32 = 1;
++const HELP_CLOSE: u32 = 2;
++
++/// the front end says whether its help screen shows, till it's gone: while it does, Escape,
++/// Backspace and a controller's east button only close it
++pub fn set_help_up(help: Help) {
++    HELP_UP.store(help as u32, std::sync::atomic::Ordering::Relaxed);
++}
++
++fn help_up() -> Help {
++    match HELP_UP.load(std::sync::atomic::Ordering::Relaxed) {
++        1 => Help::OverPlay,
++        2 => Help::OverMenu,
++        _ => Help::Away,
++    }
++}
++
++/// the help screen's keys pressed since the last call: (F1 or Back / Select, which open and close
++/// it; Escape, Backspace or east while it was up, which close it)
++pub fn take_help_presses() -> (bool, bool) {
++    let asks = HELP_ASKS.swap(0, std::sync::atomic::Ordering::Relaxed);
++    (asks & HELP_TOGGLE != 0, asks & HELP_CLOSE != 0)
++}
++
+ /// the mouse's motion for a game's mouse aiming, in the mouse's own counts: what came since the
+ /// last frame began, and what the frame running now may take (zakuro_mouse_aim_take)
+ static MOUSE_AIM: std::sync::Mutex<MouseAim> =
+@@ -2861,7 +3036,11 @@ impl Script {
+                 "pad_y" => pad.push(Button::North),
+                 "pad_lb" => pad.push(Button::LeftTrigger),
+                 "pad_rb" => pad.push(Button::RightTrigger),
++                "pad_lt" => pad.push(Button::LeftTrigger2),
++                "pad_rt" => pad.push(Button::RightTrigger2),
++                "pad_view" => pad.push(Button::Select),
+                 "pad_start" => pad.push(Button::Start),
++                "pad_rs" => pad.push(Button::RightThumb),
+                 "pad_up" => pad.push(Button::DPadUp),
+                 "pad_down" => pad.push(Button::DPadDown),
+                 "pad_left" => pad.push(Button::DPadLeft),
+-- 
+2.35.1.windows.2
+

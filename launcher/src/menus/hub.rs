@@ -24,7 +24,8 @@ mod person;
 mod select;
 
 use art::{Art, Pictures};
-use draw::{Heat, Layout, Scene};
+pub(in crate::menus) use draw::Layout;
+use draw::{Heat, Scene};
 use medal::Medals;
 use person::Person;
 use select::Select;
@@ -404,6 +405,11 @@ impl HubMenu {
         self.show != Show::Hidden
     }
 
+    /// the main menu waits for the player, w/o a message over it: the help screen opens there
+    pub(super) fn waits(&self, now: Instant) -> bool {
+        self.up() && self.notice.opacity(now) == 0.0 && View::read().phase == Phase::Ready && self.view.is_some()
+    }
+
     /// whether it's up, on its way in included
     pub(super) fn up(&self) -> bool {
         matches!(self.show, Show::In(..))
@@ -452,7 +458,7 @@ impl HubMenu {
         }
     }
 
-    pub(super) fn paint(&mut self, canvas: &Canvas, textures: &Textures, now: Instant, scheme: Scheme) {
+    pub(super) fn paint(&mut self, canvas: &Canvas, textures: &Textures, now: Instant, scheme: Scheme, bar: f32) {
         let ctx = canvas.painter.ctx().clone();
         let look = self.show.look(now);
         canvas.painter.rect_filled(ctx.content_rect(), 0.0, rgba(BLACK, look.black));
@@ -522,7 +528,7 @@ impl HubMenu {
         scene.panels(&halves.moved(-660.0 * apart));
         let notice = self.notice.opacity(now);
         if notice < 1.0 {
-            low(&halves.faded(1.0 - notice), &layout).actions(textures, &super::actions(super::VIEW_LIST, scheme));
+            low(&halves.faded((1.0 - notice) * bar), &layout).actions(textures, &super::help::with_help(super::actions(super::VIEW_LIST, scheme), scheme));
         }
         if notice > 0.0 {
             // the approved message dialog (hub2.js dialog): no title, no buttons, Back closes it
@@ -550,7 +556,7 @@ impl HubMenu {
 }
 
 /// the canvas for what keeps to the bottom edge
-fn low(canvas: &Canvas, layout: &Layout) -> Canvas {
+pub(super) fn low(canvas: &Canvas, layout: &Layout) -> Canvas {
     let mut low = canvas.clone();
     low.origin.y += layout.y * low.k;
     low

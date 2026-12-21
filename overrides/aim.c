@@ -52,9 +52,12 @@
 void zakuro_mouse_aim_take(float *dx, float *dy);
 void zakuro_pointer_hold(int in_play);
 void menu_buttons_frame(int in_menu); /* menus.c */
+void help_frame(Context *ctx, int playing, int takes);
 void continue_frame(Context *ctx);      /* menus.c */
 void hud_pieces_frame(void);            /* single_screen.c */
 void pause_frame(Context *ctx);         /* menus.c */
+int hub_is_up(void);                    /* menus.c */
+void type_c_frame(Context *ctx, int in_play); /* type_c.c */
 
 #define GAMEPAD_PTR 0x008BE7D8u /* -> sGamePad (sPad) */
 #define MAIN_PTR 0x008BE7C0u    /* -> sMain */
@@ -217,6 +220,8 @@ void aim_game_frame(Context *ctx) {
     if (in_play) stepped = playing ? stepped + 1 : 1, playing = 1, unstepped = 0;
     else if (!takes || ++unstepped > PLAY_LOST || stepped < PLAY_BRIEF) playing = 0;
     menu_buttons_frame(!playing);
+    help_frame(ctx, playing, takes);
+    type_c_frame(ctx, in_play && takes && !hub_is_up());
     continue_frame(ctx);
     pause_frame(ctx);
     hud_pieces_frame();

@@ -63,6 +63,19 @@ c_down = "KeyG"
 c_right = "KeyH"
 "#;
 
+/// CONTROL TYPE C's weapon and herb controls (overrides/type_c.c, which has their bits), as the game
+/// has them only on its touch panel there (the user, 2026-12-19). Fixed, but for a player's binding
+/// to one of them, which wins; OPTIONS > CONTROL > Details and the help screen show them
+/// (menus/options.rs, details_rows)
+fn extras() -> Vec<zakuro::Extra> {
+    use zakuro::{Extra, ExtraInput::*, KeyCode, PadButton};
+    vec![
+        Extra { bits: 1, on: vec![WheelUp, Pad(PadButton::LeftTrigger2)] },
+        Extra { bits: 2, on: vec![WheelDown, Pad(PadButton::RightTrigger2)] },
+        Extra { bits: 4, on: vec![Key(KeyCode::KeyF), Pad(PadButton::RightThumb)] },
+    ]
+}
+
 /// bindings moved since players saved theirs, oldest first; each moves only while still on its old
 /// place (zakuro::KeyUpdate). Our menus take Enter / Space, Esc / Backspace and the arrows whatever
 /// these are, and so do the game's own menus on the touch screen (zakuro's menu keys)
@@ -139,6 +152,10 @@ fn main() {
         // Esc is the menus' Back, so Zakuro's menu is on F2 (and the controller's Home)
         menu_key: Some(zakuro::KeyCode::F2),
         key_updates: key_updates(),
+        // F1 and the controller's View are our help screen's (menus/help.rs); the game's own menus
+        // have none
+        help: std::env::var_os("REM3D_OWN_MENUS").is_none_or(|value| value != "0"),
+        extras: extras(),
     };
 
     // our own menus (M7), drawn from the game's files; without them the game's own stay
