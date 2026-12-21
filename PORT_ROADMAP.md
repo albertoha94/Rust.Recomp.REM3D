@@ -664,6 +664,44 @@ per mock 1; the game's own logic still runs them.
   order (green hand, blue flash), as the touch panel draws slots 4 and 5.
   Open: controller (Y, conflict to settle), "Tab Inventory" in the prompt (mock 11 a6).
 
+## Releases
+
+- **0.1.0, Windows x64 (2026-12-20, packaged, not published yet).** `package.ps1` makes
+  `build\release\Rust.Recomp.REM3D-v0.1.0-windows-x64.zip` (58.8 MB): `rem3d.exe` built with the launcher's
+  `dll` feature, `rem3d-setup.exe` (`setup/`), `overrides\*.c`, `link\librem3d.a`, a trimmed llvm-mingw in
+  `clang\`, licences. Nothing of the game: the setup makes it all on the player's PC into `game\`.
+  - The setup (`setup/src/main.rs`) uses 3dsrecomp d143f2c as a library: checks the dump (title id, SHA-256 of the
+    decompressed .code, as `tools/extract.py`), copies it to `game\`, extracts the RomFS (`game\romfs`, as
+    `tools/romfs.py`), takes the 48x48 icon (`game\icon.rgba`), generates the C with `overrides\` and APPDATA
+    pointed at an empty folder (no `.hints`, as `build.ps1`), compiles with 3dsrecomp's own flags and links
+    `game\rem3d_game.dll` through a response file of names relative to the work folder, so no path length
+    breaks it (the `3dsrecomp port` archive step did at 74 characters of project path). `setup.version` goes last;
+    a second run says "set up already" (`--force` redoes it). Measured on the i9-10850K: 9:39 in all, 9:21 of it
+    compiling 346 files; the DLL is 204 MB; `game\` holds about 1.8 GB.
+  - `rem3d.exe` with `dll`: links nothing of the game and embeds no icon; it loads `game\rem3d_game.dll` beside it
+    (LoadLibraryW + GetProcAddress of the `recomp_*` tables, then `zakuro::Linked`, as the static build) and offers
+    to run the setup when it's missing or from another version. The overrides call `zakuro_*` in the exe, so the
+    exe exports every `#[no_mangle]` function of zakuro (`/EXPORT`, `launcher/build.rs`) and the DLL links against
+    an import library of them (`llvm-dlltool`, made by `package.ps1`). The game finds `game\romfs` and the
+    `game\*.cci` by itself (`native_files.c`, `assets.rs`, `find_game`).
+  - The compiler: llvm-mingw (UCRT) trimmed by `tools/release/trim-llvm-mingw.py` to what a probe build of
+    `port\code` (entries, natives, one code file) and every override reads, then rebuilt with the trimmed copy to
+    prove it is enough. The first try missed `swprintf.inl` (stdio.h includes it): every file the compiler read is
+    kept now, not only `.h`. Built here from the llvm-mingw 20260616 (LLVM 22.1.8) inside the retcomm toolchain
+    (`%USERPROFILE%\.local\share\retcomm\toolchains\cmake-clang-v1\1.0.14`).
+  - Tested from a fresh unzip in a folder with spaces, PATH only `C:\Windows`, a copied data folder: wrong file,
+    other title, altered code and a missing file give clear messages; the game ran hidden to the title, the hub
+    and play in a mission, on `game\rem3d_game.dll` and `game\romfs`. Not tested: the "set it up now?" dialog of
+    `rem3d.exe` (a window), non-ASCII folder names (`native_files.c` uses the ANSI path API), Windows 10.
+  - RecompLauncher (`tools/release/recomplauncher.json`, copied into the zip): input `game` (.cci/.3ds), prepare
+    `rem3d-setup.exe {input:game}` with `keeps_copy` (without the copy it rebuilds from `game\`), start
+    `rem3d.exe --data {data}` (zakuro's own option; the launcher's `app_folder` follows it, so settings, saves and
+    `zakuro.log` all go there). Without a console the setup prints `progress <0..1> <text>`, ends a bad file with
+    `wrong-input game <reason>`, never opens a dialog nor waits; `rem3d.exe --data` with no set-up game exits 1
+    instead of asking. No `settings`: `rem3d.exe` has no window or scale switch (zakuro's `--scale` is the window's,
+    full screen is the default). Checked against the schema with a small draft-07 checker (no jsonschema here).
+  - Notes to publish with it: only TYPE A on keyboard and mouse was tested by hand; controllers and TYPE B/C/D not.
+
 ## What stays 3DS-shaped, and why
 
 Game logic (AI, combat, missions) keeps running as recompiled ARM code, with

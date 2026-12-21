@@ -7,10 +7,16 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 
 | System | Status |
 |---|---|
-| Windows | ✅ Runs |
+| Windows | ✅ Runs: release `.zip` (0.1.0), or built from source |
 | Linux / macOS | ❌ The build script is Windows only |
 
-**This repository contains no part of the game.** You need your own decrypted dump: see "Installing it" below.
+**This repository contains no part of the game.** You need your own decrypted dump: see "Download and play" below.
+
+| | |
+|---|---|
+| ![Title screen](docs/images/01_title.jpg) | ![Main menu](docs/images/02_hub.jpg) |
+| ![A mission](docs/images/05_gameplay_muzzle_flash.jpg) | ![Inventory on Tab](docs/images/06_inventory_skills.jpg) |
+| ![Mission select](docs/images/03_mission_select.jpg) | ![Controls on F1](docs/images/07_help_type_a_keyboard.jpg) |
 
 ## Features
 
@@ -54,10 +60,39 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | In missions the pointer is hidden and held in the window, so a click never leaves the game; it comes back on pause, menus and Alt+Tab | ✅ Tested |
 | A pointer of our own, in the game's style, on every screen outside missions while you use the mouse | ✅ Tested |
 
-## Installing it
+## Download and play
 
-There is no ready-made release yet: you build the port from your own copy of the game. The build takes about
-10 minutes on a fast PC, plus the downloads.
+For Windows 10 and 11, 64-bit. **0.1.0 is the first release, and it has only been tested with CONTROL TYPE A on
+keyboard and mouse;** controllers and TYPE B, C and D haven't been tested with it yet. Please report what you find.
+
+1. **Download** `Rust.Recomp.REM3D-v0.1.0-windows-x64.zip` from
+   [Releases](https://github.com/albertoha94/Rust.Recomp.REM3D/releases) and unzip it into a folder of its own (in
+   Downloads, for example). It holds no part of the game.
+2. **Set it up, once:** double-click `rem3d-setup.exe` and pick your game file when it asks, or put the file beside
+   it first, or give it the path in PowerShell:
+
+   ```powershell
+   .\rem3d-setup.exe "D:\Games\<your dump>.cci"
+   ```
+
+   The game file has to be a decrypted `.cci` (or `.3ds`) dump of *Resident Evil: The Mercenaries 3D*, **USA,
+   Rev 1**, made from your own cartridge; the setup says so if it is another one. It copies the file into the
+   `game` folder, takes the game's data files out of it, and recompiles the game's code on your PC with the
+   bundled 3dsrecomp and clang: about 10 minutes, about 3 GB of free disk space, nothing downloaded. Run again, it
+   says the game is set up already (`--force` does it all again).
+3. **Play:** start `rem3d.exe`. Without a set-up game it offers to run the setup.
+
+Your saves and settings go to `%APPDATA%\REM3D`, so they stay when you delete or replace the release folder. The
+`game` folder holds your game and everything made from it: keep it to yourself.
+
+**[RecompLauncher](https://recomplauncher.com):** each package carries the launcher's file (`recomplauncher.json`).
+Its Easy Setup asks for your game file, runs the setup and starts the game; saves and settings then go to the
+launcher's data folder for the game (`rem3d.exe --data <folder>`).
+
+## Building it yourself
+
+To build the port from source instead, from your own copy of the game. The build takes about 10 minutes on a
+fast PC, plus the downloads.
 
 ### 1. What you need
 
@@ -178,13 +213,15 @@ zakuro's hold-to-fast-forward everywhere else, as before. Tab also goes from the
 |---|---|
 | `REM3D_WINDOWED=1` | start in a window |
 | `REM3D_OWN_MENUS=0` | the game's own menus instead of ours |
-| `REM3D_ROMFS=<folder>` | where the extracted data files are (default `build\romfs`, or `romfs` beside `rem3d.exe`) |
+| `REM3D_ROMFS=<folder>` | where the extracted data files are (default `build\romfs`, or `romfs` or `game\romfs` beside `rem3d.exe`) |
 
 ## Layout
 
 | Path | What |
 |---|---|
 | `build.ps1` | builds everything, data files included; see its header for `-Recompile`, `-Overrides` and `-Symbols` |
+| `package.ps1` | makes the release zip (`build\release`), with `setup/` and the trimmed compiler (`tools/release/`) |
+| `setup/` | builds `rem3d-setup.exe`, the release's setup: it recompiles the game on the player's PC |
 | `launcher/` | builds `rem3d.exe`: the game with zakuro as its engine, our menus, settings and icon |
 | `overrides/` | hand-written C replacing game functions (3dsrecomp overrides) |
 | `patches/` | our zakuro changes, also on the `rem3d` branch of the `zakuro/` clone |
@@ -201,6 +238,9 @@ How the port works and what comes next: [PORT_ROADMAP.md](PORT_ROADMAP.md).
 - This project's code: MIT, see `LICENSE`.
 - [3dsrecomp](https://github.com/fearkov/3dsrecomp) recompiles the game's code; [zakuro](https://github.com/fearkov/zakuro)
   (MIT) runs it. Our changes to zakuro are in `patches/`, under zakuro's licence.
-- Built at compile time, not stored here: the crates in `launcher/Cargo.lock`, under their own licences.
+- Built at compile time, not stored here: the crates in `launcher/Cargo.lock` and `setup/Cargo.lock`, under their own
+  licences.
+- The release zip also holds clang and lld from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (Apache-2.0 with
+  LLVM exceptions, and MinGW-w64's licences), for the setup; its `THIRD-PARTY.txt` lists everything.
 - Resident Evil: The Mercenaries 3D and everything in it belong to Capcom. This repository holds none of it, and it
   is not affiliated with or endorsed by Capcom.
