@@ -1,0 +1,368 @@
+From 30ecb8b743eab3a330f429aa2df9e6744210223d Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Mon, 21 Dec 2026 16:31:23 -0600
+Subject: [PATCH] Texture packs: the port's own under the player's, plain
+ averages for data-alpha textures, hidden front-end options and arguments
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro-core/src/lib.rs    |  4 ++
+ crates/zakuro-core/src/loader.rs | 18 +++++--
+ crates/zakuro-gpu/src/pack.rs    | 83 +++++++++++++++++++++++++-------
+ crates/zakuro/src/cli.rs         |  3 ++
+ crates/zakuro/src/lib.rs         | 16 ++++++
+ crates/zakuro/src/menus.rs       |  4 +-
+ 6 files changed, 104 insertions(+), 24 deletions(-)
+
+diff --git a/crates/zakuro-core/src/lib.rs b/crates/zakuro-core/src/lib.rs
+index 5f4504b..1a9352e 100644
+--- a/crates/zakuro-core/src/lib.rs
++++ b/crates/zakuro-core/src/lib.rs
+@@ -54,6 +54,9 @@ pub struct Config {
+     pub hardware_renderer: bool,
+     /// swap the title's textures for the texture pack in its mods folder, needs the host GPU
+     pub texture_packs: bool,
++    /// a texture pack a program built around the title brings, below the one in its mods folder, which wins where both
++    /// have a picture, and there whatever texture_packs says
++    pub own_textures: Option<std::path::PathBuf>,
+     /// the title's update CIA, whose code and data it runs
+     pub update: Option<std::path::PathBuf>,
+     /// the title's DLC CIAs
+@@ -95,6 +98,7 @@ impl Default for Config {
+             data_dir: None,
+             hardware_renderer: false,
+             texture_packs: true,
++            own_textures: None,
+             update: None,
+             dlc: Vec::new(),
+             enhancements: std::collections::BTreeMap::new(),
+diff --git a/crates/zakuro-core/src/loader.rs b/crates/zakuro-core/src/loader.rs
+index b06a27c..b565294 100644
+--- a/crates/zakuro-core/src/loader.rs
++++ b/crates/zakuro-core/src/loader.rs
+@@ -208,13 +208,21 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
+             false => log::warn!("frame interpolation takes the 3D drawn on the GPU and shown with Vulkan, it is off"),
+         }
+     }
+-    if let Some(data_dir) = system.config.data_dir.as_deref().filter(|_| system.config.texture_packs) {
+-        let dir = crate::mods::textures(data_dir, title.program_id());
+-        if !on_gpu {
+-            if std::fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_some()) {
++    let modded = system.config.data_dir.as_deref().filter(|_| system.config.texture_packs).map(|dir| crate::mods::textures(dir, title.program_id()));
++    if !on_gpu {
++        for dir in modded.iter().chain(&system.config.own_textures) {
++            if std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some()) {
+                 log::warn!("the texture pack in {} needs the 3D drawn on the GPU, it is left out", dir.display());
+             }
+-        } else if let Some(pack) = zakuro_gpu::pack::Pack::open(&dir) {
++        }
++    } else {
++        // the player's own on top
++        let packs = [&modded, &system.config.own_textures].map(|dir| dir.as_deref().and_then(zakuro_gpu::pack::Pack::open));
++        let pack = match packs {
++            [Some(modded), Some(own)] => Some(modded.over(own)),
++            [modded, own] => modded.or(own),
++        };
++        if let Some(pack) = pack {
+             system.gpu.set_texture_pack(Some(std::sync::Arc::new(pack)));
+         }
+     }
+diff --git a/crates/zakuro-gpu/src/pack.rs b/crates/zakuro-gpu/src/pack.rs
+index d454dc0..1c8f015 100644
+--- a/crates/zakuro-gpu/src/pack.rs
++++ b/crates/zakuro-gpu/src/pack.rs
+@@ -26,6 +26,8 @@ pub enum Hashing {
+ pub struct Pack {
+     hashing: Hashing,
+     materials: HashMap<u64, Arc<Material>>,
++    /// the pack asked for what this one has no picture for
++    under: Option<Box<Pack>>,
+ }
+ 
+ /// one picture of a pack, read from disk once a texture it replaces gets drawn w/, and dropped once the GPU has it
+@@ -34,6 +36,8 @@ pub struct Material {
+     path: PathBuf,
+     /// are the rows stored bottom up, so they get flipped on reading
+     flipped: bool,
++    /// does its alpha hold something else than how clear it is, see Config::data_alpha
++    data_alpha: bool,
+     state: Mutex<State>,
+ }
+ 
+@@ -99,6 +103,7 @@ impl Pack {
+                             hash,
+                             path: path.clone(),
+                             flipped: !config.upright,
++                            data_alpha: config.data_alpha.contains(&hash),
+                             state: Mutex::new(State::OnDisk),
+                         }));
+                     }
+@@ -121,7 +126,12 @@ impl Pack {
+             materials.len(),
+             if duplicates > 0 { format!(", {duplicates} files left out for another of the same hash") } else { String::new() }
+         );
+-        Some(Pack { hashing: config.hashing, materials })
++        Some(Pack { hashing: config.hashing, materials, under: None })
++    }
++
++    /// this pack w/ another below it, whose pictures replace the textures this one has none for
++    pub fn over(self, below: Pack) -> Pack {
++        Pack { under: Some(Box::new(below)), ..self }
+     }
+ 
+     /// the picture replacing a texture of these bytes, format and size,
+@@ -132,7 +142,8 @@ impl Pack {
+             Hashing::Bytes => Hashing::Rows,
+             Hashing::Rows => Hashing::Bytes,
+         };
+-        [self.hashing, other].into_iter().find_map(|hashing| self.materials.get(&hash(hashing, data, format, width, height, rows)?).cloned())
++        let own = [self.hashing, other].into_iter().find_map(|hashing| self.materials.get(&hash(hashing, data, format, width, height, rows)?).cloned());
++        own.or_else(|| self.under.as_ref()?.find(data, format, width, height, rows))
+     }
+ }
+ 
+@@ -168,7 +179,7 @@ impl Material {
+     }
+ 
+     fn read(&self, kept: u32) {
+-        let read = read_png(&self.path, self.flipped, kept);
++        let read = read_png(&self.path, self.flipped, self.data_alpha, kept);
+         let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+         *state = match (&*state, read) {
+             (State::Broken, _) => return,
+@@ -220,12 +231,15 @@ struct Config {
+     upright: bool,
+     /// file names pack.json gives hashes to, besides the hash in a name
+     mapped: HashMap<String, Vec<u64>>,
++    /// the hashes of the textures whose alpha isn't how clear they are but something of the game's, like how much
++    /// they shine, so their colors count the same whatever it is, pack.json's data_alpha, Zakuro's own addition
++    data_alpha: HashSet<u64>,
+ }
+ 
+ impl Config {
+     fn read(path: &Path) -> Config {
+         // w/o a pack.json the hashes are Citra's from b4 pack.json
+-        let legacy = Config { hashing: Hashing::Rows, upright: true, mapped: HashMap::new() };
++        let legacy = Config { hashing: Hashing::Rows, upright: true, mapped: HashMap::new(), data_alpha: HashSet::new() };
+         let text = match std::fs::read(path) {
+             Ok(bytes) if !bytes.is_empty() => String::from_utf8_lossy(&bytes).into_owned(),
+             _ => return legacy,
+@@ -263,7 +277,8 @@ impl Config {
+                 }
+             }
+         }
+-        Ok(Config { hashing, upright: option("flip_png_files", true), mapped })
++        let data_alpha = json["data_alpha"].as_array().into_iter().flatten().filter_map(|hash| leading_hex(hash.as_str()?)).collect();
++        Ok(Config { hashing, upright: option("flip_png_files", true), mapped, data_alpha })
+     }
+ 
+     /// the hashes a file of the pack replaces textures of, none when it isn't a color picture Zakuro reads, counting DDS and KTX ones
+@@ -541,7 +556,7 @@ fn etc1_colors(block: u64) -> [[[u8; 3]; 4]; 2] {
+ }
+ 
+ /// a PNG as RGBA8 rows from the top, flipped when stored from the bottom, halved down to kept, w/ its smaller sizes after it
+-fn read_png(path: &Path, flipped: bool, kept: u32) -> Result<Picture, String> {
++fn read_png(path: &Path, flipped: bool, data_alpha: bool, kept: u32) -> Result<Picture, String> {
+     let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+     let mut decoder = png::Decoder::new_with_limits(std::io::BufReader::new(file), png::Limits { bytes: 1 << 30 });
+     decoder.set_transformations(png::Transformations::normalize_to_color8());
+@@ -581,22 +596,22 @@ fn read_png(path: &Path, flipped: bool, kept: u32) -> Result<Picture, String> {
+     };
+     let mut top = Level { offset: 0, width, height };
+     while top.width > kept || top.height > kept {
+-        let smaller = halve(&mut texels, top);
++        let smaller = halve(&mut texels, top, data_alpha);
+         texels = texels.split_off(smaller.offset);
+         top = Level { offset: 0, ..smaller };
+     }
+     texels.reserve(texels.len() / 3 + 64);
+     let mut levels = vec![top];
+     while let Some(&above) = levels.last().filter(|level| level.width > 1 || level.height > 1) {
+-        levels.push(halve(&mut texels, above));
++        levels.push(halve(&mut texels, above, data_alpha));
+     }
+     Ok(Picture { width: top.width, height: top.height, texels, levels })
+ }
+ 
+ /// adds the level half the size of above to texels, each of its texels the average of 2x2 of above's,
+ /// colors weighed by their alpha, so the color of clear texels (black in most pictures) doesn't darken the edges
+-/// of what shows
+-fn halve(texels: &mut Vec<u8>, above: Level) -> Level {
++/// of what shows, but where alpha is something else (data_alpha), all alike then
++fn halve(texels: &mut Vec<u8>, above: Level, data_alpha: bool) -> Level {
+     let level = Level { offset: texels.len(), width: (above.width / 2).max(1), height: (above.height / 2).max(1) };
+     let (above_width, above_height) = (above.width as usize, above.height as usize);
+     for y in 0..level.height as usize {
+@@ -617,6 +632,7 @@ fn halve(texels: &mut Vec<u8>, above: Level) -> Level {
+                 }
+             }
+             let [r, g, b] = match alpha {
++                _ if data_alpha => plain.map(|total| ((total + 2) / 4) as u8),
+                 0 => plain.map(|total| ((total + 2) / 4) as u8),
+                 _ => weighed.map(|total| ((total + alpha / 2) / alpha) as u8),
+             };
+@@ -875,10 +891,10 @@ mod tests {
+         let format = TextureFormat::Rgba8;
+         let bytes = hash(Hashing::Bytes, &data, format, 8, 8, &mut rows).unwrap();
+         let laid_out = hash(Hashing::Rows, &data, format, 8, 8, &mut rows).unwrap();
+-        let material = |hash| Arc::new(Material { hash, path: PathBuf::new(), flipped: false, state: Mutex::new(State::OnDisk) });
++        let material = |hash| Arc::new(Material { hash, path: PathBuf::new(), flipped: false, data_alpha: false, state: Mutex::new(State::OnDisk) });
+         for hashing in [Hashing::Bytes, Hashing::Rows] {
+             for named in [bytes, laid_out] {
+-                let pack = Pack { hashing, materials: HashMap::from([(named, material(named))]) };
++                let pack = Pack { hashing, materials: HashMap::from([(named, material(named))]), under: None };
+                 assert_eq!(pack.find(&data, format, 8, 8, &mut rows).map(|found| found.hash), Some(named));
+             }
+         }
+@@ -889,7 +905,7 @@ mod tests {
+     fn a_picture_let_go_of_while_read_is_not_kept() {
+         let path = std::env::temp_dir().join(format!("zakuro-material-{}.png", std::process::id()));
+         write_png(&path, 1, 1, &[1, 2, 3, 255]);
+-        let material = Material { hash: 1, path: path.clone(), flipped: false, state: Mutex::new(State::Reading { wanted: true }) };
++        let material = Material { hash: 1, path: path.clone(), flipped: false, data_alpha: false, state: Mutex::new(State::Reading { wanted: true }) };
+         material.release();
+         material.read(4096);
+         assert!(matches!(*material.state.lock().unwrap(), State::OnDisk));
+@@ -913,13 +929,13 @@ mod tests {
+             }
+         }
+         write_png(&path, 3, 2, &texels);
+-        let upright = read_png(&path, false, 4096).unwrap();
++        let upright = read_png(&path, false, false, 4096).unwrap();
+         assert_eq!((upright.width, upright.height), (3, 2));
+         assert_eq!(&upright.texels[..4], &[255, 0, 0, 255]);
+         assert_eq!(upright.levels, vec![Level { offset: 0, width: 3, height: 2 }, Level { offset: 24, width: 1, height: 1 }]);
+         assert_eq!(&upright.texels[24..28], &[128, 0, 128, 255]);
+         assert_eq!(upright.texels.len(), 28);
+-        let flipped = read_png(&path, true, 4096).unwrap();
++        let flipped = read_png(&path, true, false, 4096).unwrap();
+         assert_eq!(&flipped.texels[..4], &[0, 0, 255, 255]);
+         std::fs::remove_file(&path).unwrap();
+     }
+@@ -928,17 +944,50 @@ mod tests {
+     #[test]
+     fn clear_texels_do_not_darken_the_smaller_sizes() {
+         let mut texels = [[255, 255, 255, 255], [0, 0, 0, 0], [255, 255, 255, 255], [0, 0, 0, 0]].concat();
+-        let level = halve(&mut texels, Level { offset: 0, width: 2, height: 2 });
++        let level = halve(&mut texels, Level { offset: 0, width: 2, height: 2 }, false);
+         assert_eq!(level, Level { offset: 16, width: 1, height: 1 });
+         assert_eq!(&texels[16..], &[255, 255, 255, 128]);
+     }
+ 
++    /// where alpha isn't how clear a texel is, the colors under none of it count like the others
++    #[test]
++    fn data_alpha_leaves_the_smaller_sizes_colors_alone() {
++        let mut texels = [[200, 0, 0, 255], [0, 100, 0, 0], [200, 0, 0, 255], [0, 100, 0, 0]].concat();
++        halve(&mut texels, Level { offset: 0, width: 2, height: 2 }, true);
++        assert_eq!(&texels[16..], &[100, 50, 0, 128]);
++        let config = Config::parse("{\"data_alpha\": [\"00000000000000AB\", \"0xCD\"]}").unwrap();
++        assert_eq!(config.data_alpha, HashSet::from([0xAB, 0xCD]));
++        assert!(Config::parse("{}").unwrap().data_alpha.is_empty());
++    }
++
++    /// the pack on top wins, the one below fills in
++    #[test]
++    fn a_pack_below_fills_in_what_the_one_on_top_lacks() {
++        let format = TextureFormat::Rgba8;
++        let mut rows = Vec::new();
++        let textures: Vec<Vec<u8>> = (0..3u8).map(|n| vec![n; 256]).collect();
++        let hashes: Vec<u64> = textures.iter().map(|data| hash(Hashing::Bytes, data, format, 8, 8, &mut Vec::new()).unwrap()).collect();
++        let pack = |name: &str, hashes: &[u64]| Pack {
++            hashing: Hashing::Bytes,
++            materials: hashes
++                .iter()
++                .map(|&hash| (hash, Arc::new(Material { hash, path: PathBuf::from(name), flipped: false, data_alpha: false, state: Mutex::new(State::OnDisk) })))
++                .collect(),
++            under: None,
++        };
++        let both = pack("top", &hashes[..1]).over(pack("below", &hashes[..2]));
++        let mut path = |data: &[u8]| both.find(data, format, 8, 8, &mut rows).map(|found| found.path.clone());
++        assert_eq!(path(&textures[0]), Some(PathBuf::from("top")));
++        assert_eq!(path(&textures[1]), Some(PathBuf::from("below")));
++        assert_eq!(path(&textures[2]), None);
++    }
++
+     /// a picture past the size kept gets halved down to it b4 its smaller sizes are made
+     #[test]
+     fn a_huge_picture_is_halved_to_the_size_kept() {
+         let path = std::env::temp_dir().join(format!("zakuro-huge-{}.png", std::process::id()));
+         write_png(&path, 8192, 2, &vec![200; 8192 * 2 * 4]);
+-        let picture = read_png(&path, false, 4096).unwrap();
++        let picture = read_png(&path, false, false, 4096).unwrap();
+         assert_eq!((picture.width, picture.height), (4096, 1));
+         assert_eq!(picture.levels[0], Level { offset: 0, width: 4096, height: 1 });
+         assert_eq!(picture.levels.last().map(|level| (level.width, level.height)), Some((1, 1)));
+diff --git a/crates/zakuro/src/cli.rs b/crates/zakuro/src/cli.rs
+index c1278b1..e123b5d 100644
+--- a/crates/zakuro/src/cli.rs
++++ b/crates/zakuro/src/cli.rs
+@@ -170,6 +170,9 @@ pub fn parse() -> Result<Options, String> {
+             "--test-pattern" => options.test_pattern = true,
+             // macOS hands an app it hasn't run b4 a process number
+             other if cfg!(target_os = "macos") && other.starts_with("-psn_") => {}
++            other if crate::frontend().is_some_and(|frontend| frontend.arguments.iter().any(|name| name == other)) => {
++                args.next().ok_or_else(|| format!("{other} needs a value"))?;
++            }
+             other if other.starts_with('-') => {
+                 return Err(format!("unknown option '{other}'"));
+             }
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 754f379..a53cc08 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -124,6 +124,11 @@ pub struct Frontend {
+     /// "action" that is one of its buttons only at times (RE:M3D's E, the shoot button while not
+     /// aiming)
+     pub action_keys: Vec<KeyCode>,
++    /// a texture pack it brings for its game, below the player's own in the mods folder
++    /// (Config::own_textures)
++    pub textures: Option<PathBuf>,
++    /// options of its own on the command line that take a value, which it reads itself
++    pub arguments: Vec<String>,
+ }
+ 
+ /// bindings a front end moved: a name (made once, kept in settings.toml's key_updates) and
+@@ -149,6 +154,16 @@ pub struct FrontendOption {
+     pub label: String,
+     pub hint: String,
+     pub default: bool,
++    /// kept and handed over like the others, but not shown in the settings: the front end has a
++    /// place of its own for it
++    pub hidden: bool,
++}
++
++/// one of a front end's options as saved in its folder's settings.toml, none while it isn't there,
++/// for one it needs before run_frontend
++pub fn saved_option(folder: &std::path::Path, key: &str) -> Option<bool> {
++    let text = std::fs::read_to_string(folder.join("settings.toml")).ok()?;
++    text.parse::<toml::Table>().ok()?.get("frontend")?.get(key)?.as_bool()
+ }
+ 
+ static FRONTEND: std::sync::OnceLock<Frontend> = std::sync::OnceLock::new();
+@@ -869,6 +884,7 @@ impl App {
+             find_recompiled: !interpret,
+             hardware_renderer: self.options.hardware_rasterizer.unwrap_or(settings.hardware_rasterizer),
+             texture_packs: settings.texture_packs,
++            own_textures: frontend().and_then(|frontend| frontend.textures.clone()),
+             interpolate: settings.frame_interpolation,
+             enhancements: settings
+                 .enhancements
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index f40ed59..a869102 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -695,9 +695,9 @@ impl Menus {
+                 if own {
+                     ui.label(RichText::new("This game has settings of its own, which go over these. They are in Settings for this game, in the menu.").weak());
+                 }
+-                if let Some(frontend) = crate::frontend().filter(|frontend| !frontend.options.is_empty()) {
++                if let Some(frontend) = crate::frontend().filter(|frontend| frontend.options.iter().any(|option| !option.hidden)) {
+                     ui.heading(&frontend.name);
+-                    for option in &frontend.options {
++                    for option in frontend.options.iter().filter(|option| !option.hidden) {
+                         let mut on = settings.frontend.get(&option.key).copied().unwrap_or(option.default);
+                         if ui.checkbox(&mut on, &option.label).on_hover_text(&option.hint).changed() {
+                             settings.frontend.insert(option.key.clone(), on);
+-- 
+2.35.1.windows.2
+
