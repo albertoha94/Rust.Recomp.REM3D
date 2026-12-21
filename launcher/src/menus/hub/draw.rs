@@ -499,6 +499,13 @@ impl Scene<'_> {
         self.low(canvas, Button::Medal);
     }
 
+    /// the left side but MEDAL, which grows into its screen
+    pub(super) fn others(&self, canvas: &Canvas) {
+        self.mission(canvas);
+        self.start(canvas);
+        self.low(canvas, Button::Duo);
+    }
+
     /// a panel's plate and border
     fn plate(&self, canvas: &Canvas, button: Button) {
         let points = self.layout.panel(button);
@@ -518,6 +525,19 @@ impl Scene<'_> {
     pub(super) fn mission_panel(&self) -> Panel {
         let (colours, border) = self.plate_colours(Button::Mission);
         Panel { points: self.layout.panel(Button::Mission), colours, border, picture: self.mission_picture() }
+    }
+
+    /// MEDAL's, for its list to grow from
+    pub(super) fn medal_panel(&self) -> Panel {
+        let (colours, border) = self.plate_colours(Button::Medal);
+        Panel { points: self.layout.panel(Button::Medal), colours, border, picture: self.medal_place() }
+    }
+
+    /// the box its panel leans in
+    pub(super) fn medal_place(&self) -> [f32; 4] {
+        let points = self.layout.panel(Button::Medal);
+        let ([left, bottom], [right, top]) = (points[4], points[1]);
+        [left, top, right - left, bottom - top]
     }
 
     fn mission_picture(&self) -> [f32; 4] {
@@ -581,23 +601,30 @@ impl Scene<'_> {
 
     /// DUO or MEDAL
     fn low(&self, canvas: &Canvas, button: Button) {
-        let textures = self.textures;
-        let heat = self.heat[button as usize];
-        let [_, _, [y, h]] = self.layout.rows();
-        let (middle, left) = (y + h / 2.0, self.layout.panel(button)[4][0].round());
-        let white = rgba(WHITE, 1.0);
         self.plate(canvas, button);
-        if button == Button::Duo {
-            let x = left + 24.0;
-            self.icon(canvas, DUO_ICON, [x, middle - 68.0], 136.0, heat);
-            canvas.say(&textures.opt, &self.texts.duo, x + 160.0, middle - 32.0, 4.0, white);
-        } else {
-            let x = left + 26.0;
-            self.icon(canvas, MEDAL_ICON, [x, middle - 68.0], 136.0, heat);
-            canvas.say(&textures.opt, &self.texts.medal, x + 152.0, middle - 54.0, 4.0, white);
-            let w = canvas.say(&textures.eng, &self.texts.unlocked, x + 152.0, middle + 22.0, 2.0, mix(rgba(ACCENT_HI, 1.0), white, heat));
-            canvas.say(&textures.eng, &format!("{} / {}", self.view.medals, self.view.medals_all), x + 152.0 + w + 12.0, middle + 22.0, 2.0, white);
+        if button == Button::Medal {
+            return self.medal_texts(canvas);
         }
+        let (x, middle) = self.low_left(button);
+        self.icon(canvas, DUO_ICON, [x + 24.0, middle - 68.0], 136.0, self.heat[button as usize]);
+        canvas.say(&self.textures.opt, &self.texts.duo, x + 184.0, middle - 32.0, 4.0, rgba(WHITE, 1.0));
+    }
+
+    /// a low panel's left end and its middle's height
+    fn low_left(&self, button: Button) -> (f32, f32) {
+        let [_, _, [y, h]] = self.layout.rows();
+        (self.layout.panel(button)[4][0].round(), y + h / 2.0)
+    }
+
+    /// what's in MEDAL's panel
+    pub(super) fn medal_texts(&self, canvas: &Canvas) {
+        let (textures, heat, white) = (self.textures, self.heat[Button::Medal as usize], rgba(WHITE, 1.0));
+        let (left, middle) = self.low_left(Button::Medal);
+        let x = left + 26.0;
+        self.icon(canvas, MEDAL_ICON, [x, middle - 68.0], 136.0, heat);
+        canvas.say(&textures.opt, &self.texts.medal, x + 152.0, middle - 54.0, 4.0, white);
+        let w = canvas.say(&textures.eng, &self.texts.unlocked, x + 152.0, middle + 22.0, 2.0, mix(rgba(ACCENT_HI, 1.0), white, heat));
+        canvas.say(&textures.eng, &format!("{} / {}", self.view.medals, self.view.medals_all), x + 152.0 + w + 12.0, middle + 22.0, 2.0, white);
     }
 
     /// a button's icon, grey and orange, the one over the other as it lights up

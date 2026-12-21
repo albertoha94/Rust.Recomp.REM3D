@@ -1,0 +1,212 @@
+From a9e14a284292488aabce7ac8143f4912fbb36de4 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Sun, 20 Dec 2026 21:23:07 -0600
+Subject: [PATCH] Q and E as a menu's page keys
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro/src/input.rs | 61 +++++++++++++++++++++++++++-----------
+ crates/zakuro/src/lib.rs   | 10 +++++--
+ 2 files changed, 52 insertions(+), 19 deletions(-)
+
+diff --git a/crates/zakuro/src/input.rs b/crates/zakuro/src/input.rs
+index c1144c9..7769628 100644
+--- a/crates/zakuro/src/input.rs
++++ b/crates/zakuro/src/input.rs
+@@ -23,8 +23,9 @@ pub struct Keyboard {
+     menu_buttons: PadState,
+     /// a front end says the game is in a menu: there the keys bound to menu_own() do nothing
+     fixed_only: bool,
+-    /// its menu shows MENU_LETTERS: they work, and nothing else bound to their buttons does
+-    letters: bool,
++    /// the letters its menu shows, MENU_LETTERS or MENU_PAGES, none: they work, and nothing else
++    /// bound to letters_own() does
++    letters: &'static [(KeyCode, PadState)],
+     /// the buttons and the circle pad keys pressed since the last state: one let go before a frame
+     /// saw it (a tap during a hitch) still counts for that frame
+     tapped: PadState,
+@@ -57,7 +58,10 @@ pub const MENU_LETTERS: [(KeyCode, PadState); 4] = [
+     (KeyCode::KeyC, PadState::R),
+ ];
+ 
+-/// the buttons of MENU_LETTERS
++/// the keys of a menu w/ pages, when its front end asks for them: Q the one before, E the next
++pub const MENU_PAGES: [(KeyCode, PadState); 2] = [(KeyCode::KeyQ, PadState::L), (KeyCode::KeyE, PadState::R)];
++
++/// the buttons of MENU_LETTERS, MENU_PAGES's among them
+ fn letters_own() -> PadState {
+     PadState::X | PadState::Y | PadState::L | PadState::R
+ }
+@@ -91,8 +95,9 @@ impl Keyboard {
+     /// whether a menu is up, for the menu keys; they let go when it goes. fixed_only: the keys
+     /// bound to A, B and the D-pad do nothing in it. Those held as it comes let go, the circle
+     /// pad's too, so none presses or moves anything there; they work again once pressed anew.
+-    /// letters: MENU_LETTERS work, alone on their buttons, those held let go alike
+-    pub fn set_menu(&mut self, menu: bool, fixed_only: bool, letters: bool) {
++    /// letters: those (MENU_LETTERS, MENU_PAGES or none) work, alone on letters_own(), those held
++    /// let go alike
++    pub fn set_menu(&mut self, menu: bool, fixed_only: bool, letters: &'static [(KeyCode, PadState)]) {
+         if !menu {
+             self.menu_buttons = PadState::default();
+         }
+@@ -149,7 +154,7 @@ impl Keyboard {
+                 return;
+             }
+         }
+-        if let Some(&(_, button)) = MENU_LETTERS.iter().find(|(letter, _)| self.letters && *letter == code) {
++        if let Some(&(_, button)) = self.letters.iter().find(|(letter, _)| *letter == code) {
+             self.menu_buttons.set(button, pressed);
+             if pressed {
+                 self.tapped |= button;
+@@ -167,7 +172,7 @@ impl Keyboard {
+     fn bind(&mut self, code: Bind, pressed: bool) {
+         if let Some(button) = self.button_for(code) {
+             let dead = self.fixed_only && matches!(code, Bind::Key(_)) && menu_own().contains(button)
+-                || self.letters && letters_own().contains(button);
++                || !self.letters.is_empty() && letters_own().contains(button);
+             self.buttons.set(button, pressed && !dead);
+             if pressed && !dead {
+                 self.tapped |= button;
+@@ -238,13 +243,13 @@ mod tests {
+         keyboard.key(PhysicalKey::Code(KeyCode::Backspace), false);
+         keyboard.key(PhysicalKey::Code(KeyCode::Enter), false);
+         // in a menu Backspace is B, Enter A, the arrows the D-pad
+-        keyboard.set_menu(true, false, false);
++        keyboard.set_menu(true, false, &[]);
+         keyboard.key(PhysicalKey::Code(KeyCode::Backspace), true);
+         keyboard.key(PhysicalKey::Code(KeyCode::Enter), true);
+         keyboard.key(PhysicalKey::Code(KeyCode::ArrowLeft), true);
+         assert_eq!(keyboard.state().buttons, PadState::B | PadState::A | PadState::LEFT);
+         // the menu going lets them go
+-        keyboard.set_menu(false, false, false);
++        keyboard.set_menu(false, false, &[]);
+         assert_eq!(keyboard.state().buttons, PadState::default());
+         keyboard.mouse_button(winit::event::MouseButton::Left, true);
+         assert_eq!(keyboard.state().buttons, PadState::Y);
+@@ -256,7 +261,7 @@ mod tests {
+     fn a_tap_between_two_frames_counts_for_one() {
+         let mut keyboard = Keyboard::new(Keys { x: Bind::Key(KeyCode::KeyQ), r: Bind::Key(KeyCode::ControlRight), circle_up: Bind::Key(KeyCode::KeyW), ..Keys::default() });
+         let tap = |keyboard: &mut Keyboard, key: KeyCode| [true, false].map(|down| keyboard.key(PhysicalKey::Code(key), down));
+-        keyboard.set_menu(true, true, false);
++        keyboard.set_menu(true, true, &[]);
+         for key in [KeyCode::KeyQ, KeyCode::Enter, KeyCode::KeyW] {
+             tap(&mut keyboard, key);
+         }
+@@ -265,7 +270,7 @@ mod tests {
+         assert_eq!((keyboard.state().buttons, keyboard.state().circle_y), (PadState::default(), 0.0));
+         // not over into the mission that starts, or when the game stops seeing the keyboard
+         tap(&mut keyboard, KeyCode::Enter);
+-        keyboard.set_menu(false, false, false);
++        keyboard.set_menu(false, false, &[]);
+         assert_eq!(keyboard.state().buttons, PadState::default());
+         tap(&mut keyboard, KeyCode::KeyQ);
+         keyboard.release();
+@@ -291,7 +296,7 @@ mod tests {
+             press(&mut keyboard, key, true);
+         }
+         assert_eq!(keyboard.state().buttons, PadState::A | PadState::UP | PadState::X);
+-        keyboard.set_menu(true, true, false);
++        keyboard.set_menu(true, true, &[]);
+         assert_eq!((keyboard.state().buttons, keyboard.state().circle_y), (PadState::X, 0.0));
+         for key in [KeyCode::KeyE, KeyCode::Digit1, KeyCode::KeyW, KeyCode::KeyQ] {
+             press(&mut keyboard, key, false);
+@@ -307,14 +312,14 @@ mod tests {
+         press(&mut keyboard, KeyCode::Enter, true);
+         assert_eq!((keyboard.state().buttons, keyboard.state().circle_y), (PadState::X | PadState::START | PadState::A, 1.0));
+         // E and Enter held as the menu goes press nothing in play, till pressed again
+-        keyboard.set_menu(false, false, false);
++        keyboard.set_menu(false, false, &[]);
+         assert_eq!(keyboard.state().buttons, PadState::X | PadState::START);
+         press(&mut keyboard, KeyCode::KeyE, false);
+         press(&mut keyboard, KeyCode::KeyE, true);
+         assert!(keyboard.state().buttons.contains(PadState::A));
+         // A bound to a menu key: that still works
+         let mut keyboard = Keyboard::new(Keys { a: Bind::Key(KeyCode::Space), b: Bind::Key(KeyCode::Escape), ..keys });
+-        keyboard.set_menu(true, true, false);
++        keyboard.set_menu(true, true, &[]);
+         press(&mut keyboard, KeyCode::Space, true);
+         assert_eq!(keyboard.state().buttons, PadState::A);
+         press(&mut keyboard, KeyCode::Space, false);
+@@ -336,10 +341,10 @@ mod tests {
+         let mut keyboard = Keyboard::new(keys);
+         let press = |keyboard: &mut Keyboard, key: KeyCode, down: bool| keyboard.key(PhysicalKey::Code(key), down);
+         // one held as the letters come does nothing till pressed again
+-        keyboard.set_menu(true, true, false);
++        keyboard.set_menu(true, true, &[]);
+         press(&mut keyboard, KeyCode::KeyC, true);
+         assert_eq!(keyboard.state().buttons, PadState::L);
+-        keyboard.set_menu(true, true, true);
++        keyboard.set_menu(true, true, &MENU_LETTERS);
+         assert_eq!(keyboard.state().buttons, PadState::default());
+         for (key, button) in MENU_LETTERS {
+             press(&mut keyboard, key, true);
+@@ -355,8 +360,30 @@ mod tests {
+         assert_eq!(keyboard.state().buttons, PadState::default());
+         // and a letter held as they go lets go
+         press(&mut keyboard, KeyCode::KeyZ, true);
+-        keyboard.set_menu(true, true, false);
++        keyboard.set_menu(true, true, &[]);
++        assert_eq!(keyboard.state().buttons, PadState::default());
++    }
++
++    /// a menu w/ pages: Q and E are L and R whatever they're bound to, Z, C and F nothing; one held
++    /// since before it came does nothing till pressed anew
++    #[test]
++    fn q_and_e_turn_a_menus_pages() {
++        let keys = Keys { a: Bind::Key(KeyCode::KeyE), x: Bind::Key(KeyCode::KeyQ), l: Bind::Key(KeyCode::ShiftLeft), ..Keys::default() };
++        let mut keyboard = Keyboard::new(keys);
++        let press = |keyboard: &mut Keyboard, key: KeyCode, down: bool| keyboard.key(PhysicalKey::Code(key), down);
++        keyboard.set_menu(true, true, &[]);
++        press(&mut keyboard, KeyCode::KeyQ, true);
++        press(&mut keyboard, KeyCode::KeyE, true);
++        assert_eq!(keyboard.state().buttons, PadState::X);
++        keyboard.set_menu(true, true, &MENU_PAGES);
+         assert_eq!(keyboard.state().buttons, PadState::default());
++        for (key, button) in [(KeyCode::KeyQ, PadState::L), (KeyCode::KeyE, PadState::R), (KeyCode::KeyF, PadState::default()), (KeyCode::ShiftLeft, PadState::default())] {
++            press(&mut keyboard, key, false);
++            press(&mut keyboard, key, true);
++            assert_eq!(keyboard.state().buttons, button);
++            press(&mut keyboard, key, false);
++            assert_eq!(keyboard.state().buttons, PadState::default());
++        }
+     }
+ 
+     #[test]
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 8fdf5f4..2af08a1 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1814,7 +1814,11 @@ impl App {
+         let touch_menu = self.touch_shown && frontend().is_some_and(|frontend| frontend.touch_by_game);
+         // and wherever it says it's in a menu, where they're the only ones for A, B and the D-pad
+         let menu_buttons = menu.is_some() || MENU_BUTTONS.load(std::sync::atomic::Ordering::Relaxed);
+-        let letters = menu.is_some_and(|flags| flags & MENU_LETTERS != 0);
++        let letters: &[_] = match menu {
++            Some(flags) if flags & MENU_PAGES != 0 => &input::MENU_PAGES,
++            Some(flags) if flags & MENU_LETTERS != 0 => &input::MENU_LETTERS,
++            _ => &[],
++        };
+         self.keyboard.set_menu(menu_buttons || touch_menu, menu_buttons, letters);
+         self.script_keys();
+         // its mouse buttons and motion, thru the same paths as real ones
+@@ -2596,6 +2600,8 @@ static MENU_INPUT_FLAGS: std::sync::atomic::AtomicU32 = std::sync::atomic::Atomi
+ const MENU_A_STARTS: u32 = 1;
+ /// a menu flag: the keyboard's Q, F, Z and C press the console's X, Y, L and R
+ const MENU_LETTERS: u32 = 2;
++/// a menu flag: the keyboard's Q and E press the console's L and R, for a menu w/ pages
++const MENU_PAGES: u32 = 4;
+ 
+ /// follows MENU_INPUT_MARK from frame to frame
+ #[derive(Debug, Default)]
+@@ -2621,7 +2627,7 @@ impl MenuAsked {
+ /// for a recompiled game's own C patches: a front end's own menu is up this frame, so the controller's
+ /// south and east buttons (Xbox A and B) are the console's A and B, whatever the game's buttons are
+ /// bound to; flags: 1, A also presses Start; 2, on the keyboard Q, F, Z and C are X, Y, L and R,
+-/// and nothing bound to those is
++/// and nothing bound to those is; 4, the same w/ Q and E as L and R
+ #[no_mangle]
+ pub extern "C" fn zakuro_menu_input_mark(flags: u32) {
+     MENU_INPUT_FLAGS.store(flags, std::sync::atomic::Ordering::Relaxed);
+-- 
+2.35.1.windows.2
+

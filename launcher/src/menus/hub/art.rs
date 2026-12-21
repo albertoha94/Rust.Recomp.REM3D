@@ -44,6 +44,7 @@ struct Sheets {
     /// the ninth: a set's that isn't bought, three "?"
     weapons: Vec<Image>,
     tiles: Image,
+    medals: Image,
     people: [Image; 2],
 }
 
@@ -79,6 +80,7 @@ pub(super) struct Art {
     plate: Picture,
     skills: Picture,
     tiles: Picture,
+    medals: Picture,
     locked: Picture,
     stages: Vec<Option<Picture>>,
     backs: Vec<Option<Picture>>,
@@ -132,14 +134,16 @@ impl Art {
             skill: read("02_icon/tex/skill_ID_HQ.tex")?,
             weapons: (0..10).map(|set| read(&format!("02_icon/tex/wpset_{set:02}_ID_HQ.tex"))).collect::<Result<_, _>>()?,
             tiles: read("02_icon/tex/chara_ID_HQ.tex")?,
+            medals: read("02_icon/tex/trofy_ID_HQ.tex")?,
             people: [read("30_menu/tex/plof_0_ID_HQ.tex")?, read("30_menu/tex/plof_1_ID_HQ.tex")?],
         });
-        let [item, skill, tiles, locked] = [0; 4].map(|_| sheets.clone());
+        let [item, skill, tiles, locked, medals] = [0; 5].map(|_| sheets.clone());
         Ok(Art {
             wireframe: Picture::new("rem3d hub wireframe".into(), move || wireframe),
             plate: Picture::new("rem3d hub plate".into(), move || enlarge(&crop(&item.item, [192, 192, 64, 64]), 4, true)),
             skills: Picture::new("rem3d hub skills".into(), move || enlarge(&skill.skill, 4, true)),
             tiles: Picture::new("rem3d hub tiles".into(), move || enlarge(&tiles.tiles, 4, true)),
+            medals: Picture::new("rem3d hub medals".into(), move || enlarge(&medals.medals, 4, true)),
             locked: Picture::new("rem3d hub locked".into(), move || enlarge(&grey(crop(&locked.tiles, LOCKED)), 4, true)),
             stages: none(STAGES),
             backs: none(STAGES),
@@ -178,6 +182,7 @@ impl Art {
         }
         self.tiles.ready().then(|| self.tiles.get(ctx));
         self.locked.ready().then(|| self.locked.get(ctx));
+        self.medals.ready().then(|| self.medals.get(ctx));
         let making = |slots: &[Option<Picture>]| slots.iter().flatten().filter(|picture| !picture.ready()).count();
         if making(&self.people) + making(&self.weapons) < 2 {
             if let Some(person) = self.people.iter().position(Option::is_none) {
@@ -186,6 +191,11 @@ impl Art {
                 self.weapons_ready(set);
             }
         }
+    }
+
+    /// MEDAL's sheet at 4x
+    pub(super) fn medals(&mut self, ctx: &egui::Context) -> TextureHandle {
+        self.medals.get(ctx).clone()
     }
 
     pub(super) fn lists(&mut self, ctx: &egui::Context) -> Lists {

@@ -138,7 +138,7 @@ const DETAILS_BUTTON: [f32; 2] = [330.0, 50.0];
 const HELP_Y: f32 = 920.0;
 const HELP_H: f32 = 76.0;
 // sprites in 50_option's tex_001: the value field's arrow (pointing left)
-const ARROW: [f32; 4] = [5.0, 35.0, 10.0, 12.0];
+pub(super) const ARROW: [f32; 4] = [5.0, 35.0, 10.0, 12.0];
 /// Details glyphs are this tall
 const G: f32 = 60.0;
 
@@ -855,7 +855,7 @@ fn draw_glyph(canvas: &Canvas, textures: &Textures, glyph: Glyph, x: f32, yc: f3
 
 impl Canvas {
     /// a sprite drawn mirrored left to right
-    fn part_flipped(&self, texture: &TextureHandle, [sx, sy, sw, sh]: [f32; 4], x: f32, y: f32, w: f32, h: f32) {
+    pub(super) fn part_flipped(&self, texture: &TextureHandle, [sx, sy, sw, sh]: [f32; 4], x: f32, y: f32, w: f32, h: f32) {
         let [tw, th] = texture.size().map(|v| v as f32);
         let uv = egui::Rect::from_min_max(Pos2::new((sx + sw) / tw, sy / th), Pos2::new(sx / tw, (sy + sh) / th));
         let mut mesh = egui::Mesh::with_texture(texture.id());

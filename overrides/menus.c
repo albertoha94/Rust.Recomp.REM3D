@@ -50,6 +50,7 @@ static int hub_hides_touch(Context *ctx, uint32_t unit);
 static int hub_sub_drawn; /* a touch screen of the game's drew since the hub's flow last changed */
 #define TITLE_VTABLE 0x0087B4A4u /* uTitleMerce */
 #define OPTION_VTABLE 0x0087BB38u /* uOptionSubMerce, the options */
+#define MEDAL_SUB_VTABLE 0x0087C504u /* uGUI_TrophySub, the hub's MEDAL */
 #define HUB_SUB_VTABLE 0x0087C6A4u /* uGUI_MainMenuSub, the hub's main menu */
 #define MISSION_SUB_VTABLE 0x0087DC8Cu /* uGUI_MissionSelectSub, MISSION SELECT's touch screen */
 #define HUB_MAIN_VTABLE 0x0087DB88u /* uGUI_MainMenuMain, the hub's top screen */
@@ -905,9 +906,9 @@ RECOMP_OVERRIDE(0x004B3A1C) { /* uOptionSubMerce::vf8, its update */
  * press from the one beside it, so the game moves, highlights and sounds as it
  * would. A choice and Back are the game's own A and B.
  *
- * MISSION SELECT and CHARACTER SELECT are ours too (HUB_SELECT, HUB_PERSON, see
- * their notes below). The other sub-screens are the game's own. So that its old main menu never shows
- * between them and ours, ours stays up (HUB_LEAVING) until the sub-screen's
+ * MISSION SELECT, CHARACTER SELECT and MEDAL are ours too (HUB_SELECT, HUB_PERSON, HUB_MEDALS, see
+ * their notes below). DUO is the game's own. So that its old main menu never shows
+ * between it and ours, ours stays up (HUB_LEAVING) until the sub-screen's
  * touch menu has drawn, and is back (HUB_OPENING) as soon as the sub-screen
  * starts to leave, 0.2-0.8 s before the flow is back on 1. They start to leave:
  * - MISSION SELECT: Back on the levels, its sound (3) played from 0x4CAD38, or
@@ -915,8 +916,7 @@ RECOMP_OVERRIDE(0x004B3A1C) { /* uOptionSubMerce::vf8, its update */
  *   only a few frames later, so the launcher is told it from here
  * - CHARACTER SELECT, the game's (from DUO): the top screen's +0x17C goes from 2 to 0, Back or a pick,
  *   w/ 0 in its +0x188 (its weapon and skill panels put 3 and 2 there)
- * - DUO: its Back's sound, from 0x4C4FA4
- * - MEDAL: the top screen's +0x17C from 6 to 0 */
+ * - DUO: its Back's sound, from 0x4C4FA4 */
 enum {
     SLOT_HUB_SHOWN = 20, /* bumped each update */
     SLOT_HUB_STATE,      /* HUB_* | button << 8 (HUB_BACK: B) | HUB_FROM_BLACK */
@@ -930,7 +930,7 @@ enum {
     SLOT_HUB_FOCUS = 30, /* button + 1 */
     SLOT_HUB_PRESS = 31, /* OPT_A or OPT_B | (button + 1) << 8, 0 the one focused */
 };
-enum { HUB_NONE, HUB_OPENING, HUB_READY, HUB_LEAVING, HUB_SELECT, HUB_PERSON };
+enum { HUB_NONE, HUB_OPENING, HUB_READY, HUB_LEAVING, HUB_SELECT, HUB_PERSON, HUB_MEDALS };
 enum { HUB_START, HUB_MISSION, HUB_CHARACTER, HUB_DUO, HUB_MEDAL, HUB_BACK };
 #define HUB_FROM_BLACK 0x10000u /* it opens from a black screen, not from a sub-screen */
 #define HUB_WAIT_MS 2000u        /* for a sub-screen to draw, or to leave after it started */
@@ -968,10 +968,12 @@ static int select_ours(Context *ctx) {
 }
 
 static int person_hides_touch(Context *ctx, uint32_t unit, uint32_t vtable);
+static int medal_ours(Context *ctx);
 static int hub_hides_touch(Context *ctx, uint32_t unit) {
     uint32_t vtable = mem_read32(ctx, unit);
     if (person_hides_touch(ctx, unit, vtable)) return 1;
-    return own_menus_on() && (vtable == HUB_SUB_VTABLE || (vtable == MISSION_SUB_VTABLE && select_ours(ctx)));
+    return own_menus_on() && (vtable == HUB_SUB_VTABLE || (vtable == MISSION_SUB_VTABLE && select_ours(ctx))
+        || (vtable == MEDAL_SUB_VTABLE && medal_ours(ctx)));
 }
 
 static void hub_log(Context *ctx, const char *what, uint32_t a, uint32_t b) {
@@ -1298,6 +1300,7 @@ enum { OPT_PROFILE = 6, OPT_WEAPON, OPT_SKILL, OPT_COSTUME }; /* after OPT_* */
 #define PAD_L 0x100u
 #define PAD_R 0x200u
 #define PERSON_KEYS 2u /* zakuro_menu_input_mark: Q, F, Z and C are X, Y, L and R */
+#define MEDAL_KEYS 4u  /* Q and E are L and R: the page before and the next */
 #define PERSON_SUB_VTABLE 0x0087DD5Cu /* uGUI_CharacterSelectSub */
 #define CUTIN_VTABLE 0x0087C204u
 #define PERSON_NONE 31u
@@ -1305,7 +1308,8 @@ enum { OPT_PROFILE = 6, OPT_WEAPON, OPT_SKILL, OPT_COSTUME }; /* after OPT_* */
 static int person_screen;            /* the one shown */
 static int person_next = -1;         /* the one a press leads to, till the game is there */
 static uint32_t person_next_frames;
-static int person_opens;             /* the hub is on its way to it, the game's screen isn't there yet */
+static int sub_opens;                /* the hub is on its way to one of ours that queues presses, the flow's
+                                      * state for it (5, or 7 MEDAL), and the game's screen isn't there yet */
 static int person_answered;          /* the question got its answer, 1 No, 2 Yes; its box goes on for 0.5 s */
 static int person_answering;         /* this frame's A in the pad is person_answer's, the player's presses: */
 static uint32_t person_pressed;
@@ -1316,7 +1320,7 @@ static uint32_t person_focus;        /* the last one, for the way out */
 static uint32_t person_new[3];       /* characters, sets, skills */
 static struct { uint32_t kind, arg, frames; } person_queue[6];
 static int person_queued;
-enum { QUEUE_WAY = 1, QUEUE_FOCUS, QUEUE_PRESS };
+enum { QUEUE_WAY = 1, QUEUE_FOCUS, QUEUE_PRESS, QUEUE_PAGE /* MEDAL's */ };
 
 static int person_ours(Context *ctx) {
     return own_menus_on() && hub_flow && mem_read32(ctx, hub_flow + 0x20) == 5 && mem_read32(ctx, hub_flow + 0x24) != 6;
@@ -1621,11 +1625,11 @@ static void person_collect(Context *ctx, uint32_t pad, uint32_t repeat, uint32_t
 static void person_game_frame(Context *ctx) {
     static uint32_t last[2];
     person_answering = 0;
-    uint32_t pad = person_opens ? mem_read32(ctx, PAD_PTR) : 0;
+    uint32_t pad = sub_opens ? mem_read32(ctx, PAD_PTR) : 0;
     uint32_t now[2] = {pad ? mem_read32(ctx, pad + 0x8C) & 0xF0000000u : 0 /* the hub has its own way with +0xA0 */, pad ? mem_read32(ctx, pad + 0x94) : 0};
     if (pad) {
         person_collect(ctx, pad, now[0] & ~last[0], now[1] & ~last[1]);
-        zakuro_menu_input_mark(PERSON_KEYS);
+        zakuro_menu_input_mark(sub_opens == 7 ? MEDAL_KEYS : PERSON_KEYS);
     }
     last[0] = now[0], last[1] = now[1];
 }
@@ -1634,7 +1638,7 @@ static void person_game_frame(Context *ctx) {
  * one, then they're made the game's presses; returns a sound to play, 0 none */
 static uint32_t person_input(Context *ctx, uint32_t sub) {
     uint32_t pad = mem_read32(ctx, PAD_PTR), ask = zakuro_frontend_take(SLOT_PERSON_ASK), sound = 0;
-    person_opens = 0;
+    sub_opens = 0;
     if (!pad || !mem_read32(ctx, SAVE_PTR)) return 0;
     /* a message's presses; after a No they wait for what's under it */
     if (person_answered != 1 && (!cutin_closed(ctx) || mem_read32(ctx, sub + 0x1BC))) {
@@ -1720,6 +1724,92 @@ static void person_answer(Context *ctx, uint32_t box, uint32_t pad) {
     mem_write32(ctx, pad + 0x94, (pressed & ~PAD_B) | PAD_A);
 }
 
+/* The hub's MEDAL (approved design: mock 8_hub_flows, flow 6), drawn by launcher/src/menus/hub/
+ * medal.rs. The flow's state 7 has a uGUI_TrophySub at its +8: its update, vf8 0x4C0514, reads
+ * the pad once its opening animation is done (+0x180), and not while a page's arrow plays (+0x184).
+ * +0x178 is the page, 0 or 25, +0x17C the cell in it, 0-24. The directions stay in the page, round
+ * its edges; L and R change it and keep the cell, a "no" sound where there's no page; B leaves; A
+ * does nothing. A medal's kind is in the words at 0x81211C, 0-5: an iron, bronze, silver, gold,
+ * rayed gold and pink star; the bytes at 0x8121E4 say which are secret: "?" and "Not acquired."
+ * (trophy_name_51, trophy_pro_51) till they're won.
+ *
+ * As in CHARACTER SELECT the presses queue till the game takes one, and a medal the mouse is on is
+ * reached by one real press from the one before it. */
+enum { SLOT_MEDAL_STATE = 58 /* MEDAL_SHOWN | page << 8 | cell */, SLOT_MEDAL_WON /* 2 words, a bit a medal */, SLOT_MEDAL_WON_2,
+    SLOT_MEDAL_ASK /* the launcher's: cell + 1 | (page + 1) << 8 */, SLOT_MEDAL_PAGE /* page + 1 */ };
+#define MEDAL_SHOWN 0x10000u
+#define MEDALS_PAGE 25u
+static int medal_left; /* it's on its way out */
+
+static int medal_ours(Context *ctx) { return own_menus_on() && hub_flow && mem_read32(ctx, hub_flow + 0x20) == 7; }
+
+static uint32_t medal_sub(Context *ctx) { return medal_ours(ctx) ? mem_read32(ctx, hub_state(ctx, 7) + 8) : 0; }
+
+/* sub: the game's screen, 0 before it's there: it opens on the first medal */
+static void medal_data(Context *ctx, uint32_t sub) {
+    uint32_t medals = mem_read32(ctx, ACHIEVEMENT_PTR), won[2] = {0, 0};
+    if (!medals) return;
+    for (uint32_t i = 0; i < MEDALS; i++) won[i / 32] |= (uint32_t)(mem_read8(ctx, medals + 0x26 + i) != 0) << i % 32;
+    uint32_t page = sub && mem_read32(ctx, sub + 0x178) ? 1 : 0, cell = sub ? mem_read32(ctx, sub + 0x17C) % MEDALS_PAGE : 0;
+    zakuro_frontend_set(SLOT_MEDAL_WON, won[0]);
+    zakuro_frontend_set(SLOT_MEDAL_WON_2, won[1]);
+    zakuro_frontend_set(SLOT_MEDAL_STATE, MEDAL_SHOWN | page << 8 | cell);
+}
+
+/* before the screen's update, as person_input */
+static void medal_input(Context *ctx, uint32_t sub) {
+    uint32_t pad = mem_read32(ctx, PAD_PTR), ask = zakuro_frontend_take(SLOT_MEDAL_ASK), page_ask = zakuro_frontend_take(SLOT_MEDAL_PAGE);
+    sub_opens = 0;
+    if (!pad) return;
+    uint32_t repeat = mem_read32(ctx, pad + 0xA0), pressed = mem_read32(ctx, pad + 0x94);
+    mem_write32(ctx, pad + 0xA0, repeat & 0x0FFFFFFFu);
+    mem_write32(ctx, pad + 0x94, pressed & ~(PAD_A | PAD_B | PAD_X | PAD_Y | PAD_L | PAD_R));
+    if (medal_left) {
+        person_queued = 0;
+        return;
+    }
+    person_collect(ctx, pad, repeat, pressed);
+    if (page_ask) {
+        /* the wheel spins on while the game is busy: once will do */
+        uint32_t i = person_queued ? person_queued - 1 : 0;
+        if (!person_queued || person_queue[i].kind != QUEUE_PAGE || person_queue[i].arg != page_ask - 1) person_ask(QUEUE_PAGE, page_ask - 1);
+    }
+    if (ask) {
+        /* the mouse went on: only the last one */
+        if (person_queued && person_queue[person_queued - 1].kind == QUEUE_FOCUS) person_queued--;
+        person_ask(QUEUE_FOCUS, ask);
+    }
+    uint32_t top = mem_read32(ctx, HUB_MAIN_PTR);
+    if (!mem_read8(ctx, sub + 0x180) || mem_read32(ctx, sub + 0x184) || !top || mem_read32(ctx, top + 0x17C) != 6) {
+        if (person_queued && ++person_queue[0].frames > MOUSE_GIVE_UP) person_queued = 0;
+        return;
+    }
+    while (person_queued) {
+        uint32_t kind = person_queue[0].kind, arg = person_queue[0].arg, page = mem_read32(ctx, sub + 0x178) ? 1 : 0, push = 0;
+        person_drop(1);
+        if (kind == QUEUE_WAY) {
+            hub_log(ctx, "medal way", arg, mem_read32(ctx, sub + 0x17C));
+            mem_write32(ctx, pad + 0xA0, mem_read32(ctx, pad + 0xA0) | arg);
+            return;
+        }
+        if (kind == QUEUE_FOCUS) {
+            uint32_t to = (arg & 0xFF) - 1;
+            if (arg >> 8 != page + 1 || to >= MEDALS_PAGE || to == mem_read32(ctx, sub + 0x17C)) continue;
+            mem_write32(ctx, sub + 0x17C, (to + MEDALS_PAGE - 1) % MEDALS_PAGE);
+            mem_write32(ctx, pad + 0xA0, mem_read32(ctx, pad + 0xA0) | PAD_RIGHT_REPEAT);
+            hub_log(ctx, "medal to", page, to);
+            return;
+        }
+        if (kind == QUEUE_PAGE) push = arg == page ? 0 : arg ? PAD_R : PAD_L;
+        else push = arg == OPT_B ? PAD_B : arg == OPT_WEAPON ? PAD_L : arg == OPT_SKILL ? PAD_R : 0;
+        if (!push) continue;
+        if (push == PAD_B) medal_left = 1, person_queued = 0;
+        mem_write32(ctx, pad + 0x94, mem_read32(ctx, pad + 0x94) | push);
+        hub_log(ctx, "medal press", push, page);
+        return;
+    }
+}
+
 /* As the main menu opens after a mission that opened a level, 0x4C1A80 has uGUI_CutIn (*0x8B5C58,
  * the message box of the hub) say "Access to Mission Level 3 has been granted." (0x4BAE38, message
  * 763-766 for LV.2-5, 761 for LV.EX; of several, the last one called stays), and the menu waits for
@@ -1763,32 +1853,36 @@ static void hub_show(Context *ctx) {
         uint32_t state = sub ? mem_read32(ctx, sub + 0x178) : 0;
         if (sub) focus = hub_focus(ctx, sub);
         if (step >= 2 || (sub && mem_read32(ctx, sub + 0x188)) || state >= 5 || focus == HUB_BACK) hub_left = 1;
-        phase = hub_left ? focus == HUB_MISSION ? HUB_SELECT : focus == HUB_CHARACTER ? HUB_PERSON : HUB_LEAVING : step == 1 && state == 4 ? HUB_READY : HUB_OPENING;
+        phase = hub_left ? focus == HUB_MISSION ? HUB_SELECT : focus == HUB_CHARACTER ? HUB_PERSON : focus == HUB_MEDAL ? HUB_MEDALS : HUB_LEAVING : step == 1 && state == 4 ? HUB_READY : HUB_OPENING;
     } else if (select_ours(ctx)) {
         focus = HUB_MISSION;
         phase = hub_picked || hub_back_ms ? HUB_OPENING : HUB_SELECT;
     } else if (person_ours(ctx)) {
         focus = HUB_CHARACTER;
         phase = person_left ? HUB_OPENING : HUB_PERSON;
-    } else if (up >= 5 && up <= 7) {
-        static const uint8_t opened_by[] = {HUB_CHARACTER, HUB_DUO, HUB_MEDAL};
+    } else if (medal_ours(ctx)) {
+        focus = HUB_MEDAL;
+        phase = medal_left ? HUB_OPENING : HUB_MEDALS;
+    } else if (up == 5 || up == 6) {
+        static const uint8_t opened_by[] = {HUB_CHARACTER, HUB_DUO};
         focus = opened_by[up - 5];
-        if ((up == 5 && last_top == 2 && !top && !mem_read8(ctx, top_unit + 0x188)) || (up == 7 && last_top == 6 && !top)) hub_back_ms = now;
+        if (up == 5 && last_top == 2 && !top && !mem_read8(ctx, top_unit + 0x188)) hub_back_ms = now;
         if (hub_back_ms && now - hub_back_ms < HUB_WAIT_MS) phase = HUB_OPENING;
         else if (!hub_sub_drawn && now - hub_flow_ms < HUB_WAIT_MS) phase = HUB_LEAVING;
     }
     last_top = top;
-    if (up == 1 && phase == HUB_PERSON && !person_opens) person_opens = person_held = 1, person_queued = 0;
+    if (up == 1 && (phase == HUB_PERSON || phase == HUB_MEDALS) && !sub_opens) sub_opens = phase == HUB_PERSON ? 5 : 7, person_held = 1, person_queued = 0;
     uint32_t value = phase | focus << 8 | (up == 1 && before < 4 ? HUB_FROM_BLACK : 0);
     if (value != last) hub_log(ctx, "shows", value, up);
     last = value;
     hub_data(ctx); /* in the sub-screens too: the launcher gets the pictures ready */
     if (up == 1 || select_ours(ctx)) {
         select_data(ctx, up == 1 ? 0 : mem_read32(ctx, hub_state(ctx, 4) + 8));
-        zakuro_menu_input_mark(person_opens ? PERSON_KEYS : 0);
+        zakuro_menu_input_mark(sub_opens == 7 ? MEDAL_KEYS : sub_opens ? PERSON_KEYS : 0);
     }
     if (up == 1 || person_ours(ctx)) person_data(ctx, up == 1 ? 0 : person_sub(ctx));
-    if (person_ours(ctx)) zakuro_menu_input_mark(phase == HUB_PERSON ? PERSON_KEYS : 0);
+    if (up == 1 || medal_ours(ctx)) medal_data(ctx, up == 1 ? 0 : medal_sub(ctx));
+    if (person_ours(ctx) || medal_ours(ctx)) zakuro_menu_input_mark(phase == HUB_PERSON ? PERSON_KEYS : phase == HUB_MEDALS ? MEDAL_KEYS : 0);
     zakuro_frontend_set(SLOT_HUB_STATE, value);
     zakuro_frontend_set(SLOT_HUB_SHOWN, ++hub_frames);
 }
@@ -1852,6 +1946,11 @@ RECOMP_OVERRIDE(0x004D0F00) { /* uGUI_CharacterSelectSub::vf8, its update */
     TAIL_CALL(RECOMP_ORIGINAL(0x004D0F00));
 }
 
+RECOMP_OVERRIDE(0x004C0514) { /* uGUI_TrophySub::vf8, its update */
+    if (medal_ours(ctx)) medal_input(ctx, ctx->r[0]);
+    TAIL_CALL(RECOMP_ORIGINAL(0x004C0514));
+}
+
 RECOMP_OVERRIDE(0x004CA6B0) { /* uGUI_MainMenuMain::vf8, its update */
     if (own_menus_on()) hub_show(ctx);
     TAIL_CALL(RECOMP_ORIGINAL(0x004CA6B0));
@@ -1862,8 +1961,8 @@ RECOMP_OVERRIDE(0x004E4994) { /* a flow changes state (the flow, the state) */
     if (first && mem_read32(ctx, first) == HUB_STATE_VTABLE) {
         hub_log(ctx, "flow", mem_read32(ctx, ctx->r[0] + 0x20), ctx->r[1]);
         hub_left = hub_sub_drawn = hub_picked = select_cards = 0;
-        person_picked = person_left = person_back = 0;
-        if (ctx->r[1] != 5 || !person_opens) person_opens = person_queued = 0, person_held = 1;
+        person_picked = person_left = person_back = medal_left = 0;
+        if (!sub_opens || ctx->r[1] != (uint32_t)sub_opens) sub_opens = person_queued = 0, person_held = 1;
         memset(&select_ask, 0, sizeof select_ask);
         hub_back_ms = 0;
         hub_flow_ms = now_ms();

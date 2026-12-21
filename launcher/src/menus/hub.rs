@@ -3,8 +3,8 @@
 //! (overrides/menus.c): it hands us its phase, the focused button and what the screen shows, and
 //! we ask it for a button to focus and for A and B, so the game moves, sounds and chooses.
 //!
-//! MISSION SELECT (hub/select.rs) and CHARACTER SELECT (hub/person.rs) are ours too. Its other
-//! sub-screens are the game's own, the touch screen popped up over the dimmed top one. Ours stays
+//! MISSION SELECT (hub/select.rs), CHARACTER SELECT (hub/person.rs) and MEDAL (hub/medal.rs) are
+//! ours too. DUO is the game's own, the touch screen popped up over the dimmed top one. Ours stays
 //! up till a sub-screen has drawn and is back as soon as it starts to leave, so the game's old main
 //! menu never shows between them.
 
@@ -19,11 +19,13 @@ use super::{rgba, Canvas, Mouse, Textures, BLACK};
 
 mod art;
 mod draw;
+mod medal;
 mod person;
 mod select;
 
 use art::{Art, Pictures};
 use draw::{Heat, Layout, Scene};
+use medal::Medals;
 use person::Person;
 use select::Select;
 
@@ -79,6 +81,8 @@ pub(super) enum Phase {
     Select,
     /// CHARACTER SELECT, the same
     Person,
+    /// MEDAL, the same
+    Medals,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +146,7 @@ impl View {
                 3 => Phase::Leaving,
                 4 => Phase::Select,
                 5 => Phase::Person,
+                6 => Phase::Medals,
                 _ => Phase::None,
             },
             focus: BUTTONS.get((state >> 8 & 0xFF) as usize).copied(),
@@ -290,6 +295,7 @@ pub(super) struct HubMenu {
     art: Art,
     select: Select,
     person: Person,
+    medals: Medals,
     /// the message that a level was opened, and which, held while it fades out
     notice: Fade,
     notice_level: usize,
@@ -318,6 +324,7 @@ impl HubMenu {
         Ok(HubMenu {
             select: Select::new(&messages),
             person: Person::new(&messages),
+            medals: Medals::new(&messages),
             notice: Fade::default(),
             notice_level: 0,
             messages,
@@ -366,6 +373,7 @@ impl HubMenu {
         self.select.update(now, view.phase == Phase::Select && matches!(self.show, Show::In(..)), canvas, mouse);
         let up = view.phase == Phase::Person && matches!(self.show, Show::In(..));
         self.person.update(now, up, (view.person(), view.weapons.min(8) as usize, view.skills), &mut self.art, canvas, mouse);
+        self.medals.update(now, view.phase == Phase::Medals && matches!(self.show, Show::In(..)), canvas, mouse);
         let level = zakuro::frontend_value(SLOT_NOTICE) as usize;
         let notice = level > 0 && matches!(self.show, Show::In(since, _) if now - since >= PART);
         self.notice.set(now, notice);
@@ -409,11 +417,11 @@ impl HubMenu {
             (Phase::Leaving, Show::In(..)) => self.show = Show::Leaving(now, view.focus),
             (Phase::Leaving, _) => {}
             // only once its pictures are made, over black till then
-            (Phase::Opening | Phase::Ready | Phase::Select | Phase::Person, Show::In(_, black)) if self.view.is_none() => {
+            (Phase::Opening | Phase::Ready | Phase::Select | Phase::Person | Phase::Medals, Show::In(_, black)) if self.view.is_none() => {
                 self.show = Show::In(now, black);
             }
-            (Phase::Opening | Phase::Ready | Phase::Select | Phase::Person, Show::In(..)) => {}
-            (Phase::Opening | Phase::Ready | Phase::Select | Phase::Person, _) => {
+            (Phase::Opening | Phase::Ready | Phase::Select | Phase::Person | Phase::Medals, Show::In(..)) => {}
+            (Phase::Opening | Phase::Ready | Phase::Select | Phase::Person | Phase::Medals, _) => {
                 self.view = None;
                 self.show = Show::In(now, view.from_black);
                 if view.from_black {
@@ -499,6 +507,13 @@ impl HubMenu {
             }
             self.person.paint(&own, &scene, &mut self.art, now, scheme);
             for (actions, opacity) in self.person.actions(now, scheme) {
+                low(&own.faded(opacity), &layout).actions(textures, &actions);
+            }
+            return;
+        }
+        if self.medals.open(now) > 0.0 {
+            self.medals.paint(&own, &scene, &self.art.medals(&ctx), now, scheme);
+            for (actions, opacity) in self.medals.actions(now, scheme) {
                 low(&own.faded(opacity), &layout).actions(textures, &actions);
             }
             return;

@@ -39,7 +39,7 @@ const PRESS_COSTUME: u32 = 9;
 const GLIDE: Duration = Duration::from_millis(250);
 const IN_USE: [u8; 3] = [230, 190, 60];
 /// a weapon's kind, over its model
-const SOFT: [u8; 3] = [224, 200, 172];
+pub(super) const SOFT: [u8; 3] = [224, 200, 172];
 /// "Use Play Coins?"
 const ASK_COINS: u32 = 0xF4;
 /// each set's weapons, as the game's own screen names them: their weapon_ messages
@@ -302,7 +302,7 @@ fn in_two(name: &str) -> (Option<&str>, &str) {
 }
 
 /// a text's lines, none wider than `wide` unless a word is, w/ its widths by `width`
-fn wrap(text: &str, wide: f32, width: impl Fn(&str) -> f32) -> Vec<String> {
+pub(super) fn wrap(text: &str, wide: f32, width: impl Fn(&str) -> f32) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for word in text.split_whitespace() {
         match lines.last_mut() {
@@ -350,7 +350,7 @@ fn facts_fit(facts: &[String], wide: f32, width: impl Fn(&str) -> f32) -> (f32, 
 }
 
 /// x, y, w, h
-type Place = [f32; 4];
+pub(super) type Place = [f32; 4];
 
 /// where everything goes in a window's shape
 #[derive(Clone, Copy)]
@@ -431,11 +431,11 @@ impl Places {
     }
 }
 
-fn corners([x, y, w, h]: Place) -> Vec<Point> {
+pub(super) fn corners([x, y, w, h]: Place) -> Vec<Point> {
     vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
 }
 
-fn within([x, y, w, h]: Place, at: Pos2) -> bool {
+pub(super) fn within([x, y, w, h]: Place, at: Pos2) -> bool {
     at.x >= x && at.x < x + w && at.y >= y && at.y < y + h
 }
 
@@ -1040,7 +1040,7 @@ const SKILL_NAME_W: f32 = 174.0;
 const PROFILE_W: f32 = 820.0;
 
 /// the next of a kind of layer, or the only one at once
-fn put<S: Clone>(screens: &mut Screens<S>, now: Instant, key: u32, shows: S, fresh: bool) {
+pub(super) fn put<S: Clone>(screens: &mut Screens<S>, now: Instant, key: u32, shows: S, fresh: bool) {
     if fresh {
         screens.put(now, key, shows);
     } else {
@@ -1050,7 +1050,7 @@ fn put<S: Clone>(screens: &mut Screens<S>, now: Instant, key: u32, shows: S, fre
 
 /// the prompt of one of the console's X, Y, L and R: the controller's button it's on, or the key it
 /// always has in this menu (zakuro's MENU_LETTERS)
-fn prompt(button: &'static str, scheme: Scheme) -> Prompt {
+pub(super) fn prompt(button: &'static str, scheme: Scheme) -> Prompt {
     if scheme == Scheme::Controller {
         return Prompt::Button(super::super::pad_letter(button));
     }

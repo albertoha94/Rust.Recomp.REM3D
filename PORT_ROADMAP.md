@@ -495,8 +495,8 @@ per mock 1; the game's own logic still runs them.
   `mdown`, `mup` (a drag; `down` / `up` are zakuro's D-pad in the same script), `wheel=1`/`-1`; a click on a volume needs `mdown+mup+click` like a real one.
 - The hub's main menu (2026-12-15, mock `screenshots/mock/m7/9_hub_measures.html` approved):
   MISSION SELECT, START MISSION, DUO, MEDAL and CHARACTER SELECT on one full-screen layout, with
-  the chosen mission, its records, the character, weapons, skills and medals. The sub-screens are
-  still the game's own, as popups. `REM3D_OWN_MENUS=0` keeps the game's main menu.
+  the chosen mission, its records, the character, weapons, skills and medals. MISSION SELECT, CHARACTER
+  SELECT and MEDAL are ours too (below); DUO is still the game's own, as a popup. `REM3D_OWN_MENUS=0` keeps the game's main menu.
   - Game side (`overrides/menus.c`, "The hub's MAIN MENU": the whole map of states, addresses and
     save data is in that comment). The hub is a flow of states, changed by 0x4E4994: 1 main menu,
     2 leaving, 3 auto save, 4 MISSION SELECT, 5 CHARACTER SELECT, 6 DUO, 7 MEDAL. uGUI_MainMenuSub
@@ -512,7 +512,7 @@ per mock 1; the game's own logic still runs them.
     once on threads), `hub/draw.rs` (layout for 16:9, 16:10, 21:9, panels, slanted hit areas).
   - HIGH SCORE is the best of all characters, as in the game's MISSION SELECT; RECORD RANK is the
     chosen character's.
-  - Next: our own Multiplayer (DUO) and MEDAL, and the loading screen.
+  - Next: our own Multiplayer (DUO), and the loading screen.
 - The hub's MISSION SELECT (2026-12-16, mock `screenshots/mock/m7/8_hub_flows.html` approved):
   levels on the left, the level's missions as cards, the mission's details and all 8 characters'
   ranks. It opens out of the main menu's mission panel. The game's own logic still runs, keeps
@@ -556,6 +556,21 @@ per mock 1; the game's own logic still runs them.
     pressed meanwhile waits for it ("person_game_frame"). A question's box stays 0.5 s after its
     answer: after a No ours is gone at once, and presses wait for that too ("person_answered").
   - From the DUO lobby the game's own screen stays (not seen in a test: it needs a second 3DS).
+- The hub's MEDAL (2026-12-16, mock `screenshots/mock/m7/8_hub_flows.html`, flow 6, approved): the
+  50 medals, 25 a page, and the focused one large with its name and how it's won. The list grows
+  out of the main menu's medal panel. uGUI_TrophySub still runs it, moves and sounds.
+  - Game side: `overrides/menus.c`, "The hub's MEDAL" (update 0x4C0514, its fields and tables are
+    in that comment); slots 58-62. Launcher: `launcher/src/menus/hub/medal.rs`.
+  - Six kinds of star (0x81211C); 14 secret medals (0x8121E4) show "?" and "Not acquired." till
+    they're won. The game has no NEW mark here. Its rayed gold stars shine every 3.4 s; ours too.
+  - As in the game: the directions go round the page's edges and never change the page, and a page
+    change keeps the box's place. The wheel and the arrow ask for a page by number, so a fast spin
+    can't turn back; LB / RB with no page that way give the game's "no" sound.
+  - The medals won are 50 bytes at 0x1E74 of MER_SAVE.dat (sAchievement +0x26 in memory).
+  - The presses queue as in CHARACTER SELECT, from the main menu's press on: the game's screen
+    takes none for over a second after it opens.
+  - Q / E are its pages on the keyboard (2026-12-19, the user), with their own letter set (zakuro's
+    MENU_PAGES), from the main menu's press on; Z and C do nothing there.
 - Keys in menus (2026-12-16, the user: E must not select): in every menu, ours and the game's, the
   keys bound to the 3DS A, B and D-pad (E, R, 1-4) do nothing. Enter / Space, Esc / Backspace and
   the arrows are A, B and the D-pad there, the circle pad's keys move, and the keys bound to X, Y,
