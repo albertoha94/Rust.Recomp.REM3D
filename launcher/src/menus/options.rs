@@ -278,7 +278,11 @@ pub(super) fn details_rows(control_type: u8, keyboard: bool) -> Vec<(&'static st
             // on the keyboard B alone reloads too, aiming or not (overrides/keyboard.c)
             (RELOAD, if keyboard { vec![Button("B")] } else { vec![Button("R"), Plus, Button("B")] }),
             (STRAFE, vec![Button("L"), Plus, Circle("")]),
-        ],
+        ]
+        .into_iter()
+        // on the keyboard the keys walk while the right button aims, the mouse aiming (overrides/keyboard.c)
+        .chain(keyboard.then(|| (MOVE_AIMING, vec![Button("R"), Plus, Circle("")])))
+        .collect(),
     };
     if control_type == 2 {
         rows.extend(type_c_rows(keyboard, zakuro::extra_free));
@@ -1129,6 +1133,11 @@ mod tests {
         assert_eq!(details_rows(1, false)[5].1.len(), 5);
         assert_eq!(details_rows(2, false)[1].0, "contoroller_settings_menu_04_12");
         assert_eq!(details_rows(3, false)[2].1, vec![Glyph::Circle("u"), Glyph::Plus, Glyph::Button("B")]);
+        // TYPE A on the keyboard: the keys walk while the right button aims, the controller as the game has it
+        let a_keys = details_rows(0, true);
+        assert_eq!(a_keys[6], ("contoroller_settings_menu_04_07", vec![Glyph::Button("R"), Glyph::Plus, Glyph::Circle("")]));
+        assert_eq!(a_keys.len(), 8);
+        assert!(!details_rows(0, false).iter().any(|row| row.0 == "contoroller_settings_menu_04_07"));
         // TYPE C's own weapon and herb controls, and only TYPE C's
         for keyboard in [false, true] {
             let own = |control_type| details_rows(control_type, keyboard).into_iter().filter(|(label, _)| ["Change Weapon", "Use Herb"].contains(label)).count();

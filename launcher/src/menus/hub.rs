@@ -411,8 +411,8 @@ impl HubMenu {
     }
 
     /// the inventory grid in a mission: its keys and the mouse (help: the help screen is up)
-    pub(super) fn inventory_update(&mut self, ctx: &egui::Context, now: Instant, canvas: &Canvas, mouse: Mouse, scheme: Scheme, help: bool) {
-        self.inventory.update(ctx, now, canvas, mouse, scheme, help);
+    pub(super) fn inventory_update(&mut self, ctx: &egui::Context, now: Instant, canvas: &Canvas, mouse: Mouse, scheme: Scheme, help: bool, tab_opens: bool) {
+        self.inventory.update(ctx, now, canvas, mouse, scheme, help, tab_opens);
     }
 
     /// it's up, or on its way out: help doesn't open meanwhile

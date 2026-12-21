@@ -78,7 +78,8 @@ fn rows(shows: Shows) -> [Vec<Row>; 2] {
         left.extend(own("Change Weapon"));
         left.push(("Signals", vec![Button("D-pad down"), Plus, Button("A"), Button("B"), Button("X"), Button("Y")]));
     } else {
-        left.push(("Quick Turn", vec![Circle("d"), Plus, Button("B")]));
+        // TYPE A on the keyboard: S pressed twice (overrides/keyboard.c), the key S is on, twice
+        left.push(("Quick Turn", if keyboard && control_type == 0 { vec![Button("Circle pad down"), Button("Circle pad down")] } else { vec![Circle("d"), Plus, Button("B")] }));
         left.push(("Change Weapon", vec![Button("D-pad up"), Slash, Button("D-pad down")]));
         left.push(("Signals", vec![Button("X"), Plus, DPad]));
     }
@@ -92,10 +93,12 @@ fn rows(shows: Shows) -> [Vec<Row>; 2] {
     }
     right.push(("Dash (Wesker)", vec![Button("D-pad right")]));
     right.push(("Pause", if keyboard { vec![Key("Esc"), Slash, Button("Start")] } else { vec![Button("Start")] }));
-    right.push(("Help", vec![Key(if keyboard { "F1" } else { "View" })]));
-    // the inventory grid (hub/inventory.rs), level w/ Help: keyboard only for now
+    // on the keyboard the inventory grid's key takes Help's row (the user, 2026-12-20: F1 is in the
+    // bar); the controller has no grid yet
     if keyboard {
-        left.push(("Inventory", vec![Key("Tab")]));
+        right.push(("Inventory", vec![Key("Tab")]));
+    } else {
+        right.push(("Help", vec![Key("View")]));
     }
     [left, right]
 }
@@ -152,6 +155,18 @@ impl HelpScreen {
         self.up.is_some() || self.fade.opacity(now) > 0.0
     }
 
+    /// up over a mission in play, where Tab leaves it for the inventory grid
+    pub(super) fn up_over_play(&self) -> bool {
+        self.up == Some(Place::Play)
+    }
+
+    /// goes w/o a sound of its own: the grid opening over the mission plays its own
+    pub(super) fn leave_for_grid(&mut self, now: Instant) {
+        if self.up.take().is_some() {
+            self.fade.set(now, false);
+        }
+    }
+
     /// what's left of the bar of the menu under it: help shows its own there
     pub(super) fn bar_left(&self, now: Instant) -> f32 {
         1.0 - self.fade.opacity(now)
@@ -169,8 +184,8 @@ impl HelpScreen {
             self.fade.set(now, false);
             return (!gone).then_some(SOUND_CLOSE);
         }
-        // not while it still fades out
-        let place = place.filter(|_| toggle && self.fade.opacity(now) == 0.0)?;
+        // not while it still fades out; not over the pause: help is for play (the user, 2026-12-20)
+        let place = place.filter(|&place| toggle && place != Place::Paused && self.fade.opacity(now) == 0.0)?;
         (self.up, self.over) = (Some(place), place);
         self.fade.set(now, true);
         Some(SOUND_OPEN)
@@ -196,21 +211,32 @@ impl HelpScreen {
         let low = super::hub::low(&own, &layout);
         for (shows, opacity) in self.shows.layers(now) {
             let part = own.faded(opacity);
-            draw(&part, textures, label, panel, shows, if shows.keyboard { Scheme::Keyboard } else { Scheme::Controller });
-            low.faded(opacity).actions(textures, &actions(shows.keyboard));
+            let inventory = self.over == Place::Play && grid_key_free();
+            draw(&part, textures, label, panel, shows, inventory, if shows.keyboard { Scheme::Keyboard } else { Scheme::Controller });
+            low.faded(opacity).actions(textures, &actions(shows.keyboard, inventory));
         }
     }
 }
 
-/// closed by the same keys and Back
-fn actions(keyboard: bool) -> Vec<(Prompt, &'static str)> {
+/// closed by the same keys and Back; over a mission in play, on the keyboard, Tab goes to the
+/// inventory grid (mock 14): only there, so the bar shows keys that work
+fn actions(keyboard: bool, inventory: bool) -> Vec<(Prompt, &'static str)> {
     let prompt = if keyboard { keys(&["F1", "Esc"]) } else { Prompt::Buttons(vec!["View", "B"]) };
-    vec![(prompt, "Back")]
+    let mut actions = vec![(prompt, "Back")];
+    if keyboard && inventory {
+        actions.insert(0, (Prompt::Key("Tab".into()), "Inventory"));
+    }
+    actions
 }
 
-/// the pause's list (mock 6e, 6f)
+/// Tab opens the inventory grid (hub/inventory.rs) while no console button is bound to it
+fn grid_key_free() -> bool {
+    zakuro::extra_free(zakuro::ExtraInput::Key(zakuro::KeyCode::Tab))
+}
+
+/// the pause's list (mock 6e, 6f); w/o Help since 2026-12-20: help opens in play, not in the pause
 fn pause_actions(scheme: Scheme) -> Vec<(Prompt, &'static str)> {
-    vec![(menu_prompt("A", scheme), "Select"), (help_prompt(scheme), "Help"), (menu_prompt("B", scheme), "Resume")]
+    vec![(menu_prompt("A", scheme), "Select"), (menu_prompt("B", scheme), "Resume")]
 }
 
 pub(super) fn help_prompt(scheme: Scheme) -> Prompt {
@@ -240,12 +266,19 @@ const GAP_LEAST: f32 = 36.0;
 /// left and right of the rows, together
 const SIDES: f32 = 72.0;
 
-fn draw(canvas: &Canvas, textures: &Textures, label: &dyn Fn(&'static str) -> String, [px, py, pw, ph]: [f32; 4], shows: Shows, scheme: Scheme) {
+fn draw(canvas: &Canvas, textures: &Textures, label: &dyn Fn(&'static str) -> String, [px, py, pw, ph]: [f32; 4], shows: Shows, inventory: bool, scheme: Scheme) {
     let cx = px + pw / 2.0;
     canvas.text(&textures.opt, if shows.keyboard { "KEYBOARD AND MOUSE" } else { "CONTROLLER" }, cx, 28.0, 4.0, rgba(ACCENT, 1.0), Align::Center, true, false);
     canvas.text(&textures.eng, &label(TYPES[shows.control_type.min(3) as usize]), px + pw - 145.0, py + 12.0, 4.0, rgba(WHITE, 1.0), Align::Center, true, false);
     let columns = rows(shows);
-    let lit = lit(&columns, shows.keyboard);
+    let mut lit = lit(&columns, shows.keyboard);
+    // the bar's keys are the mission's too: F1 (Back, it opens help) and Tab (Inventory)
+    if shows.keyboard {
+        lit.push("F1".to_owned());
+    }
+    if shows.keyboard && inventory {
+        lit.push("Tab".to_owned());
+    }
     let on = |name: &str| lit.iter().any(|lit| lit == name);
     if shows.keyboard {
         let x = cx - 569.0;
@@ -629,8 +662,10 @@ mod tests {
         // a press while it fades out is nothing
         assert_eq!(help.step(closed + SCREEN_FADE / 2, Some(Place::Play), true, false), None);
         let later = closed + 2 * SCREEN_FADE;
-        assert_eq!(help.step(later, Some(Place::Paused), true, false), Some(SOUND_OPEN));
-        assert_eq!(help.step(later, Some(Place::Paused), true, false), Some(SOUND_CLOSE), "the key that opened it closes it");
+        assert_eq!(help.step(later, Some(Place::Paused), true, false), None, "not over the pause");
+        assert_eq!(help.step(later, Some(Place::Play), true, false), Some(SOUND_OPEN));
+        assert_eq!(help.step(later, Some(Place::Play), true, false), Some(SOUND_CLOSE), "the key that opened it closes it");
+        assert!(pause_actions(Scheme::Keyboard).iter().all(|(_, label)| *label != "Help"));
     }
 
     #[test]
@@ -653,7 +688,7 @@ mod tests {
             for row in details_rows(shows.control_type, shows.keyboard) {
                 assert!(row.0 == "Aim" || all.contains(&row), "{shows:?} {row:?}");
             }
-            for label in ["Aim", "Quick Turn", "Action", "Pause", "Help"] {
+            for label in ["Aim", "Quick Turn", "Action", "Pause", if shows.keyboard { "Inventory" } else { "Help" }] {
                 assert_eq!(all.iter().filter(|row| row.0 == label).count(), 1, "{shows:?} {label}");
             }
             for label in ["Change Weapon", "Use Herb"] {
@@ -671,6 +706,28 @@ mod tests {
             }
         }
         assert!((PANEL_H - ROWS_AT - 14.0) / 8.0 >= 64.0);
+    }
+
+    /// mock 14: Inventory is the bar's, over a mission in play on the keyboard only, Back last
+    #[test]
+    fn the_bar_has_tab_only_where_it_opens_the_grid() {
+        let labels = |keyboard, inventory| actions(keyboard, inventory).into_iter().map(|(_, label)| label).collect::<Vec<_>>();
+        assert_eq!(labels(true, true), ["Inventory", "Back"]);
+        assert_eq!(labels(true, false), ["Back"]);
+        assert_eq!(labels(false, true), ["Back"]);
+        // the keyboard's Inventory row is where Help's was, the last on the right; no Help row there
+        for shows in ALL {
+            let right = &rows(shows)[1];
+            assert_eq!(right.last().unwrap().0, if shows.keyboard { "Inventory" } else { "Help" }, "{shows:?}");
+            assert!(!rows(shows).iter().flatten().any(|row| row.0 == if shows.keyboard { "Help" } else { "Inventory" }), "{shows:?}");
+        }
+        // TYPE A on the keyboard: walk while aiming in the left column, with Strafe
+        let a: Vec<_> = rows(Shows { keyboard: true, control_type: 0 })[0].iter().map(|row| row.0).collect();
+        assert!(a.contains(&"contoroller_settings_menu_04_07") && a.contains(&"contoroller_settings_menu_04_06"), "{a:?}");
+        let turn = |keyboard, control_type| rows(Shows { keyboard, control_type })[0].iter().find(|row| row.0 == "Quick Turn").unwrap().1.clone();
+        assert_eq!(turn(true, 0), vec![Glyph::Button("Circle pad down"), Glyph::Button("Circle pad down")]);
+        assert_eq!(turn(false, 0)[2], Glyph::Button("B"));
+        assert_eq!(turn(true, 1)[2], Glyph::Button("B"));
     }
 
     #[test]

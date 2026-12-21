@@ -28,6 +28,12 @@ Older decisions and how they were built: `PORT_ROADMAP.md`, M7.
 | 2026-12-20 | Keyboard and mouse first; the controller (Y opens and closes it) once that is settled |
 | 2026-12-20 | "Make it reload without aiming": R alone reloads (TYPE A, keyboard) |
 | 2026-12-20 | "Make it so I can pick items or interact with E, I DON'T want to shoot with E" |
+| 2026-12-20 | TYPE A, keyboard: "move with just WASD" while aiming, "and remove the lock so that I can still aim with the mouse" |
+| 2026-12-20 | "Free Shift if it's not needed anymore": it is, Shift (L) strafes when not aiming, so it stays |
+| 2026-12-20 | Help: Inventory leaves the columns for the bar, "[Tab] Inventory" over a mission in play only (mock 14) |
+| 2026-12-20 | "Don't show F1 while in pause. Only in gameplay.": no help over the pause, no Help in its bar; title and hub not decided |
+| 2026-12-20 | Help's keyboard pages: "Inventory Tab" replaces the "Help F1" row (F1 is in the bar); controller pages keep Help |
+| 2026-12-20 | TYPE A, keyboard: "Press S twice instead" of S + R for the quick turn |
 | 2026-12-20 | "Instead of Enter, I want to select items with E" (in the grid) |
 | 2026-12-20 | "Make Q heal instead. And the taunt move it to T for now." In the grid neither heals |
 | 2026-12-20 | The skills leave the HUD (the grid has them); "F1 Help" takes their place, level with the score |
@@ -136,7 +142,7 @@ As built, each row checked in the game (2026-12-19). Keyboard and mouse defaults
 | Row | TYPE A, B, D | TYPE C |
 |---|---|---|
 | Walk, Rotate, Run, Strafe, Aim, Shoot, Reload | as Details says for the type | as Details says; Reload is 4 / D-pad left |
-| Quick Turn | S + R / left stick down + A | 1 / D-pad up |
+| Quick Turn | S + R / left stick down + A; TYPE A on the keyboard S twice (2026-12-20) | 1 / D-pad up |
 | Change Weapon | 1, 3 / D-pad up, down | the wheel / LT, RT (the port's own) |
 | Signals | T + 1-4 / Y + D-pad | 3 + Q, R, T, left mouse / D-pad down + face buttons |
 | Action (pick up) | E (the port's own, never a shot) / X: the shoot button, not aiming | E / RB: the same rule |
@@ -158,13 +164,13 @@ As built, each row checked in the game (2026-12-19). Keyboard and mouse defaults
 |---|---|
 | Title: PRESS START, NEW GAME / CONTINUE, the list | yes |
 | Hub main menu | yes |
-| PAUSED list | yes |
+| PAUSED list | no (yes until 2026-12-20: "Don't show F1 while in pause. Only in gameplay.") |
 | Mission in play | yes |
 | Hub sub-screens, OPTIONS, any question | no: their own bar or Details shows their keys |
 | Loading, movies, "Continue?", results, notices | no |
 
 - The actions bar shows "Help" before Back / Quit exactly where it works. The pause is still the game's own and has no bar, so
-  a small one with Help goes with it. In play no key is shown, as today.
+  a small one goes with it: Select and Resume (Help left it on 2026-12-20, when help stopped opening over the pause). In play no key is shown, as today.
 - **Closing:** F1, View, Esc, Backspace or Xbox B. That press does nothing else. In a mission Xbox B is the 3DS A button, so
   closing must not also do an action.
 - It fades in and out over 0.2 s, with the game's sounds, over the dimmed screen. The menu behind takes no input and keeps
@@ -205,7 +211,12 @@ grenades and the herb only on its touch screen; the grid is ours, not the touch 
 - **Tab** is zakuro's hold-to-fast-forward when no console button is on it. In a mission in play it is the grid's now; in
   menus, the pause and loading it is still fast forward. If a player binds a 3DS button to Tab, that binding wins and the
   grid has no key (none of the defaults or the user's settings use Tab, 2026-12-20).
-- Help lists "Inventory Tab" level with Help (keyboard only). Details does not: its nine rows are full in TYPE C.
+- Help shows "[Tab] Inventory" in its bar, before "[F1][Esc] Back", only when it is open over a mission in play on the
+  keyboard (and no console button is on Tab); there Tab closes help and opens the grid, and Tab is lit on the keyboard
+  drawing. Over the title and the hub there is no Tab entry and Tab does what it did (mock 14, approved
+  2026-12-20; it was a row in the left column before). On the keyboard pages of every type the last row on the right
+  is "Inventory Tab", where "Help F1" was (the user, 2026-12-20); F1 stays lit on the drawing, it is in the bar.
+  The controller pages keep "Help View". Details does not list it: its nine rows are full in TYPE C.
 
 ## Keyboard in missions (2026-12-20)
 
@@ -217,7 +228,8 @@ Built after the user's hand test of the grid. Keyboard only; the controller is t
 | Q | the 3DS X: signals (Q + 1-4), and the taunt alone | the 3DS A: use the herb (TYPE A, B, D; in TYPE C the A button turns the player right) |
 | T | C-stick up (the game never reads it) | the 3DS X: signals (T + 1-4) and the taunt |
 | Y | nothing | C-stick up (never read) |
-| R | the 3DS B: reload only while aiming (R held + R key); S + R quick turn | the same, and in TYPE A R alone reloads (overrides/keyboard.c) |
+| R | the 3DS B: reload only while aiming (R held + R key); S + R quick turn | the same, and in TYPE A R alone reloads, S + R too (overrides/keyboard.c) |
+| S S | | TYPE A: quick turn (S pressed twice), instead of S + R |
 
 - **How R reloads:** the game asks "reload pressed?" (sGamePad 0x6F9B68) also outside aiming, from the upper body's
   waiting and running states (Upper::WaitState 0x56E7B8, FullMoveWaitState 0x56C64C, after checking the weapon can be
@@ -231,6 +243,29 @@ Built after the user's hand test of the grid. Keyboard only; the controller is t
   X Q to T, A E to Q, each only while still on its old key and only if no other button is on the new one.
 - Mission keys never act in menus: Q stays the menus' page key and CHARACTER SELECT's profile, E MEDAL's next page.
 - Help, Details (TYPE A keyboard: Reload "R"), README and the grid's bar follow.
+- **Quick turn on S twice (TYPE A, keyboard, 2026-12-20):** the game turns when sGamePad 0x6F8934 says "circle pad down
+  held + B pressed" (its one caller, WaitUpperUseState 0x564F24). overrides/keyboard.c answers it instead: yes once after
+  S is pressed, let go within 0.25 s, and pressed again within 0.30 s of letting go; not while aiming, under help, the
+  grid or menus; never for S + R, which now reloads like R alone. A long hold then a tap is no turn, nor a third tap
+  right after a turn. Help's Quick Turn row shows "S S" (the key the circle pad's down is on, twice). Details has no
+  Quick Turn row (the game's rows), so it is unchanged.
+
+## Walking while aiming, TYPE A on the keyboard (2026-12-20)
+
+The user, after trying TYPE A: Shift + W A S D walked while aiming but the mouse didn't aim; walk with W A S D alone
+and keep the mouse aiming.
+
+- **The game's TYPE A:** while R is held the circle pad aims; R + L + circle pad walks while aiming, the aim held
+  still (getAimVector gives nothing while L is held, 0x6E0748). L + circle pad without R strafes.
+- **Now (keyboard and mouse used last, TYPE A only):** while the right button aims and W A S D are held, zakuro adds L
+  (`zakuro_move_adds`, named by overrides/keyboard.c each frame in play), so it is the game's own walk while aiming; and
+  aim.c lets the mouse's motion thru with L held in TYPE A on the keyboard. W A S D never aim any more while the
+  right button is held (the mouse does). Shooting while walking is the game's, as with Shift.
+- **Shift stays:** without aiming, L + circle pad is TYPE A's strafe, which nothing else does. Shift + W A S D while
+  aiming does the same as W A S D alone.
+- TYPE B, C, D and the controller are unchanged. Details and help, TYPE A on the keyboard: a "Move While Aiming
+  R + W A S D" row after Strafe. To make room in help's left column, Inventory moved to help's bar (mock 14, the user
+  chose it over smaller rows).
 
 ## Help prompt in a mission
 
@@ -249,7 +284,7 @@ Only the changes; every other key stays.
 | Mission (2026-12-20) | Tab fast forward | Tab inventory grid; Tab and Esc close it |
 | Mission (2026-12-20) | E herb, Q signals, R reload only aiming | Q herb, T signals, E Action, R reload (TYPE A) |
 | Grid (2026-12-20) | Enter, Space, click choose | E, click choose |
-| PAUSED | Esc / B resume | the same, and F1 / View help |
+| PAUSED | Esc / B resume | the same (F1 / View help until 2026-12-20, now nothing) |
 | MEDAL | Z / C, LB / RB page | Q / E, LB / RB page |
 | Title, hub main menu | F1 freezes | F1 / View help |
 | MISSION SELECT, CHARACTER SELECT, OPTIONS | | no change |

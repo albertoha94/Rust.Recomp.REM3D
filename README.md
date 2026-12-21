@@ -134,7 +134,7 @@ are yours only. The same goes for saves, textures and dumps.
 
 Keyboard and mouse defaults, all rebindable in **F2** → **Settings** → controls. In missions, the
 help screen (**F1**, or **View** on an Xbox controller) shows what each one does in your control type, with your
-own bindings. It opens from the title, the main menu, the pause and in a mission, which goes on behind it.
+own bindings. It opens from the title, the main menu and in a mission, which goes on behind it (not from the pause).
 
 | 3DS button | Keyboard / mouse | Xbox controller |
 |---|---|---|
@@ -142,9 +142,9 @@ own bindings. It opens from the title, the main menu, the pause and in a mission
 | R (ready weapon, hold) | right mouse | RB |
 | Y (shoot; while not aiming, Action) | left mouse | X |
 | A (use herb) | Q | B |
-| B (reload, quick turn with S) | R | A |
+| B (reload; quick turn with S, but S twice in TYPE A on the keyboard) | R | A |
 | X (signals: hold with 1-4) | T | Y |
-| L | Left Shift | LB |
+| L (strafe with the circle pad) | Left Shift | LB |
 | D-pad up / right / down / left | 1 / 2 / 3 / 4 | D-pad |
 | ZL / ZR (the game doesn't use them) | Z / C | LT / RT |
 | Previous / next weapon, only in TYPE C | mouse wheel up / down | LT / RT |
@@ -158,7 +158,8 @@ own bindings. It opens from the title, the main menu, the pause and in a mission
 The 3DS game's TYPE C changes weapons and uses the herb only on the touch screen, so the port gives it those two rows
 of its own. They can't be moved, but if you bind one of them to another button, your binding wins.
 **E** is the game's Action (the shoot button while not aiming: Y, or R in TYPE C) and never shoots: it does nothing
-while you aim. In TYPE A, **R** alone reloads, aiming or not (on the keyboard; S + R is still the quick turn).
+while you aim. In TYPE A, **R** alone reloads, aiming or not (on the keyboard; S + R too), **S** pressed twice is the quick turn, and
+W A S D walk while the right mouse button aims, the mouse still aiming (Left Shift + W A S D is the strafe when not aiming).
 Settings saved before 2026-12-20 move the herb from E to Q and the signals from Q to T by themselves, unless you had
 put another button on Q or T.
 
@@ -168,7 +169,7 @@ In CHARACTER SELECT, **Z** / **C** / **F** / **Q** (Xbox **LB** / **RB** / **X**
 In MEDAL, **Q** / **E** (Xbox **LB** / **RB**) turn the pages.
 In a mission, **Tab** opens the inventory: W A S D, the arrows or the mouse choose, **E** or a click puts
 a weapon or a grenade in hand or uses the herb, **Tab** or **Esc** closes it. Under it the game takes no keys. The mission goes on meanwhile. Tab is
-zakuro's hold-to-fast-forward everywhere else, as before.
+zakuro's hold-to-fast-forward everywhere else, as before. Tab also goes from the help screen to the inventory in a mission.
 
 ## Options for testing
 

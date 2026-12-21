@@ -30,6 +30,8 @@ const SLOT_ANSWER: usize = 79;
 /// to overrides/keyboard.c: KEYBOARD, the keyboard and mouse used last (R alone reloads then)
 const SLOT_FLAGS: usize = 80;
 const KEYBOARD: u32 = 1;
+/// the help screen is up or fading (overrides/keyboard.c: no quick turn under it)
+const HELP_UP: u32 = 2;
 const READY: u32 = 1;
 const ACTS: u32 = 2;
 const PLAY: u32 = 0x0100_0000;
@@ -298,10 +300,11 @@ impl Inventory {
     }
 
     /// takes its keys and the mouse (at: in the 16:9 canvas' units), and asks the game for picks;
-    /// help: the help screen is up, so Tab does nothing
-    pub(super) fn update(&mut self, ctx: &egui::Context, now: Instant, canvas: &Canvas, mouse: Mouse, scheme: Scheme, help: bool) {
+    /// help: the help screen is up, so Tab does nothing unless tab_opens (help over a mission in play,
+    /// which Tab leaves for the grid, mock 14)
+    pub(super) fn update(&mut self, ctx: &egui::Context, now: Instant, canvas: &Canvas, mouse: Mouse, scheme: Scheme, help: bool, tab_opens: bool) {
         let pack = Pack::read();
-        zakuro::set_frontend_value(SLOT_FLAGS, if scheme == Scheme::Keyboard { KEYBOARD } else { 0 });
+        zakuro::set_frontend_value(SLOT_FLAGS, if scheme == Scheme::Keyboard { KEYBOARD } else { 0 } | if help { HELP_UP } else { 0 });
         let (toggle, close) = zakuro::take_grid_presses();
         let can = pack.ready && pack.play && pack.acts;
         self.prompt(now, &pack, help, scheme);
@@ -315,7 +318,7 @@ impl Inventory {
             } else {
                 self.input(ctx, now, canvas, mouse);
             }
-        } else if toggle && can && !help && self.fade.opacity(now) == 0.0 {
+        } else if toggle && can && (!help || tab_opens) && self.fade.opacity(now) == 0.0 {
             self.pack = pack;
             self.up = true;
             self.fade.set(now, true);

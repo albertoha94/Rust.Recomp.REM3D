@@ -279,9 +279,14 @@ impl TitleMenu {
         };
         let scheme = zakuro::input_scheme();
         // a menu under the help screen takes no mouse, and none's presses; F1 does nothing over
-        // the inventory, nor Tab over help
+        // the inventory, nor Tab over help, except over a mission in play
         self.helped = self.help.update(now, place, scheme, self.hub.inventory_shown(now));
-        self.hub.inventory_update(ctx, now, &Canvas::new(ctx), mouse, scheme, self.help.shown(now));
+        // over a mission in play Tab leaves help for the grid (mock 14)
+        let over_play = self.help.up_over_play();
+        self.hub.inventory_update(ctx, now, &Canvas::new(ctx), mouse, scheme, self.help.shown(now), over_play);
+        if over_play && self.hub.inventory_shown(now) {
+            self.help.leave_for_grid(now);
+        }
         if self.helped {
             self.last_used.mouse(now, mouse, None);
             zakuro::take_menu_presses();

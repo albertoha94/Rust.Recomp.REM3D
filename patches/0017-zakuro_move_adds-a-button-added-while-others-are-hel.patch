@@ -1,0 +1,59 @@
+From 48852a395743fd48816e46a28f02c4e33c5fd8ac Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Sun, 20 Dec 2026 21:23:07 -0600
+Subject: [PATCH] zakuro_move_adds: a button added while others are held and
+ the pad moves
+
+For a recompiled game's C patches, once a game frame: while all the
+console buttons `when` are held and the circle pad is off its centre,
+the game also gets `adds`. RE:M3D uses it for TYPE A's walk while
+aiming on the keyboard (L while R is held and WASD move).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro/src/lib.rs | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index c748a73..754f379 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -2029,6 +2029,16 @@ impl App {
+                         input.buttons |= buttons;
+                     }
+                 }
++                // a button a front end's game adds while others are held and the circle pad is moved
++                // (RE:M3D TYPE A: L while the right mouse button aims, so the keys walk while it aims)
++                {
++                    let named = MOVE_ADDS.load(std::sync::atomic::Ordering::Relaxed);
++                    let adds = zakuro_core::services::hid::PadState::from_bits_truncate(named & 0xFFFF);
++                    let when = zakuro_core::services::hid::PadState::from_bits_truncate(named >> 16);
++                    if !adds.is_empty() && !when.is_empty() && input.buttons.contains(when) && input.circle_x.hypot(input.circle_y) > 0.25 {
++                        input.buttons |= adds;
++                    }
++                }
+                 // under a front end's screen over play, the game takes Start alone (it pauses)
+                 if grid_up() {
+                     let start = input.buttons & zakuro_core::services::hid::PadState::START;
+@@ -2904,6 +2914,18 @@ pub extern "C" fn zakuro_action_button(buttons: u32, blocked_by: u32) {
+     ACTION_BUTTONS.store((buttons & 0xFFFF) | (blocked_by & 0xFFFF) << 16, std::sync::atomic::Ordering::Relaxed);
+ }
+ 
++/// the console buttons the game gets too (low 16 bits) while those in the high 16 are held and the
++/// circle pad is moved, see zakuro_move_adds
++static MOVE_ADDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
++/// for a recompiled game's own C patches, once a game frame: while all the console buttons `when`
++/// are held and the circle pad is off its centre, the game also gets `adds` (PadState bits); none:
++/// nothing is added
++#[no_mangle]
++pub extern "C" fn zakuro_move_adds(adds: u32, when: u32) {
++    MOVE_ADDS.store((adds & 0xFFFF) | (when & 0xFFFF) << 16, std::sync::atomic::Ordering::Relaxed);
++}
++
+ /// a front end's own screen over the game in play is up (Frontend::grid), see set_grid_up
+ static GRID_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+ /// HELP_TOGGLE (Tab) and HELP_CLOSE (Escape) for it since the last take_grid_presses
+-- 
+2.35.1.windows.2
+

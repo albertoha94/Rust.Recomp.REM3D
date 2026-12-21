@@ -17,7 +17,8 @@
  *
  * getAimVector gives mAimAnalog only while the game aims, else nothing:
  *   TYPE A, B, D: R held (sPad +0x8C 0x200) and L not (0x100; L + circle pad
- *                 strafes, or moves while aiming), see 0x6E0748;
+ *                 strafes, or moves while aiming), see 0x6E0748; the mouse
+ *                 aims in TYPE A on the keyboard with L held too, see keyboard.c;
  *   TYPE C:       always (the face buttons turn the player too), and the game
  *                 aims while L is held.
  * This override is that function again, adding the mouse's motion when the
@@ -58,6 +59,9 @@ void hud_pieces_frame(void);            /* single_screen.c */
 void pause_frame(Context *ctx);         /* menus.c */
 int hub_is_up(void);                    /* menus.c */
 void type_c_frame(Context *ctx, int in_play); /* type_c.c */
+uint32_t zakuro_frontend_get(uint32_t slot);
+#define SLOT_INV_FLAGS 80 /* the launcher's: INV_KEYBOARD, the keyboard and mouse used last */
+#define INV_KEYBOARD 1u
 void inventory_frame(Context *ctx, int play, int pages, unsigned acts); /* inventory.c */
 void keyboard_frame(Context *ctx, int in_play); /* keyboard.c */
 
@@ -131,7 +135,9 @@ static void aim_vector(Context *ctx, uint32_t which) {
         int gives = 0;   /* the game's aim goes thru */
         int aiming = 0;  /* and the game aims: the mouse's too */
         switch (type) {
-        case 0: case 1: case 3: gives = aiming = aim && !strafe; break;
+        /* TYPE A on the keyboard: L walks while the right button aims (keyboard.c), the mouse still aims */
+        case 0: gives = aim && !strafe; aiming = aim && (!strafe || (zakuro_frontend_get(SLOT_INV_FLAGS) & INV_KEYBOARD)); break;
+        case 1: case 3: gives = aiming = aim && !strafe; break;
         case 2: gives = 1; aiming = aim; break;
         default: break;
         }
