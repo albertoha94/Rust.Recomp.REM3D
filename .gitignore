@@ -18,5 +18,6 @@ zakuro/
 __pycache__/
 *.log
 
-# the launcher's build output
+# the launcher's and the setup's build output (the release's goes to build/release)
 launcher/target/
+setup/target/

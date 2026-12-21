@@ -1,0 +1,161 @@
+<#
+Makes the Windows release zip, build\release\Rust.Recomp.REM3D-v<version>-windows-x64.zip.
+
+The zip holds nothing of the game: no game file, no data, no code made from it, no icon. Its
+rem3d-setup.exe makes all of that on the player's PC from their own copy (setup\src\main.rs), and
+its rem3d.exe (launcher\, feature dll) loads the code the setup compiled. This script refuses a
+file that isn't on its list.
+
+  .\package.ps1 [-LlvmMingw <llvm-mingw folder>]
+
+Needs what build.ps1 needs, a dev build made with .\build.ps1 -Recompile (port\code: the
+compiler's trimmed headers and libraries are those its C uses), Python 3 (.venv) and an
+llvm-mingw (UCRT, x86_64 host: https://github.com/mstorsjo/llvm-mingw/releases), whose clang and
+lld go into the zip, trimmed (tools\release\trim-llvm-mingw.py). Its folder: -LlvmMingw, else
+%LLVM_MINGW%.
+#>
+param(
+    [string]$LlvmMingw = $env:LLVM_MINGW
+)
+$ErrorActionPreference = 'Stop'
+$root = $PSScriptRoot
+
+function Invoke-Step([string]$what, [scriptblock]$run) {
+    Write-Host "== $what" -ForegroundColor Cyan
+    # cargo reports on stderr, which Windows PowerShell takes for an error when the output is redirected
+    $ErrorActionPreference = 'Continue'
+    & $run
+    $ErrorActionPreference = 'Stop'
+    if ($LASTEXITCODE -ne 0) { throw "$what failed (exit $LASTEXITCODE)" }
+}
+
+function Get-Version([string]$manifest) {
+    $m = Select-String -LiteralPath $manifest -Pattern '^version = "(.+)"' | Select-Object -First 1
+    if (-not $m) { throw "no version in $manifest" }
+    $m.Matches[0].Groups[1].Value
+}
+
+$version = Get-Version "$root\launcher\Cargo.toml"
+$setupVersion = Get-Version "$root\setup\Cargo.toml"
+if ($version -ne $setupVersion) {
+    throw "launcher\Cargo.toml is $version, setup\Cargo.toml ${setupVersion}: rem3d.exe starts only on a game its own version's setup made, keep them the same"
+}
+if (-not $LlvmMingw -or -not (Test-Path -LiteralPath "$LlvmMingw\bin\clang-target-wrapper.exe")) {
+    throw "no llvm-mingw folder: pass -LlvmMingw <folder> or set LLVM_MINGW (https://github.com/mstorsjo/llvm-mingw/releases, a ucrt-x86_64 zip)"
+}
+if (-not (Test-Path -LiteralPath "$root\port\code\entries.c")) {
+    throw "no port\code: run .\build.ps1 -Recompile first (the compiler is trimmed to what its C uses)"
+}
+$python = "$root\.venv\Scripts\python.exe"
+if (-not (Test-Path -LiteralPath $python)) { $python = 'python' }
+
+$name = "Rust.Recomp.REM3D-v$version"
+$out = "$root\build\release"
+$stage = "$out\$name"
+$zip = "$out\$name-windows-x64.zip"
+New-Item -ItemType Directory -Force $out | Out-Null
+
+# 1. the programs: rem3d.exe without the game linked in, and the setup
+Push-Location -LiteralPath "$root\launcher"
+try { Invoke-Step 'build rem3d.exe (feature dll)' { cargo build --release --features dll --target-dir "$out\target" } } finally { Pop-Location }
+Push-Location -LiteralPath "$root\setup"
+try { Invoke-Step 'build rem3d-setup.exe' { cargo build --release --target-dir "$out\target" } } finally { Pop-Location }
+$exe = "$out\target\release\rem3d.exe"
+$setup = "$out\target\release\rem3d-setup.exe"
+
+# 2. what rem3d_game.dll links against: rem3d.exe's exports, as an import library
+$readobj = "$LlvmMingw\bin\llvm-readobj.exe"
+$exports = (& $readobj --coff-exports $exe) | Select-String -Pattern '^\s*Name: (\w+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }
+if (-not ($exports -contains 'zakuro_frontend_get')) { throw "rem3d.exe exports no zakuro_* functions: was it built with --features dll?" }
+$link = "$out\link"
+New-Item -ItemType Directory -Force $link | Out-Null
+Set-Content -Encoding ascii -LiteralPath "$link\rem3d.def" (@('LIBRARY rem3d.exe', 'EXPORTS') + $exports)
+Invoke-Step 'make link\librem3d.a' { & "$LlvmMingw\bin\llvm-dlltool.exe" -m i386:x86-64 -d "$link\rem3d.def" -l "$link\librem3d.a" }
+
+# 3. the compiler, trimmed
+Invoke-Step 'trim llvm-mingw' { & $python -I "$root\tools\release\trim-llvm-mingw.py" $LlvmMingw "$root\port\code" "$link\librem3d.a" "$out\clang" }
+
+# 4. the folder that becomes the zip
+if (Test-Path -LiteralPath $stage) { Remove-Item -Recurse -Force -LiteralPath $stage }
+New-Item -ItemType Directory -Force "$stage\overrides", "$stage\link" | Out-Null
+Copy-Item -LiteralPath $exe, $setup -Destination $stage
+Copy-Item -LiteralPath "$root\README.md", "$root\LICENSE" -Destination $stage
+# RecompLauncher's file (its Easy Setup runs rem3d-setup.exe, then rem3d.exe)
+Copy-Item -LiteralPath "$root\tools\release\recomplauncher.json" -Destination $stage
+Copy-Item -LiteralPath "$link\librem3d.a" -Destination "$stage\link"
+Copy-Item -Path "$root\overrides\*.c" -Destination "$stage\overrides"
+Copy-Item -Recurse -LiteralPath "$out\clang" -Destination "$stage\clang"
+$llvmVersion = [regex]::Match(((& "$out\clang\bin\clang.exe" --version) -join ' '), 'clang version ([\d.]+)').Groups[1].Value
+# the fonts egui builds into rem3d.exe come with licences of their own (OFL, Ubuntu Font Licence, ...)
+$ErrorActionPreference = 'Continue'
+$fonts = cargo metadata --offline --format-version 1 --features dll --manifest-path "$root\launcher\Cargo.toml" 2>$null |
+    & $python -I -c "import json,sys; p=[p for p in json.load(sys.stdin)['packages'] if p['name']=='epaint_default_fonts'][0]; print(p['version']); print(p['manifest_path'])"
+$ErrorActionPreference = 'Stop'
+if ($fonts.Count -ne 2) { throw 'epaint_default_fonts not found in the launcher''s dependencies' }
+$fonts = [pscustomobject]@{ version = $fonts[0]; manifest_path = $fonts[1] }
+New-Item -ItemType Directory -Force "$stage\licenses\egui-fonts" | Out-Null
+Copy-Item -Path (Join-Path (Split-Path $fonts.manifest_path) 'fonts\*.txt') -Destination "$stage\licenses\egui-fonts"
+@"
+Third-party software in this release
+=====================================
+
+Rust.Recomp.REM3D itself: MIT (LICENSE). Source: https://github.com/albertoha94/Rust.Recomp.REM3D
+(overrides\*.c is the port's own C, compiled into the game by the setup.)
+
+No part of Resident Evil: The Mercenaries 3D is included. The game belongs to Capcom;
+rem3d-setup.exe recompiles it on your PC from your own copy, into the game\ folder.
+
+clang\            LLVM $llvmVersion clang and lld from llvm-mingw (https://github.com/mstorsjo/llvm-mingw),
+                  Apache-2.0 with LLVM exceptions (clang\LICENSE.TXT), with the MinGW-w64
+                  headers and runtime libraries (clang\licenses-mingw-w64\).
+rem3d-setup.exe   includes 3dsrecomp (https://github.com/fearkov/3dsrecomp, MIT), the
+                  recompiler, and Rust crates (sha2, rfd and their dependencies; MIT and/or
+                  Apache-2.0).
+rem3d.exe         includes zakuro (https://github.com/fearkov/zakuro, MIT), with this port's
+                  changes (patches\ in the repository), and the Rust crates listed in the
+                  repository's Cargo.lock files, under their own licences (MIT, Apache-2.0,
+                  zlib, BSD, ISC and similar permissive licences), among them:
+                  - symphonia (MPL-2.0, unmodified; source: https://github.com/pdeljanov/Symphonia)
+                  - egui's built-in fonts, $($fonts.version): Ubuntu Light (Ubuntu Font Licence 1.0),
+                    Noto Emoji (SIL OFL 1.1), Hack (MIT/Bitstream Vera) and emoji-icon-font (MIT);
+                    licences in licenses\egui-fonts\.
+link\librem3d.a   the list of functions rem3d.exe gives the game's code (made from rem3d.exe).
+
+The MIT licence of 3dsrecomp and zakuro:
+
+$(Get-Content -Raw -LiteralPath "$root\zakuro\LICENSE")
+"@ | Set-Content -Encoding utf8 -LiteralPath "$stage\THIRD-PARTY.txt"
+
+# 5. nothing but what's on the list (nothing of the game can slip in)
+$allowed = @(
+    '^rem3d\.exe$', '^rem3d-setup\.exe$', '^README\.md$', '^LICENSE$', '^THIRD-PARTY\.txt$', '^recomplauncher\.json$',
+    '^link\\librem3d\.a$', '^overrides\\[a-z_]+\.c$', '^licenses\\egui-fonts\\[\w.-]+\.txt$',
+    '^clang\\LICENSE\.TXT$', '^clang\\licenses-mingw-w64\\COPYING[\w.-]*$',
+    '^clang\\bin\\[\w.+-]+\.(exe|dll|cfg)$',
+    '^clang\\include\\[\w\\/.+-]+\.(h|inl)$', '^clang\\x86_64-w64-mingw32\\(include\\[\w\\/.+-]+\.(h|inl)|lib\\[\w.+-]+\.(a|o))$',
+    '^clang\\lib\\clang\\\d+\\(include\\[\w\\/.+-]+\.(h|inl)|lib\\windows\\[\w.+-]+\.a)$'
+)
+$files = Get-ChildItem -Recurse -File -LiteralPath $stage | ForEach-Object { $_.FullName.Substring($stage.Length + 1) }
+$strays = $files | Where-Object { $path = $_; -not ($allowed | Where-Object { $path -match $_ }) }
+if ($strays) { throw "not on the list of what a release may hold:`n  $($strays -join "`n  ")" }
+$tracked = git -C $root ls-files overrides
+foreach ($overrideFile in Get-ChildItem -LiteralPath "$stage\overrides") {
+    if ($tracked -notcontains "overrides/$($overrideFile.Name)") { Write-Host "note: overrides\$($overrideFile.Name) isn't in git yet" -ForegroundColor Yellow }
+}
+# the game's code is never linked in, nor its icon: rem3d.exe looks its tables up in game\rem3d_game.dll
+$bytes = [IO.File]::ReadAllBytes("$stage\rem3d.exe")
+$text = [Text.Encoding]::ASCII.GetString($bytes)
+if (-not $text.Contains('rem3d_game.dll')) { throw 'rem3d.exe is not the dll build' }
+$resources = (& $readobj --coff-resources "$stage\rem3d.exe") -join "`n"
+if ($resources -match 'ICON') { throw 'rem3d.exe has an icon in it, which would be the game''s' }
+
+# 6. the zip, and its list
+if (Test-Path -LiteralPath $zip) { Remove-Item -Force -LiteralPath $zip }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
+$list = Get-ChildItem -Recurse -File -LiteralPath $stage | Sort-Object FullName | ForEach-Object {
+    '{0,12:N0}  {1}' -f $_.Length, $_.FullName.Substring($stage.Length + 1)
+}
+Set-Content -Encoding utf8 -LiteralPath "$out\$name-windows-x64-files.txt" $list
+$size = (Get-Item -LiteralPath $zip).Length
+Write-Host ("made {0} ({1:N1} MB, {2} files; the list: {3})" -f $zip, ($size / 1MB), $files.Count, "$out\$name-windows-x64-files.txt") -ForegroundColor Green

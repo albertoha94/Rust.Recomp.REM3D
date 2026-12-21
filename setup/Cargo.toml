@@ -1,0 +1,19 @@
+# rem3d-setup: the release's setup step, which makes the game on the player's PC from their own copy
+[package]
+name = "rem3d-setup"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "rem3d-setup"
+path = "src/main.rs"
+
+[dependencies]
+# the same 3dsrecomp the dev build's `3dsrecomp port` is (README.md, step 1), as a library
+recomp3ds = { git = "https://github.com/fearkov/3dsrecomp", rev = "d143f2c51834bd89f32c0ac79465f1855d7d6f8e" }
+sha2 = "0.10"
+rfd = { version = "0.17.2", default-features = false }
+
+# a project of its own, whatever directory it sits in
+[workspace]
