@@ -230,6 +230,12 @@ fn window_icon() -> Option<(Vec<u8>, u32, u32)> {
     (icon.len() == 48 * 48 * 4).then_some((icon, 48, 48))
 }
 
+/// what the setup has to have made, the setup's own file
+#[cfg(feature = "dll")]
+#[allow(dead_code)]
+#[path = "../../setup/src/pieces.rs"]
+mod pieces;
+
 /// the release's game code, a DLL the setup made on this PC
 #[cfg(feature = "dll")]
 mod release {
@@ -237,10 +243,7 @@ mod release {
     use std::os::windows::ffi::OsStrExt;
     use std::path::PathBuf;
 
-    use super::{NAME, TITLE_ID};
-
-    /// the setup that made game\ (rem3d-setup.exe writes it last, the same version as this program)
-    const SETUP: &str = concat!("rem3d-setup ", env!("CARGO_PKG_VERSION"));
+    use super::{pieces, NAME, TITLE_ID};
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -249,20 +252,23 @@ mod release {
         fn GetLastError() -> u32;
     }
 
-    fn game_dir() -> Option<PathBuf> {
-        Some(std::env::current_exe().ok()?.parent()?.join("game"))
+    fn root_dir() -> Option<PathBuf> {
+        Some(std::env::current_exe().ok()?.parent()?.to_path_buf())
     }
 
-    /// game\rem3d_game.dll's tables, why not when the setup hasn't made it (or made it for another version)
+    /// game\rem3d_game.dll's tables, why not when the setup hasn't made it, or made it from other
+    /// overrides, exports or tools than this release's (pieces.rs)
     pub fn load() -> Result<zakuro::Linked, String> {
-        let dir = game_dir().ok_or("this program's folder is unknown")?;
+        let root = root_dir().ok_or("this program's folder is unknown")?;
+        let needs = pieces::read(&root)?;
+        let dir = root.join("game");
         let dll = dir.join("rem3d_game.dll");
-        let made = std::fs::read_to_string(dir.join("setup.version")).unwrap_or_default();
-        if !dll.is_file() || made.trim().is_empty() {
-            return Err(format!("{NAME} isn't set up yet."));
+        // the setup writes setup.version last
+        if !dll.is_file() || !dir.join("setup.version").is_file() {
+            return Err(format!("{NAME} isn't set up yet, or its setup didn't finish."));
         }
-        if made.trim() != SETUP {
-            return Err(format!("The game was set up by an older version ({}); it has to be set up again for this one.", made.trim()));
+        if !pieces::romfs_made(&dir) || !pieces::code_made(&dir, &needs.id, false) {
+            return Err("This version of the port needs the setup to run again. It makes only what changed.".to_owned());
         }
         let wide: Vec<u16> = dll.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: a DLL rem3d-setup compiled from 3dsrecomp's C and overrides\, kept loaded for good
@@ -303,7 +309,7 @@ mod release {
         }
         let setup = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("rem3d-setup.exe")));
         let text = format!(
-            "{why}\n\nThe setup recompiles the game on this PC from your own copy of it (a decrypted .cci or .3ds of RE: The Mercenaries 3D, USA, Rev 1). It takes about 10 minutes.\n\nRun the setup now?"
+            "{why}\n\nThe setup recompiles the game on this PC from your own copy of it (a decrypted .cci or .3ds of RE: The Mercenaries 3D, USA, Rev 1). The first time it takes about 10 minutes, after an update usually about a minute.\n\nRun the setup now?"
         );
         let answer = rfd::MessageDialog::new()
             .set_title(NAME)

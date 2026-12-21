@@ -13,11 +13,13 @@ path = "src/main.rs"
 # the release build: the game's code isn't linked in but loaded from game\rem3d_game.dll, which
 # rem3d-setup.exe (setup/) compiles on the player's PC from their own copy of the game; the
 # program then holds nothing of the game (no code, no icon)
-dll = []
+dll = ["dep:sha2"]
 
 [dependencies]
 zakuro = { path = "../zakuro/crates/zakuro" }
 rfd = { version = "0.17.2", default-features = false }
+# only the release's check that game\ holds the code it needs (setup/src/pieces.rs)
+sha2 = { version = "0.10", optional = true }
 
 
 # a project of its own, whatever directory it sits in

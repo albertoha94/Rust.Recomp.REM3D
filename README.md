@@ -78,9 +78,14 @@ keyboard and mouse;** controllers and TYPE B, C and D haven't been tested with i
    The game file has to be a decrypted `.cci` (or `.3ds`) dump of *Resident Evil: The Mercenaries 3D*, **USA,
    Rev 1**, made from your own cartridge; the setup says so if it is another one. It copies the file into the
    `game` folder, takes the game's data files out of it, and recompiles the game's code on your PC with the
-   bundled 3dsrecomp and clang: about 10 minutes, about 3 GB of free disk space, nothing downloaded. Run again, it
-   says the game is set up already (`--force` does it all again).
+   bundled 3dsrecomp and clang: about 10 minutes, about 3 GB of free disk space, nothing downloaded. If it is
+   closed halfway, run it again: it goes on with what is left.
 3. **Play:** start `rem3d.exe`. Without a set-up game it offers to run the setup.
+
+**Updating:** unzip the new version over the old folder, replacing its files, and keep the `game` folder. Start
+`rem3d.exe`: if the new version needs it, it offers to run the setup, which makes only what changed, usually in about a minute.
+Updating from 0.1.0 takes the 10 minutes one last time, because 0.1.0 didn't keep what the setup needs for this.
+`rem3d-setup.exe --force` makes everything again.
 
 Your saves and settings go to `%APPDATA%\REM3D`, so they stay when you delete or replace the release folder. The
 `game` folder holds your game and everything made from it: keep it to yourself.

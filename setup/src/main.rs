@@ -11,11 +11,17 @@
 //!   <the game>.cci        a copy of the player's file, which rem3d.exe runs (theirs can go)
 //!   romfs\                the game's data files, read by the port's file loading and menus
 //!   icon.rgba             the game's 48x48 icon, for the window
-//!   rem3d_game.dll        the game's code, recompiled by 3dsrecomp and compiled with clang
-//!   setup.version         which setup made it, written last: rem3d.exe starts only with it, and
-//!                         a second run with the same version has nothing to do (--force redoes it)
+//!   rem3d_game.dll        the game's code, recompiled by 3dsrecomp and compiled with clang (code.rs)
+//!   objects\              its compiled files, so the next setup compiles only what changed
+//!   setup.version         which setup finished last, written at the very end
 //!   setup.log             what each run did, the last one at the end
-//! The C and object files go to game\build and are deleted at the end. Exit code 0 = done.
+//! The C goes to game\build and is deleted at the end. Exit code 0 = done.
+//!
+//! Each step has a mark of its own, written when it's done, and says itself what it needs, never
+//! by the release's version: a new release redoes only the steps that changed, and a setup cut
+//! short goes on where it was. The copy is compared with the player's file, romfs\.extracted says
+//! how the data files were taken out, code.version which code the DLL is (pieces.rs). rem3d.exe
+//! checks the same marks. --force redoes them all.
 //!
 //! RecompLauncher runs it without a console (tools/release/recomplauncher.json): then it prints
 //! `progress <0..1> <text>` lines, a wrong game file ends with `wrong-input game <reason>`, and it
@@ -23,26 +29,52 @@
 
 use std::io::{BufRead, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use recomp3ds::build::{self, Event};
-use recomp3ds::compile::{self, Compiler};
 use recomp3ds::rom::Title;
 use sha2::Digest;
 
+mod code;
+mod pieces;
+
 const NAME: &str = "RE: The Mercenaries 3D";
 const TITLE_ID: u64 = 0x0004_0000_0003_5900;
-/// the decompressed .code of USA Rev 1, which the overrides' addresses are for (tools/extract.py)
-const CODE_SHA256: &str = "374f6878d5c032c9a40be8cd9d138aab4c47a5a70f5202c0e7afea8457fcea2b";
 const WANTED: &str = "This port needs Resident Evil: The Mercenaries 3D, USA, Rev 1, as a decrypted .cci or .3ds file.";
-/// written last into game\setup.version, and what rem3d.exe of the same release looks for
+/// written last into game\setup.version
 const SETUP: &str = concat!("rem3d-setup ", env!("CARGO_PKG_VERSION"));
 /// what the game's copy is called in game\ (rem3d.exe takes the one whose name says Mercenaries)
 const COPY_NAME: &str = "Resident Evil - The Mercenaries 3D";
-/// room a setup needs: the copy (1 GiB), the data files (0.6), the C and objects while it compiles (0.9)
-const ROOM: u64 = 3 << 30;
+/// room a setup needs beside the game's copy: the data files, and the C (0.4 GB), its objects
+/// (0.25) and the DLL (0.2, twice while an old one is there) while it compiles
+const ROOM_DATA: u64 = 620 << 20;
+const ROOM_CODE: u64 = 1100 << 20;
+
+/// the steps in their order, each with its share of the time a first setup takes, for the progress
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    Copy,
+    Data,
+    Code,
+}
+const SHARES: [(Step, f64); 3] = [(Step::Copy, 1.0), (Step::Data, 1.0), (Step::Code, 48.0)];
+
+/// where part (0 to 1) of a step is in the whole setup
+fn whole(step: Step, part: f64) -> f64 {
+    let all: f64 = SHARES.iter().map(|(_, share)| share).sum();
+    let before: f64 = SHARES.iter().take_while(|(other, _)| *other != step).map(|(_, share)| share).sum();
+    let own = SHARES.iter().find(|(other, _)| *other == step).map_or(0.0, |(_, share)| *share);
+    (before + own * part) / all
+}
+
+/// says what starts now
+fn step(step: Step, part: f64, text: &str) {
+    if stdout_is_console() {
+        say(&format!("{text}..."));
+    } else {
+        say(&format!("progress {:.3} {text}", whole(step, part)));
+    }
+}
 
 /// marks an error about the game file the player gave (RecompLauncher asks for it again)
 const WRONG: &str = "\u{1}wrong-input ";
@@ -91,7 +123,7 @@ fn args() -> Result<Args, String> {
         match arg.to_str() {
             Some("--force") => args.force = true,
             Some("--help" | "-h" | "/?") => {
-                println!("{NAME} setup\n\n  rem3d-setup.exe [<game file>] [--force]\n\n{WANTED}\nWithout a file it looks beside this program, then asks.\n--force sets the game up again even when it is already.");
+                println!("{NAME} setup\n\n  rem3d-setup.exe [<game file>] [--force]\n\n{WANTED}\nWithout a file it looks beside this program, then asks.\nAfter an update only what changed is made again. --force makes everything again.");
                 std::process::exit(0);
             }
             Some(other) if other.starts_with("--") => return Err(format!("unknown option {other} (see --help)")),
@@ -113,21 +145,22 @@ fn run(started: Instant) -> Result<(), String> {
 
     // the release's own pieces
     let clang = root.join("clang").join("bin").join("clang.exe");
-    let overrides = root.join("overrides");
-    let import = root.join("link").join("librem3d.a");
-    for (piece, what) in [(&clang, "clang\\bin\\clang.exe"), (&overrides, "overrides\\"), (&import, "link\\librem3d.a"), (&root.join("rem3d.exe"), "rem3d.exe")] {
+    for (piece, what) in [(&clang, "clang\\bin\\clang.exe"), (&root.join("rem3d.exe"), "rem3d.exe")] {
         if !piece.exists() {
             return Err(format!("{what} is missing from {}. Unzip the whole release again, into a folder of its own.", root.display()));
         }
     }
 
+    let pieces = pieces::read(&root)?;
+
     std::fs::create_dir_all(&out).map_err(|e| format!("could not create {}: {e}", out.display()))?;
+    let _only = only_one(&out)?;
     // each run adds to it, so a later "set up already" keeps what the setup itself said
     *LOG.lock().unwrap() = std::fs::OpenOptions::new().create(true).append(true).open(out.join("setup.log")).ok();
     let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_secs());
     log(&format!("\n== {SETUP}, in {} (Unix time {when})", root.display()));
 
-    let done = set_up(&out);
+    let done = set_up(&out, &pieces);
     let game = match args.game {
         Some(game) => Some(game),
         None if done && !args.force => {
@@ -160,8 +193,14 @@ fn run(started: Instant) -> Result<(), String> {
 
     // a setup cut short is never taken for a finished one
     let _ = std::fs::remove_file(out.join("setup.version"));
+    if args.force {
+        for dir in ["romfs", "objects"] {
+            let _ = std::fs::remove_dir_all(out.join(dir));
+        }
+        let _ = std::fs::remove_file(out.join("code.version"));
+    }
     if let Some(free) = free_space(&out) {
-        let needed = ROOM.saturating_sub(already_there(&out));
+        let needed = needed(&game, &out);
         if free < needed {
             return Err(format!(
                 "there isn't enough free space on the drive of {}: it needs about {:.1} GB, there are {:.1} GB.",
@@ -175,10 +214,14 @@ fn run(started: Instant) -> Result<(), String> {
     // 1. the copy rem3d.exe plays
     let ext = game.extension().and_then(|ext| ext.to_str()).unwrap_or("cci").to_ascii_lowercase();
     let copy = out.join(format!("{COPY_NAME}.{ext}"));
-    if !same_file(&game, &copy) {
-        // only one copy in game\, whatever it's called
+    if same_file(&game, &copy) || same_content(&game, &copy) {
+        say("Game file's copy: there already.");
+    } else {
+        // the data files come from the copy
+        let _ = std::fs::remove_file(out.join("romfs").join(".extracted"));
+        // only one copy in game\, whatever it's called (but never the player's file itself)
         for old in games_in(&out) {
-            if old != copy {
+            if old != copy && !same_file(&old, &game) {
                 let _ = std::fs::remove_file(old);
             }
         }
@@ -189,7 +232,7 @@ fn run(started: Instant) -> Result<(), String> {
 
     // 2. the data files
     let romfs = out.join("romfs");
-    if std::fs::read_to_string(romfs.join(".extracted")).is_ok_and(|made| made.trim() == SETUP) {
+    if pieces::romfs_made(&out) {
         say("Data files: there already.");
     } else {
         extract_romfs(&title, &romfs)?;
@@ -204,7 +247,11 @@ fn run(started: Instant) -> Result<(), String> {
     }
 
     // 4. the code
-    recompile(&copy, &overrides, &clang, &import, &out)?;
+    if pieces::code_made(&out, &pieces.id, true) {
+        say("The game's code: there already.");
+    } else {
+        code::make(&copy, &root, &pieces, &out)?;
+    }
 
     std::fs::write(out.join("setup.version"), SETUP).map_err(|e| format!("could not write game\\setup.version: {e}"))?;
     if !stdout_is_console() {
@@ -220,12 +267,23 @@ fn run(started: Instant) -> Result<(), String> {
     Ok(())
 }
 
-/// is game\ set up by this version
-fn set_up(out: &Path) -> bool {
-    std::fs::read_to_string(out.join("setup.version")).is_ok_and(|made| made.trim() == SETUP)
-        && out.join("rem3d_game.dll").is_file()
-        && out.join("romfs").join(".extracted").is_file()
-        && !games_in(out).is_empty()
+/// does game\ have all this release needs, from a setup that finished
+fn set_up(out: &Path, pieces: &pieces::Pieces) -> bool {
+    out.join("setup.version").is_file() && pieces::romfs_made(out) && !games_in(out).is_empty() && pieces::code_made(out, &pieces.id, true)
+}
+
+/// keeps a second setup out of the same game\ while this one runs (Windows frees it, however it ends)
+fn only_one(out: &Path) -> Result<std::fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .custom_flags(DELETE_ON_CLOSE)
+        .open(out.join("setup.lock"))
+        .map_err(|e| format!("another setup is running in {}, or it can't be written to ({e}).", out.display()))
 }
 
 fn games_in(dir: &Path) -> Vec<PathBuf> {
@@ -276,8 +334,8 @@ fn check_game(game: &Path) -> Result<Title, String> {
         return Err(format!("this is another game (title id {:016X}; The Mercenaries 3D, USA, is {TITLE_ID:016X}). {WANTED}", title.program_id()));
     }
     let code = title.code().map_err(|e| format!("the game's code can't be read ({e}); the file may be damaged. {WANTED}"))?;
-    let hash: String = sha2::Sha256::digest(&code).iter().map(|byte| format!("{byte:02x}")).collect();
-    if hash != CODE_SHA256 {
+    let hash = pieces::hex(&sha2::Sha256::digest(&code));
+    if hash != pieces::CODE_SHA256 {
         return Err(format!(
             "this is The Mercenaries 3D, but not the USA Rev 1 version (or the file is modified or damaged); its code's SHA-256 is {hash}. {WANTED}"
         ));
@@ -292,11 +350,34 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// bytes already in game\ that a new setup reuses or replaces
-fn already_there(out: &Path) -> u64 {
-    let copy: u64 = games_in(out).iter().filter_map(|game| std::fs::metadata(game).ok()).map(|m| m.len()).sum();
-    let romfs = if out.join("romfs").join(".extracted").is_file() { 600 << 20 } else { 0 };
-    copy + romfs
+/// is the copy the player's file, byte for byte
+fn same_content(game: &Path, copy: &Path) -> bool {
+    let (Ok(mut a), Ok(mut b)) = (std::fs::File::open(game), std::fs::File::open(copy)) else { return false };
+    let size = |file: &std::fs::File| file.metadata().map(|m| m.len()).ok();
+    if size(&a).is_none() || size(&a) != size(&b) {
+        return false;
+    }
+    let mut left = size(&a).unwrap_or(0);
+    step(Step::Copy, 0.0, "Checking the copy in game\\");
+    let (mut one, mut two) = (vec![0u8; 8 << 20], vec![0u8; 8 << 20]);
+    while left > 0 {
+        let count = left.min(one.len() as u64) as usize;
+        if a.read_exact(&mut one[..count]).is_err() || b.read_exact(&mut two[..count]).is_err() || one[..count] != two[..count] {
+            return false;
+        }
+        left -= count as u64;
+    }
+    true
+}
+
+/// the room the steps still to do take
+fn needed(game: &Path, out: &Path) -> u64 {
+    let size = |path: &Path| std::fs::metadata(path).map_or(0, |m| m.len());
+    let copies: u64 = games_in(out).iter().map(|copy| size(copy)).sum();
+    let copy = size(game).saturating_sub(copies);
+    let data = if pieces::romfs_made(out) { 0 } else { ROOM_DATA };
+    let objects: u64 = std::fs::read_dir(out.join("objects")).into_iter().flatten().flatten().map(|entry| size(&entry.path())).sum();
+    copy + data + ROOM_CODE.saturating_sub(objects)
 }
 
 /// one line that keeps changing in a console, a line every tenth otherwise
@@ -304,15 +385,16 @@ struct Progress {
     what: String,
     console: bool,
     shown: Option<usize>,
-    /// the part of the whole setup it is, for RecompLauncher's progress lines
+    /// where it is in the whole setup, for RecompLauncher's progress lines
     from: f64,
     to: f64,
 }
 
 impl Progress {
-    fn new(what: &str, from: f64, to: f64) -> Progress {
+    /// from and to are parts (0 to 1) of the step
+    fn new(what: &str, step: Step, from: f64, to: f64) -> Progress {
         log(what);
-        Progress { what: what.to_owned(), console: stdout_is_console(), shown: None, from, to }
+        Progress { what: what.to_owned(), console: stdout_is_console(), shown: None, from: whole(step, from), to: whole(step, to) }
     }
 
     fn show(&mut self, done: u64, total: u64, detail: &str) {
@@ -343,7 +425,7 @@ fn copy_with_progress(from: &Path, to: &Path) -> Result<(), String> {
     let mut source = std::fs::File::open(from).map_err(|e| format!("could not open {}: {e}", from.display()))?;
     let total = source.metadata().map(|m| m.len()).unwrap_or(0);
     let mut target = std::fs::File::create(&partial).map_err(|e| format!("could not write {}: {e}", partial.display()))?;
-    let mut progress = Progress::new("Copying the game file into game\\", 0.0, 0.04);
+    let mut progress = Progress::new("Copying the game file into game\\", Step::Copy, 0.0, 1.0);
     let mut buffer = vec![0u8; 8 << 20];
     let mut copied = 0u64;
     loop {
@@ -380,7 +462,7 @@ fn extract_romfs(title: &Title, dir: &Path) -> Result<(), String> {
         }
     }
     let total: u64 = files.iter().map(|(_, file)| file.data_size).sum();
-    let mut progress = Progress::new("Extracting the game's data files", 0.04, 0.10);
+    let mut progress = Progress::new("Extracting the game's data files", Step::Data, 0.0, 1.0);
     let mut written = 0u64;
     for (path, file) in &files {
         if let Some(parent) = path.parent() {
@@ -397,7 +479,7 @@ fn extract_romfs(title: &Title, dir: &Path) -> Result<(), String> {
             progress.show(written, total, &format!("{} MB", written >> 20));
         }
     }
-    std::fs::write(dir.join(".extracted"), SETUP).map_err(|e| format!("could not write {}: {e}", dir.display()))?;
+    std::fs::write(dir.join(".extracted"), pieces::ROMFS_MADE[0]).map_err(|e| format!("could not write {}: {e}", dir.display()))?;
     progress.finish(&format!("{} files, {} MB", files.len(), total >> 20));
     Ok(())
 }
@@ -440,89 +522,31 @@ fn icon(game: &Path) -> Option<Vec<u8>> {
     Some(rgba)
 }
 
-/// 3dsrecomp's C for the game, with overrides\, compiled and linked into game\rem3d_game.dll
-fn recompile(game: &Path, overrides: &Path, clang: &Path, import: &Path, out: &Path) -> Result<(), String> {
-    let work = out.join("build");
-    let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(&work).map_err(|e| format!("could not create {}: {e}", work.display()))?;
-
-    // 3dsrecomp also takes in %APPDATA%\3dsrecomp\*.hints, which Zakuro leaves on a PC that played
-    // the game in it; an empty folder instead, so every PC builds the same code (as build.ps1 does)
-    let empty = work.join("empty-appdata");
-    std::fs::create_dir_all(&empty).map_err(|e| format!("could not create {}: {e}", empty.display()))?;
-    let appdata = std::env::var_os("APPDATA");
-    std::env::set_var("APPDATA", &empty);
-    say(if stdout_is_console() { "Writing the game's code as C (3dsrecomp)..." } else { "progress 0.100 Writing the game's code as C (3dsrecomp)" });
-    let generated = build::generate(game, |_| work.clone(), Some(overrides), recomp3ds::Mods::default(), &|event| match event {
-        Event::Note(note) => log(&format!("3dsrecomp: {note}")),
-        Event::Generated { files, bytes, overrides } => log(&format!("3dsrecomp: {files} files, {} MB of C, {overrides} overrides", bytes >> 20)),
-        _ => {}
-    });
-    match appdata {
-        Some(appdata) => std::env::set_var("APPDATA", appdata),
-        None => std::env::remove_var("APPDATA"),
-    }
-    let generated = generated?;
-
-    let compiler = Compiler::new(clang, &[]);
-    if !compiler.runs() {
-        return Err(format!("the bundled compiler ({}) doesn't run. Unzip the whole release again.", clang.display()));
-    }
-    let total = generated.sources.len();
-    let progress = Mutex::new(Progress::new("Compiling the game's code", 0.13, 0.97));
-    let last = AtomicUsize::new(0);
-    let compiled = Instant::now();
-    let objects = compile::objects(
-        &compiler,
-        &generated.dir,
-        &generated.sources,
-        &|done, total| {
-            if done > last.fetch_max(done, Ordering::Relaxed) {
-                progress.lock().unwrap().show(done as u64, total as u64, &format!("{done} of {total} files"));
-            }
-            true
-        },
-        true,
-    )
-    .map_err(|e| format!("compiling failed: {e} (the compiler's messages are above)"))?;
-    let took = compiled.elapsed().as_secs();
-    progress.lock().unwrap().finish(&format!("{total} files in {}:{:02}", took / 60, took % 60));
-
-    say(if stdout_is_console() { "Linking rem3d_game.dll..." } else { "progress 0.970 Linking rem3d_game.dll" });
-    // a response file of names inside the work folder, however long its path (a Windows command
-    // line ends at 32,767 characters, and the objects sit in two folders: code and overrides)
-    let names: Vec<String> = objects
-        .iter()
-        .map(|object| object.strip_prefix(&generated.dir).unwrap_or(object).to_string_lossy().replace('\\', "/"))
-        .collect();
-    let list: String = names.iter().map(|name| format!("\"{name}\"\n")).collect();
-    std::fs::write(work.join("objects.rsp"), list).map_err(|e| format!("could not write the object list: {e}"))?;
-    std::fs::copy(import, work.join("librem3d.a")).map_err(|e| format!("could not copy {}: {e}", import.display()))?;
-    let output = std::process::Command::new(clang)
-        .current_dir(&generated.dir)
-        .args(["-shared", "-static", "-s", "-o", "rem3d_game.dll", "@objects.rsp", "librem3d.a"])
-        .output()
-        .map_err(|e| format!("linking failed: {e}"))?;
-    log(&String::from_utf8_lossy(&output.stdout));
-    log(&String::from_utf8_lossy(&output.stderr));
-    if !output.status.success() {
-        return Err(format!("linking failed ({}): {}", output.status, String::from_utf8_lossy(&output.stderr).lines().take(5).collect::<Vec<_>>().join(" / ")));
-    }
-    let dll = out.join("rem3d_game.dll");
-    let _ = std::fs::remove_file(&dll);
-    std::fs::rename(generated.dir.join("rem3d_game.dll"), &dll).map_err(|e| format!("could not move rem3d_game.dll into game\\: {e}"))?;
-    say(&format!("  game\\rem3d_game.dll: {} MB", std::fs::metadata(&dll).map(|m| m.len() >> 20).unwrap_or(0)));
-    // the C and objects (about 0.9 GB) are no longer needed
-    let _ = std::fs::remove_dir_all(&work);
-    Ok(())
-}
-
 #[link(name = "kernel32")]
 extern "system" {
     fn GetDiskFreeSpaceExW(dir: *const u16, free: *mut u64, total: *mut u64, total_free: *mut u64) -> i32;
+    fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32;
     fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
     fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
     fn GetConsoleMode(handle: *mut std::ffi::c_void, mode: *mut u32) -> i32;
+}
+
+/// Windows' MEMORYSTATUSEX
+#[repr(C)]
+#[derive(Default)]
+struct MemoryStatus {
+    length: u32,
+    load: u32,
+    total: u64,
+    free: u64,
+    others: [u64; 5],
+}
+
+/// the memory nothing uses now
+fn free_memory() -> Option<u64> {
+    let mut status = MemoryStatus { length: std::mem::size_of::<MemoryStatus>() as u32, ..Default::default() };
+    // SAFETY: the structure Windows expects, its length filled in
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.free)
 }
 
 fn free_space(dir: &Path) -> Option<u64> {

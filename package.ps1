@@ -6,7 +6,9 @@ rem3d-setup.exe makes all of that on the player's PC from their own copy (setup\
 its rem3d.exe (launcher\, feature dll) loads the code the setup compiled. This script refuses a
 file that isn't on its list.
 
-  .\package.ps1 [-LlvmMingw <llvm-mingw folder>]
+  .\package.ps1 [-LlvmMingw <llvm-mingw folder>] [-Out <folder>]
+
+-Out: another folder than build\release, for a trial package that leaves a published one alone.
 
 Needs what build.ps1 needs, a dev build made with .\build.ps1 -Recompile (port\code: the
 compiler's trimmed headers and libraries are those its C uses), Python 3 (.venv) and an
@@ -15,7 +17,8 @@ lld go into the zip, trimmed (tools\release\trim-llvm-mingw.py). Its folder: -Ll
 %LLVM_MINGW%.
 #>
 param(
-    [string]$LlvmMingw = $env:LLVM_MINGW
+    [string]$LlvmMingw = $env:LLVM_MINGW,
+    [string]$Out
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -38,7 +41,7 @@ function Get-Version([string]$manifest) {
 $version = Get-Version "$root\launcher\Cargo.toml"
 $setupVersion = Get-Version "$root\setup\Cargo.toml"
 if ($version -ne $setupVersion) {
-    throw "launcher\Cargo.toml is $version, setup\Cargo.toml ${setupVersion}: rem3d.exe starts only on a game its own version's setup made, keep them the same"
+    throw "launcher\Cargo.toml is $version, setup\Cargo.toml ${setupVersion}: they check that they are from the same release, keep them the same"
 }
 if (-not $LlvmMingw -or -not (Test-Path -LiteralPath "$LlvmMingw\bin\clang-target-wrapper.exe")) {
     throw "no llvm-mingw folder: pass -LlvmMingw <folder> or set LLVM_MINGW (https://github.com/mstorsjo/llvm-mingw/releases, a ucrt-x86_64 zip)"
@@ -50,7 +53,7 @@ $python = "$root\.venv\Scripts\python.exe"
 if (-not (Test-Path -LiteralPath $python)) { $python = 'python' }
 
 $name = "Rust.Recomp.REM3D-v$version"
-$out = "$root\build\release"
+$out = if ($Out) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out) } else { "$root\build\release" }
 $stage = "$out\$name"
 $zip = "$out\$name-windows-x64.zip"
 New-Item -ItemType Directory -Force $out | Out-Null
@@ -85,6 +88,17 @@ Copy-Item -LiteralPath "$root\tools\release\recomplauncher.json" -Destination $s
 Copy-Item -LiteralPath "$link\librem3d.a" -Destination "$stage\link"
 Copy-Item -Path "$root\overrides\*.c" -Destination "$stage\overrides"
 Copy-Item -Recurse -LiteralPath "$out\clang" -Destination "$stage\clang"
+# the list the setup and rem3d.exe tell this release's code by (setup\src\pieces.rs): the version,
+# one hash over the compiler's files, and the overrides, so an older release's in the same folder
+# are left out
+$sums = Get-ChildItem -Recurse -File -LiteralPath "$stage\clang" |
+    ForEach-Object { '{0} {1}' -f $_.FullName.Substring($stage.Length + 1).ToLowerInvariant(), (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash }
+$sorted = [string[]]$sums
+[Array]::Sort($sorted, [StringComparer]::Ordinal)
+$sha = [Security.Cryptography.SHA256]::Create()
+$clangSum = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($sorted -join "`n"))).Replace('-', '').ToLowerInvariant()
+$overrideNames = Get-ChildItem -File -LiteralPath "$stage\overrides" | ForEach-Object { "override $($_.Name)" }
+Set-Content -Encoding ascii -LiteralPath "$stage\link\pieces.txt" (@("version $version", "clang $clangSum") + $overrideNames)
 $llvmVersion = [regex]::Match(((& "$out\clang\bin\clang.exe" --version) -join ' '), 'clang version ([\d.]+)').Groups[1].Value
 # the fonts egui builds into rem3d.exe come with licences of their own (OFL, Ubuntu Font Licence, ...)
 $ErrorActionPreference = 'Continue'
@@ -120,6 +134,7 @@ rem3d.exe         includes zakuro (https://github.com/fearkov/zakuro, MIT), with
                     Noto Emoji (SIL OFL 1.1), Hack (MIT/Bitstream Vera) and emoji-icon-font (MIT);
                     licences in licenses\egui-fonts\.
 link\librem3d.a   the list of functions rem3d.exe gives the game's code (made from rem3d.exe).
+link\pieces.txt   the list the setup tells this release's parts by.
 
 The MIT licence of 3dsrecomp and zakuro:
 
@@ -129,7 +144,7 @@ $(Get-Content -Raw -LiteralPath "$root\zakuro\LICENSE")
 # 5. nothing but what's on the list (nothing of the game can slip in)
 $allowed = @(
     '^rem3d\.exe$', '^rem3d-setup\.exe$', '^README\.md$', '^LICENSE$', '^THIRD-PARTY\.txt$', '^recomplauncher\.json$',
-    '^link\\librem3d\.a$', '^overrides\\[a-z_]+\.c$', '^licenses\\egui-fonts\\[\w.-]+\.txt$',
+    '^link\\librem3d\.a$', '^link\\pieces\.txt$', '^overrides\\[a-z_]+\.c$', '^licenses\\egui-fonts\\[\w.-]+\.txt$',
     '^clang\\LICENSE\.TXT$', '^clang\\licenses-mingw-w64\\COPYING[\w.-]*$',
     '^clang\\bin\\[\w.+-]+\.(exe|dll|cfg)$',
     '^clang\\include\\[\w\\/.+-]+\.(h|inl)$', '^clang\\x86_64-w64-mingw32\\(include\\[\w\\/.+-]+\.(h|inl)|lib\\[\w.+-]+\.(a|o))$',

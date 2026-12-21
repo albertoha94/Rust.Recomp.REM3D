@@ -666,7 +666,38 @@ per mock 1; the game's own logic still runs them.
 
 ## Releases
 
-- **0.1.0, Windows x64 (2026-12-20, packaged, not published yet).** `package.ps1` makes
+- **Updating without the 10 minutes (2026-12-21, for the next release).** The setup no longer goes by the release's
+  version: each step has its own mark in `game\` and is redone only when what it needs changed.
+  - The copy: compared byte for byte with the file given. The data files: `romfs\.extracted` holds `rem3d-romfs 1`
+    (0.1.0's mark counts too); a new first entry in `ROMFS_MADE` makes everyone extract again. The code:
+    `code.version` holds the code's id and the DLL's size and SHA-256.
+  - The code's id (`setup/src/pieces.rs`, built into both programs) is a hash over the game's code hash, the
+    3dsrecomp version, `setup/src/code.rs` itself, the overrides, `link\librem3d.a` and the compiler's hash in
+    `link\pieces.txt`, which `package.ps1` writes. `rem3d.exe` works it out at each start and loads the DLL only
+    when it matches, so a release that changes none of these needs no setup. Keep `code.rs` to making the DLL: any
+    change to its text, comments too, asks every player for a (short) setup.
+  - `pieces.txt` also lists the overrides, so one left in the folder by an older release isn't compiled, and the
+    version, so files of two releases mixed are refused.
+  - The objects stay in `game\objects` (216 MB; `game\` is about 2.0 GB) as `<key>-<sum>.o`: the key is a hash of
+    the compiler, its flags and the text it reads, the sum one of the object, checked before each use. Ones no
+    longer used are deleted at the end. A setup cut short goes on with the objects it had finished.
+  - 3dsrecomp's C is the same on every run, but all of it includes `functions.h`, which any new override changes,
+    and an override inside a function makes a new function, which renumbers all after it and moves where the
+    files are cut (11 of the 30 overrides tried did). So `code.rs` cuts the files at functions chosen by name,
+    gives each only the declarations it uses, and lets it count from its own first function (`entries.c` places
+    those names in the tables). Leaving out one override at a time (30 of the 36
+    tried) changed up to 220 of 3dsrecomp's 335 files; now 0 to 19 of 346, and 48 for one of them (0x4AD8A4).
+  - Checked: 3 of the 335 files compile to the same instructions with and without the last two changes, but for the
+    table offsets (before the files were cut anew, which moves functions between files). A DLL made after an
+    override edit, an added override, damaged objects and their undoing is byte-equal to a clean build's; so is
+    one from a setup killed at 100 of 357 files and started again. Hidden runs reached the title and the hub.
+  - Times on the i9-10850K: first setup 7:05, nothing to do 1 s, one override edited 18 s, one added 19 s (most of
+    it 3dsrecomp writing the C). 0.1.0 kept no objects, so updating from it compiles everything once more.
+  - RecompLauncher keeps `game\` when it updates (seen in its library: RE4's and RE:D's `game\` are older than
+    their last update) and runs the setup after each one.
+  - Next step to add (AI textures): a `Step` with its share in `SHARES` (`setup/src/main.rs`), its own mark, its
+    room in `needed`, and its check in `set_up` and in `rem3d.exe`'s `load`.
+- **0.1.0, Windows x64 (2026-12-21).** `package.ps1` makes
   `build\release\Rust.Recomp.REM3D-v0.1.0-windows-x64.zip` (58.8 MB): `rem3d.exe` built with the launcher's
   `dll` feature, `rem3d-setup.exe` (`setup/`), `overrides\*.c`, `link\librem3d.a`, a trimmed llvm-mingw in
   `clang\`, licences. Nothing of the game: the setup makes it all on the player's PC into `game\`.

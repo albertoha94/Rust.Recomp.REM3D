@@ -3174,6 +3174,7 @@ version = "0.1.0"
 dependencies = [
  "embed-resource",
  "rfd",
+ "sha2",
  "zakuro",
 ]
 
