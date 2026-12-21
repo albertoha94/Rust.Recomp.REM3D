@@ -1,34 +1,65 @@
-//! links the recompiled game, port/code/librecomp.a, which build.ps1 -Recompile makes
+//! links the recompiled game, port/code/librecomp.a, which build.ps1 -Recompile makes; with the
+//! `dll` feature (the release) it links nothing of the game and exports instead what the game's
+//! DLL calls back into (the overrides' zakuro_* functions)
 use std::env::var;
 
 fn main() {
     let dir = var("CARGO_MANIFEST_DIR").unwrap();
-    let code = format!("{dir}/../port/code");
     let family = var("CARGO_CFG_TARGET_FAMILY").unwrap_or_default();
     let env = var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
-    println!("cargo:rerun-if-changed={code}/librecomp.a");
-    if env == "msvc" {
-        // MSVC's linker looks for recomp.lib, the same archive by its name
-        let out = var("OUT_DIR").unwrap();
-        std::fs::copy(format!("{code}/librecomp.a"), format!("{out}/recomp.lib")).expect(r"port\code\librecomp.a, run .\build.ps1 -Recompile first");
-        println!("cargo:rustc-link-search=native={out}");
+    let out = var("OUT_DIR").unwrap();
+    let dll = var("CARGO_FEATURE_DLL").is_ok();
+    if dll {
+        // game\rem3d_game.dll links against rem3d.exe's exports (an import library tools\package.ps1
+        // makes from them): every #[no_mangle] function of zakuro's
+        let src = format!("{dir}/../zakuro/crates/zakuro/src");
+        println!("cargo:rerun-if-changed={src}");
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(&src).expect("zakuro's source").flatten() {
+            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            let mut after_mark = false;
+            for line in text.lines().map(str::trim) {
+                if line == "#[no_mangle]" || line == "#[unsafe(no_mangle)]" {
+                    after_mark = true;
+                } else if after_mark {
+                    after_mark = false;
+                    if let Some(name) = line.split("fn ").nth(1).and_then(|rest| rest.split('(').next()) {
+                        names.push(name.trim().to_owned());
+                    }
+                }
+            }
+        }
+        names.sort();
+        assert!(!names.is_empty(), "no #[no_mangle] functions found in {src}");
+        assert!(env == "msvc", "the release (feature dll) is built for the MSVC target only");
+        for name in &names {
+            println!("cargo:rustc-link-arg-bins=/EXPORT:{name}");
+        }
     } else {
-        println!("cargo:rustc-link-search=native={code}");
-    }
-    println!("cargo:rustc-link-lib=static=recomp");
-    if family == "unix" {
-        println!("cargo:rustc-link-lib=m");
+        let code = format!("{dir}/../port/code");
+        println!("cargo:rerun-if-changed={code}/librecomp.a");
+        if env == "msvc" {
+            // MSVC's linker looks for recomp.lib, the same archive by its name
+            std::fs::copy(format!("{code}/librecomp.a"), format!("{out}/recomp.lib")).expect(r"port\code\librecomp.a, run .\build.ps1 -Recompile first");
+            println!("cargo:rustc-link-search=native={out}");
+        } else {
+            println!("cargo:rustc-link-search=native={code}");
+        }
+        println!("cargo:rustc-link-lib=static=recomp");
+        if family == "unix" {
+            println!("cargo:rustc-link-lib=m");
+        }
     }
     // the game's own icon, build/icon.* from tools/icon.py: the exe's for Explorer, the raw one
-    // for the window (empty when there's none)
-    let out = var("OUT_DIR").unwrap();
+    // for the window (empty when there's none, and always in the release, which reads the window's
+    // from game\icon.rgba, written by the setup)
     let build = format!("{dir}/../build");
     println!("cargo:rerun-if-changed={build}/icon.ico");
     println!("cargo:rerun-if-changed={build}/icon.rgba");
-    let rgba = std::fs::read(format!("{build}/icon.rgba")).unwrap_or_default();
+    let rgba = if dll { Vec::new() } else { std::fs::read(format!("{build}/icon.rgba")).unwrap_or_default() };
     std::fs::write(format!("{out}/icon.rgba"), rgba).unwrap();
     let ico = std::path::Path::new(&build).join("icon.ico");
-    if family == "windows" && ico.is_file() {
+    if family == "windows" && ico.is_file() && !dll {
         let rc = format!("{out}/rem3d.rc");
         let ico = ico.canonicalize().unwrap().display().to_string().replace(r"\\?\", "").replace('\\', "/");
         std::fs::write(&rc, format!("1 ICON \"{ico}\"\n")).unwrap();

@@ -9,6 +9,12 @@ publish = false
 name = "rem3d"
 path = "src/main.rs"
 
+[features]
+# the release build: the game's code isn't linked in but loaded from game\rem3d_game.dll, which
+# rem3d-setup.exe (setup/) compiles on the player's PC from their own copy of the game; the
+# program then holds nothing of the game (no code, no icon)
+dll = []
+
 [dependencies]
 zakuro = { path = "../zakuro/crates/zakuro" }
 rfd = { version = "0.17.2", default-features = false }

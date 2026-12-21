@@ -7,15 +7,16 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// the extracted RomFS: %REM3D_ROMFS%, romfs beside the program, or build\romfs in the dev
-/// layout (launcher\target\release), as overrides/native_files.c looks for it
+/// the extracted RomFS: %REM3D_ROMFS%, romfs or game\romfs (the release's setup) beside the
+/// program, or build\romfs in the dev layout (launcher\target\release), as
+/// overrides/native_files.c looks for it
 pub fn romfs() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("REM3D_ROMFS").filter(|dir| !dir.is_empty()) {
         return Some(PathBuf::from(dir));
     }
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
-    [dir.join("romfs"), dir.join("../../../build/romfs")].into_iter().find(|dir| dir.join("id_merce").is_dir())
+    [dir.join("romfs"), dir.join("game").join("romfs"), dir.join("../../../build/romfs")].into_iter().find(|dir| dir.join("id_merce").is_dir())
 }
 
 /// a decoded texture, rows top first as the GUI uses them

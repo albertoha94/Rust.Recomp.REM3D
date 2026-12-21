@@ -14,6 +14,7 @@
  * Folder, first that exists:
  *   %REM3D_ROMFS%
  *   <exe dir>\romfs
+ *   <exe dir>\game\romfs              (the release, where rem3d-setup puts it)
  *   <exe dir>\..\..\..\build\romfs   (the dev layout: port\target\release)
  * Without one, nothing changes. REM3D_FILES_LOG=1 logs every open.
  */
@@ -79,10 +80,12 @@ static void find_root(void) {
         char *slash = n ? strrchr(exe, '\\') : NULL;
         if (slash) {
             *slash = 0;
-            char a[1024], b[1024];
+            char a[1024], b[1024], c[1024];
             snprintf(a, sizeof a, "%s\\romfs", exe);
+            snprintf(c, sizeof c, "%s\\game\\romfs", exe);
             snprintf(b, sizeof b, "%s\\..\\..\\..\\build\\romfs", exe);
             if (is_dir(a)) snprintf(root, sizeof root, "%s", a);
+            else if (is_dir(c)) snprintf(root, sizeof root, "%s", c);
             else if (is_dir(b)) snprintf(root, sizeof root, "%s", b);
         }
 #endif
