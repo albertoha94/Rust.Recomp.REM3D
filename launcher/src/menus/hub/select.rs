@@ -375,7 +375,8 @@ impl Select {
             .into_iter()
             .map(|(view, opacity)| {
                 let mut actions: Vec<(Prompt, &str)> = super::super::actions(super::super::VIEW_LIST, scheme);
-                if view.has_duo {
+                // DUO off for now (hub.rs DUO_OFF): X switches nothing, so no prompt
+                if view.has_duo && !super::DUO_OFF {
                     let prompt = match scheme {
                         Scheme::Keyboard => Prompt::Key(super::super::key_name("X")),
                         Scheme::Controller => Prompt::Button(super::super::pad_letter("X")),

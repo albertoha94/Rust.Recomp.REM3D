@@ -34,6 +34,7 @@ Older decisions and how they were built: `PORT_ROADMAP.md`, M7.
 | 2026-12-20 | "Don't show F1 while in pause. Only in gameplay.": no help over the pause, no Help in its bar; title and hub not decided |
 | 2026-12-20 | Help's keyboard pages: "Inventory Tab" replaces the "Help F1" row (F1 is in the bar); controller pages keep Help |
 | 2026-12-20 | TYPE A, keyboard: "Press S twice instead" of S + R for the quick turn |
+| 2026-12-20 | "Disable the DUO button for now": the hub's DUO is dimmed and can't be chosen (keys, mouse); MISSION SELECT's SOLO / DUO switch and its prompt are off, it stays SOLO. Front end only (hub.rs DUO_OFF, menus.c DUO_OFF) |
 | 2026-12-20 | "Instead of Enter, I want to select items with E" (in the grid) |
 | 2026-12-20 | "Make Q heal instead. And the taunt move it to T for now." In the grid neither heals |
 | 2026-12-20 | The skills leave the HUD (the grid has them); "F1 Help" takes their place, level with the score |

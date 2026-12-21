@@ -236,10 +236,22 @@ enum Way {
     Left,
 }
 
+/// DUO can't be chosen for now (the user, 2026-12-20): drawn dimmed, never focused by keys or the
+/// mouse, never pressed; MISSION SELECT's SOLO / DUO switch is off too (select.rs, overrides/menus.c)
+pub(super) const DUO_OFF: bool = true;
+
 /// where a direction goes from a button: MISSION, START, then DUO and MEDAL on the left,
-/// CHARACTER beside all of it on the right, left from it back to the one it was reached from
+/// CHARACTER beside all of it on the right, left from it back to the one it was reached from.
+/// W/ DUO off, down from START is MEDAL and left from MEDAL is nothing
 fn beside(button: Button, way: Way, reached_from: Button) -> Option<Button> {
     use Button::*;
+    if DUO_OFF {
+        match (button, way) {
+            (Start, Way::Down) => return Some(Medal),
+            (Medal, Way::Left) => return None,
+            _ => {}
+        }
+    }
     Some(match (button, way) {
         (Mission, Way::Down) => Start,
         (Start, Way::Up) => Mission,
@@ -393,6 +405,10 @@ impl HubMenu {
         let moves = zakuro::frontend_value(SLOT_MOVES);
         let moved = std::mem::replace(&mut self.moves, moves) != moves;
         if view.phase == Phase::Ready && matches!(self.show, Show::In(..)) {
+            // the game's focus left on DUO (it remembers the last button): START instead
+            if DUO_OFF && view.focus == Some(Button::Duo) {
+                zakuro::set_frontend_value(SLOT_FOCUS, Button::Start as u32 + 1);
+            }
             if let (true, Some(focus)) = (moved, view.focus) {
                 let way = [Way::Up, Way::Right, Way::Down, Way::Left].into_iter().enumerate().find(|(bit, _)| moves >> bit & 1 != 0);
                 if let Some(to) = way.and_then(|(_, way)| beside(focus, way, self.reached_from)) {
@@ -400,7 +416,7 @@ impl HubMenu {
                 }
             }
             let (layout, own) = Layout::new(canvas);
-            let over = mouse.at.and_then(|at| layout.button_at(own.unit(canvas.pos(at.x, at.y))));
+            let over = mouse.at.and_then(|at| layout.button_at(own.unit(canvas.pos(at.x, at.y)))).filter(|&button| !(DUO_OFF && button == Button::Duo));
             match over {
                 Some(button) if mouse.click => zakuro::set_frontend_value(SLOT_PRESS, PRESS_A | (button as u32 + 1) << 8),
                 Some(button) if mouse.moved && view.focus != Some(button) => zakuro::set_frontend_value(SLOT_FOCUS, button as u32 + 1),
@@ -601,7 +617,7 @@ mod tests {
     #[test]
     fn every_button_can_be_reached_and_left() {
         const WAYS: [Way; 4] = [Way::Up, Way::Right, Way::Down, Way::Left];
-        for from in BUTTONS {
+        for from in BUTTONS.into_iter().filter(|&button| !(DUO_OFF && button == Button::Duo)) {
             let ways = WAYS.map(|way| beside(from, way, Button::Start));
             assert!(ways.iter().flatten().count() > 0, "{from:?}");
             assert!(ways.iter().flatten().all(|&to| to != from));
@@ -609,6 +625,11 @@ mod tests {
         }
         assert_eq!(beside(Button::Character, Way::Left, Button::Medal), Some(Button::Medal));
         assert_eq!(beside(Button::Duo, Way::Down, Button::Start), None, "no wrapping");
+        // DUO off: nothing leads to it
+        if DUO_OFF {
+            assert!(BUTTONS.into_iter().all(|other| [Way::Up, Way::Right, Way::Down, Way::Left].iter().all(|&way| beside(other, way, Button::Start) != Some(Button::Duo))));
+            assert_eq!(beside(Button::Start, Way::Down, Button::Start), Some(Button::Medal));
+        }
     }
 
     #[test]

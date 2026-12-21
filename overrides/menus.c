@@ -1146,6 +1146,10 @@ static uint32_t level_shows(Context *ctx, uint32_t level) {
     return level_missions[level] - (but_one[level] && progress(ctx) == but_one[level]);
 }
 
+/* DUO is off for now (the user, 2026-12-20; the launcher's hub.rs DUO_OFF): MISSION SELECT's X
+ * switches nothing and the screen stays on SOLO (+0x360 0); the hub's DUO button can't be chosen */
+#define DUO_OFF 1
+
 /* whether a mission is played in DUO, as 0x5DA66C */
 static int mission_duo(uint32_t level, uint32_t number) {
     return level < 6 && (level > 2 || number == level_missions[level] - 1u);
@@ -1232,8 +1236,8 @@ static int select_input(Context *ctx, uint32_t sub) {
     uint32_t shows = select_shown(ctx, sub);
     int duo = mission_duo(shows >> 8, shows & 0xFF);
     /* on the levels nothing of the game's puts it back */
-    if (levels && !duo) mem_write8(ctx, sub + 0x360, 0);
-    uint32_t press = pressed & PAD_A ? OPT_A : pressed & PAD_B ? OPT_B : pressed & PAD_X ? OPT_X : 0;
+    if ((levels && !duo) || DUO_OFF) mem_write8(ctx, sub + 0x360, 0);
+    uint32_t press = pressed & PAD_A ? OPT_A : pressed & PAD_B ? OPT_B : pressed & PAD_X && !DUO_OFF ? OPT_X : 0;
     /* from where the last request leads, so quick presses add up */
     uint32_t at_level = select_ask.level ? select_ask.level - 1 : level, at_mission = select_ask.mission ? select_ask.mission - 1 : mission;
     if (repeat & (PAD_UP_REPEAT | PAD_DOWN_REPEAT) && (levels || cards) && at_level < 6) {
@@ -1248,6 +1252,7 @@ static int select_input(Context *ctx, uint32_t sub) {
         if (at == SELECT_AT_LEVEL) select_ask.level = index, select_ask.mission = 0;
         if (at >= SELECT_AT_MISSION) select_ask.mission = index, select_ask.enter = at == SELECT_AT_ENTER;
         select_ask.press = ask >> 16, select_ask.frames = 0;
+        if (DUO_OFF && select_ask.press == OPT_X) select_ask.press = 0;
     }
     if (press) select_ask.press = press, select_ask.frames = 0;
     if (!select_ask.level && !select_ask.mission && !select_ask.press) return 0;

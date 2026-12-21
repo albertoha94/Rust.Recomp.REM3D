@@ -21,6 +21,8 @@ const MARGIN: f32 = 54.0;
 const ARROW_GREY: [f32; 4] = [2.0, 238.0, 112.0, 112.0];
 const ARROW_ORANGE: [f32; 4] = [117.0, 238.0, 112.0, 112.0];
 const RING: [f32; 4] = [232.0, 238.0, 112.0, 112.0];
+/// how strong a button that can't be chosen is drawn
+const DIMMED: f32 = 0.35;
 const DUO_ICON: [[f32; 4]; 2] = [[2.0, 104.0, 64.0, 64.0], [69.0, 104.0, 64.0, 64.0]];
 const MEDAL_ICON: [[f32; 4]; 2] = [[136.0, 171.0, 64.0, 64.0], [203.0, 171.0, 64.0, 64.0]];
 
@@ -606,6 +608,8 @@ impl Scene<'_> {
             return self.medal_texts(canvas);
         }
         let (x, middle) = self.low_left(button);
+        // off for now (hub.rs DUO_OFF): dimmed, as a slot that can't be chosen
+        let canvas = &if super::DUO_OFF { canvas.faded(DIMMED) } else { canvas.clone() };
         self.icon(canvas, DUO_ICON, [x + 24.0, middle - 68.0], 136.0, self.heat[button as usize]);
         canvas.say(&self.textures.opt, &self.texts.duo, x + 184.0, middle - 32.0, 4.0, rgba(WHITE, 1.0));
     }
