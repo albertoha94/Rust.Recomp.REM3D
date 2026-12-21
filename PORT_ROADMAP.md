@@ -128,6 +128,17 @@ translating the GPU:
    `overrides/framerate.c` raises the cap to 60, giving 60 updates a second with steps of 0.5.
    User-tested in missions. `REM3D_60FPS=0` (launcher option) keeps 30; `REM3D_FPS_LOG=<file>`
    logs the timer.
+   **Shots at half range, fixed 2026-12-19 (the user's report).** Not everything goes by the step:
+   the weapons' move (0x58F3D8) took the whole velocity off a shot's range left but moved it by
+   velocity x step, so at 60 fps bullets and launcher grenades stopped halfway, short of what the
+   laser dot was on. Proved in the original code: one saved moment, one shot, only mMaxFps changed.
+   `overrides/framerate.c` corrects the range left; 30 fps is as before. `REM3D_SHOT_LOG=<file>`
+   logs every step of every shot. Look for such counters first when something is off at 60 only.
+   Three more of them, fixed the same day (the user: "Fix all three"), each twice as fast at 60 before:
+   the spin of thrown weapons (25 degrees a step, +0xE50), the Gatling man's gun (its pitch while raising
+   it, following the player and bringing it back, 0x54FC8C) and the wait in Bui Kichwa's entrance (10 steps,
+   0x544730). Their timing, shots and sounds already went by the step. The same log has all three,
+   with the time: compare degrees and seconds at 60 and with `REM3D_FPS_MAX=30`.
 
 A native renderer stays possible later (M4b), and these patches don't block it.
 
@@ -138,6 +149,12 @@ first-run defaults (top screen only at 16:9, fullscreen). It finds the .cci by i
 widescreen, HUD-edge and single-screen options are at the top of the settings (Esc).
 `REM3D_BACKGROUND=1` runs it out of sight for tests: window off the screens, never in front or
 on the taskbar, muted, and the controller left alone.
+
+**Effects (2026-12-19).** No particle was ever drawn: muzzle flash, blood, fire, explosions. The
+game's particle geometry programs get a setup point first in each draw and keep the camera's matrix
+in the temporary registers for the points after it; zakuro cleared them for every primitive, so each
+particle came out as one point. zakuro now keeps them through a draw (`shader/mod.rs`,
+`run_geometry_many`), as the console's one geometry unit does.
 
 ### M5: The rest of the OS layer
 

@@ -1,0 +1,175 @@
+From ba2e80c43bb0591cd5483d7dabcd59f25514fa88 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Sun, 20 Dec 2026 21:23:07 -0600
+Subject: [PATCH] Geometry shader temporaries last between a draw's primitives
+
+Clearing them for every primitive made RE:M3D's particles invisible.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro-gpu/src/raster.rs     | 10 ++---
+ crates/zakuro-gpu/src/shader/mod.rs | 64 ++++++++++++++++++++++-------
+ 2 files changed, 52 insertions(+), 22 deletions(-)
+
+diff --git a/crates/zakuro-gpu/src/raster.rs b/crates/zakuro-gpu/src/raster.rs
+index 97e2f48..89ea304 100644
+--- a/crates/zakuro-gpu/src/raster.rs
++++ b/crates/zakuro-gpu/src/raster.rs
+@@ -1188,7 +1188,7 @@ fn geometry_stage(
+     let per_invocation = ((registers[REG_GS_BLOCK + SHADER_INPUT_CONFIG] & 0xF) + 1) as usize;
+     let output_mask = registers[REG_GS_BLOCK + SHADER_OUTPUT_MASK];
+ 
+-    // every invocation's inputs, then all of them thru the shader in batches
++    // every invocation's inputs, then all of them thru the shader
+     let mut pending: Vec<Vec4> = Vec::with_capacity(16);
+     let mut invocations = Vec::new();
+     for outputs in vertex_outputs {
+@@ -1199,12 +1199,8 @@ fn geometry_stage(
+         invocations.push(map_inputs(registers, REG_GS_BLOCK, &pending[..per_invocation]));
+         pending.clear();
+     }
+-    // many primitives go over threads, like many vertices do
+-    let emitted: Vec<Vec<_>> = if invocations.len() < PARALLEL_VERTICES / 4 {
+-        shader::run_geometry_many(unit, &invocations)
+-    } else {
+-        invocations.par_chunks(PARALLEL_CHUNK / 4).flat_map_iter(|chunk| shader::run_geometry_many(unit, chunk)).collect()
+-    };
++    // on this thread, each primitive reads what the ones b4 it left in the temps
++    let emitted = shader::run_geometry_many(unit, &invocations);
+ 
+     let plan = VertexPlan::new(map, output_mask);
+     let mut vertices = Vec::new();
+diff --git a/crates/zakuro-gpu/src/shader/mod.rs b/crates/zakuro-gpu/src/shader/mod.rs
+index 17c5590..ce98628 100644
+--- a/crates/zakuro-gpu/src/shader/mod.rs
++++ b/crates/zakuro-gpu/src/shader/mod.rs
+@@ -412,8 +412,13 @@ impl ShaderState {
+     }
+ 
+     fn reset(&mut self) {
+-        self.output = [ZERO; OUTPUT_REGISTERS];
+         self.temp = [TEMP_START; TEMP_REGISTERS];
++        self.reset_keeping_temps();
++    }
++
++    /// what a geometry shader's next primitive starts from, the one unit runs them all and its temps stay as they were left
++    fn reset_keeping_temps(&mut self) {
++        self.output = [ZERO; OUTPUT_REGISTERS];
+         self.address = [0; 3];
+         self.condition = [false; 2];
+         self.blocks.clear();
+@@ -691,6 +696,7 @@ pub fn run_vertices(unit: &ShaderUnit, inputs: &[[Vec4; INPUT_REGISTERS]]) -> Ve
+         }
+         for (input, output) in inputs.iter().zip(outputs.iter_mut()) {
+             state.input = *input;
++            state.reset();
+             execute(unit, program, &mut state, None);
+             *output = state.output;
+         }
+@@ -700,14 +706,16 @@ pub fn run_vertices(unit: &ShaderUnit, inputs: &[[Vec4; INPUT_REGISTERS]]) -> Ve
+ 
+ /// runs the shader over one vertex
+ pub fn run(unit: &ShaderUnit, state: &mut ShaderState) {
++    state.reset();
+     match &unit.decoded {
+         Some(program) => execute(unit, program, state, None),
+         None => execute(unit, &Program::decode(unit), state, None),
+     }
+ }
+ 
+-/// runs a geometry shader over lots of primitives' inputs, a batch of them at a time,
+-/// giving each one's triangles in order, what running it on each would give
++/// runs a geometry shader over a draw's primitives' inputs in order, giving each one's triangles
++/// a primitive finds the temps as the one b4 left them, titles have the first only set up a matrix there for the rest to read,
++/// so more than one can't be batched
+ pub fn run_geometry_many(unit: &ShaderUnit, inputs: &[[Vec4; INPUT_REGISTERS]]) -> Vec<Vec<batch::Triangle>> {
+     let decoded;
+     let program = match &unit.decoded {
+@@ -719,9 +727,20 @@ pub fn run_geometry_many(unit: &ShaderUnit, inputs: &[[Vec4; INPUT_REGISTERS]])
+     };
+     let trace_nan = log::log_enabled!(target: "zakuro_gpu::shader::nan", log::Level::Trace);
+     let mut triangles = Vec::with_capacity(inputs.len());
++    if inputs.len() > 1 || trace_nan {
++        let mut state = ShaderState::new();
++        for input in inputs {
++            state.reset_keeping_temps();
++            state.input = *input;
++            let mut emitter = Emitter::default();
++            execute(unit, program, &mut state, Some(&mut emitter));
++            triangles.push(emitter.triangles);
++        }
++        return triangles;
++    }
+     let (mut blocks, mut forks) = (Vec::with_capacity(16), Vec::new());
+     #[cfg(feature = "jit")]
+-    if let Some(compiled) = unit.decoded.as_ref().filter(|_| !trace_nan).and_then(|program| jit::compiled(unit, program)) {
++    if let Some(compiled) = unit.decoded.as_ref().and_then(|program| jit::compiled(unit, program)) {
+         let mut uniforms = None;
+         jit::run_geometry(&compiled, unit, program, inputs, &mut triangles, |inputs, triangles| {
+             let uniforms = uniforms.get_or_insert_with(|| batch::Uniforms::new(unit));
+@@ -733,16 +752,6 @@ pub fn run_geometry_many(unit: &ShaderUnit, inputs: &[[Vec4; INPUT_REGISTERS]])
+     }
+     let uniforms = batch::Uniforms::new(unit);
+     for inputs in inputs.chunks(batch::LANES) {
+-        if trace_nan {
+-            for input in inputs {
+-                let mut state = ShaderState::new();
+-                state.input = *input;
+-                let mut emitter = Emitter::default();
+-                execute(unit, program, &mut state, Some(&mut emitter));
+-                triangles.push(emitter.triangles);
+-            }
+-            continue;
+-        }
+         let mut emitters = batch::Emitters::new();
+         batch::run_geometry(unit, &uniforms, program, inputs, &mut emitters, &mut blocks, &mut forks);
+         triangles.extend(emitters.triangles.into_iter().take(inputs.len()));
+@@ -752,6 +761,7 @@ pub fn run_geometry_many(unit: &ShaderUnit, inputs: &[[Vec4; INPUT_REGISTERS]])
+ 
+ /// runs a geometry shader over one primitive's worth of input, collecting what it emits
+ pub fn run_geometry(unit: &ShaderUnit, state: &mut ShaderState, emitter: &mut Emitter) {
++    state.reset();
+     match &unit.decoded {
+         Some(program) => execute(unit, program, state, Some(emitter)),
+         None => execute(unit, &Program::decode(unit), state, Some(emitter)),
+@@ -759,7 +769,6 @@ pub fn run_geometry(unit: &ShaderUnit, state: &mut ShaderState, emitter: &mut Em
+ }
+ 
+ fn execute(unit: &ShaderUnit, program: &Program, state: &mut ShaderState, mut emitter: Option<&mut Emitter>) {
+-    state.reset();
+     // debugging aid, `RUST_LOG=zakuro_gpu::shader::nan=trace` reports the first instruction of each run whose
+     // result is NaN, w/ its operands
+     let trace_nan = log::log_enabled!(target: "zakuro_gpu::shader::nan", log::Level::Trace);
+@@ -2007,4 +2016,29 @@ mod tests {
+         assert_eq!(b[0], [11.0, 2.0, 0.0, 1.0]);
+         assert_eq!(c[0], [1.0, 2.0, 0.0, 1.0]);
+     }
++
++    /// a primitive reads what the one b4 it left in the temps, and the first one of a draw finds them untouched,
++    /// RE: The Mercenaries 3D's particles have the first point set the camera's matrix up there for the rest
++    #[test]
++    fn a_geometry_shaders_primitives_share_the_temps() {
++        let mov = |to: u32, from: u32| (0x13 << 26) | (to << 21) | (from << 12);
++        let setemit = |slot: u32, primitive: bool| (0x2B << 26) | (slot << 24) | ((primitive as u32) << 23);
++        let emit = 0x2A << 26;
++        // every corner from r1, then v0 in r1 for the next
++        let program =
++            [mov(0, 0x11), setemit(0, false), emit, setemit(1, false), emit, setemit(2, true), emit, mov(0x11, 0), 0x22 << 26];
++        let mut unit = unit_with(&program, &[IDENTITY]);
++        unit.prepare();
++        let inputs: Vec<_> = (0..20).map(|i| [[i as f32 + 1.0, 2.0, 3.0, 4.0]; INPUT_REGISTERS]).collect();
++        for _ in 0..2 {
++            let primitives = run_geometry_many(&unit, &inputs);
++            assert_eq!(primitives.len(), inputs.len());
++            assert_eq!(primitives[0][0][0][0], TEMP_START);
++            for (primitive, before) in primitives[1..].iter().zip(&inputs) {
++                assert_eq!(primitive.len(), 1);
++                assert!(primitive[0].iter().all(|corner| corner[0] == before[0]));
++            }
++        }
++        assert_eq!(run_geometry_many(&unit, &inputs[..1])[0][0][0][0], TEMP_START);
++    }
+ }
+-- 
+2.35.1.windows.2
+

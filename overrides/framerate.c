@@ -18,6 +18,7 @@
  * actually got here. For experiments: REM3D_FPS_MAX, REM3D_FPS_BASE set mMaxFps
  * and mFps, REM3D_FPS_FIXED=0/1 the fixed step.
  */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,10 +73,12 @@ static void set_up(void) {
 }
 
 void aim_game_frame(Context *ctx); /* aim.c: a mission in play, for zakuro's pointer hold */
+static void step_frame(Context *ctx); /* below */
 
 RECOMP_OVERRIDE(0x00609790) {
     uint32_t self = ctx->r[0];
     aim_game_frame(ctx);
+    step_frame(ctx);
     if (!set_up_done) set_up();
     if (force_max > 0) mem_write32(ctx, self + 0x30, as_bits(force_max));
     if (force_base > 0) mem_write32(ctx, self + 0x2C, as_bits(force_base));
@@ -105,4 +108,151 @@ RECOMP_OVERRIDE(0x00609790) {
         }
     }
     TAIL_CALL(RECOMP_ORIGINAL(0x00609790));
+}
+
+/* The range of a shot at 60 fps.
+ *
+ * The weapons' move (0x58F3D8, once a step) takes the whole velocity off the
+ * range left, but moves the shot by velocity x step. The two only agree at steps
+ * of 1.0: at 0.5 every shot stopped at half its range, short of what the laser
+ * dot was on. The range left is set here so that the game's own sum takes off
+ * only what the shot will really move, and the last step ends at the range.
+ *
+ * Fields: +0x14 the step, +0xE34 flags (1: thrown, falls, 4: has a range, 0x10: in use),
+ * +0xE3C the range left (0: the shot ends), +0xE40 the velocity (x, y, z),
+ * +0x40 the place (x, y, z).
+ *
+ * REM3D_SHOT_LOG=<file> logs every step of every shot and throw: the object, its
+ * class's vtable, the flags, the step, the game's range left before the step, the speed, the place,
+ * and for a spinning throw (below) the time and how it's turned (a quaternion). Also every step of
+ * the two enemies' counters below.
+ */
+static FILE *shot_log(void) {
+    static FILE *shots;
+    static int looked;
+    if (!looked) {
+        const char *path = getenv("REM3D_SHOT_LOG");
+        looked = 1;
+        if (path && *path) shots = fopen(path, "w");
+    }
+    return shots;
+}
+
+static void log_shot(Context *ctx, uint32_t self, uint32_t flags, float step, float left, float speed) {
+    FILE *shots = shot_log();
+    if (!shots) return;
+    fprintf(shots, "%08X %08X flags %X step %.3f left %.1f speed %.1f at %.1f %.1f %.1f\n", self, mem_read32(ctx, self), flags,
+            step, left, speed, as_float(mem_read32(ctx, self + 0x40)), as_float(mem_read32(ctx, self + 0x44)),
+            as_float(mem_read32(ctx, self + 0x48)));
+    fflush(shots);
+}
+
+/* The spin of a thrown weapon at 60 fps.
+ *
+ * uWeapon::vf35 (0x592974) moves a weapon, then turns what is thrown by +0xE50 once
+ * a step, whatever the step's length: twice as fast at 60. The throws set it to 25
+ * degrees. It's scaled from the move until the next one or the next frame; another class of
+ * weapon keeps a height there, so only those 25 degrees are touched.
+ */
+#define SPIN 0x3EDF66F4u
+static struct { uint32_t at, scaled; } spin;
+
+static void spin_back(Context *ctx) {
+    if (spin.at && mem_read32(ctx, spin.at) == spin.scaled) mem_write32(ctx, spin.at, SPIN);
+    spin.at = 0;
+}
+
+static void spin_scale(Context *ctx, uint32_t self, float step) {
+    FILE *shots = shot_log();
+    if (mem_read32(ctx, self + 0xE50) != SPIN) return;
+    if (shots)
+        fprintf(shots, "%.4f spin %08X %08X turned %.4f %.4f %.4f %.4f\n", now_s(), self, mem_read32(ctx, self),
+                as_float(mem_read32(ctx, self + 0x50)), as_float(mem_read32(ctx, self + 0x54)),
+                as_float(mem_read32(ctx, self + 0x58)), as_float(mem_read32(ctx, self + 0x5C)));
+    if (force_max <= 0 || step <= 0 || step == 1.0f) return;
+    spin.at = self + 0xE50;
+    spin.scaled = as_bits(as_float(SPIN) * step);
+    mem_write32(ctx, spin.at, spin.scaled);
+}
+
+RECOMP_OVERRIDE(0x0058F3D8) {
+    uint32_t self = ctx->r[0];
+    uint32_t flags = mem_read32(ctx, self + 0xE34);
+    spin_back(ctx);
+    if ((flags & 1) && ctx->r[14] == 0x00592A48u) spin_scale(ctx, self, as_float(mem_read32(ctx, self + 0x14)));
+    if (flags & 0x10) {
+        float step = as_float(mem_read32(ctx, self + 0x14));
+        float left = as_float(mem_read32(ctx, self + 0xE3C));
+        float x = as_float(mem_read32(ctx, self + 0xE40));
+        float y = as_float(mem_read32(ctx, self + 0xE44));
+        float z = as_float(mem_read32(ctx, self + 0xE48));
+        float speed = sqrtf(x * x + y * y + z * z);
+        log_shot(ctx, self, flags, step, left, speed);
+        if (force_max > 0 && (flags & 4) && step > 0 && step != 1.0f && left > 0 && speed > 0) {
+            float moved = speed * step;
+            /* the game then does: left -= speed, or, below speed, cuts the velocity to left and ends */
+            left = left >= moved ? left - moved + speed : left / step;
+            mem_write32(ctx, self + 0xE3C, as_bits(left));
+        }
+    }
+    TAIL_CALL(RECOMP_ORIGINAL(0x0058F3D8));
+}
+
+/* The Gatling man's gun at 60 fps.
+ *
+ * His shooting state's update (cMerceGatlinggunStateGunShot::vf11) changes the
+ * gun's pitch (+0x30, degrees) by a fixed amount a step: raising it, following the
+ * player and bringing it back, all twice as fast at 60. What a step changed is scaled after the
+ * update; where a phase ends (*(+4)+0x14) it sets the pitch, which stays. The pitch in radians goes
+ * to the man (+0x10) at +0x14B0.
+ *
+ * The update comes back to this address, so that it also does after the host took over in between.
+ */
+#define GUN 0x0054FC8Cu
+static struct { uint32_t lr, sp, self, phase; float pitch, step; } gun;
+
+static uint32_t gun_phase(Context *ctx, uint32_t self) { return mem_read32(ctx, mem_read32(ctx, self + 4) + 0x14); }
+
+static uint32_t gun_done(Context *ctx) {
+    uint32_t lr = gun.lr, man = mem_read32(ctx, gun.self + 0x10), phase = gun_phase(ctx, gun.self);
+    float pitch = as_float(mem_read32(ctx, gun.self + 0x30));
+    gun.lr = 0;
+    if (force_max > 0 && gun.step > 0 && gun.step != 1.0f && phase == gun.phase && pitch != gun.pitch) {
+        pitch = gun.pitch + (pitch - gun.pitch) * gun.step;
+        mem_write32(ctx, gun.self + 0x30, as_bits(pitch));
+        mem_write32(ctx, man + 0x14B0, as_bits(pitch * as_float(0x3C8EFA36u)));
+    }
+    if (shot_log()) fprintf(shot_log(), "%.4f gun %08X step %.3f phase %u pitch %.2f shots %u\n", now_s(), man, gun.step, phase, pitch,
+                            mem_read32(ctx, gun.self + 0x34));
+    RETURN_TO(lr);
+}
+
+RECOMP_OVERRIDE(0x0054FC8C) {
+    if (gun.lr && ctx->r[13] == gun.sp) return gun_done(ctx);
+    uint32_t self = ctx->r[0];
+    gun.lr = ctx->r[14];
+    gun.sp = ctx->r[13];
+    gun.self = self;
+    gun.phase = gun_phase(ctx, self);
+    gun.pitch = as_float(mem_read32(ctx, self + 0x30));
+    gun.step = as_float(mem_read32(ctx, mem_read32(ctx, self + 0x10) + 0x14));
+    ctx->r[14] = GUN;
+    uint32_t back = RECOMP_ORIGINAL(0x0054FC8C)(ctx);
+    return back == GUN ? gun_done(ctx) : back;
+}
+
+/* Bui Kichwa's entrance at 60 fps: cMerceBuiKichwaStateAppear::vf10 takes 1 off its
+ * wait (+0x20, 10 steps) every step; made up to the step's length here. r1 is the enemy. */
+RECOMP_OVERRIDE(0x00544730) {
+    uint32_t wait = ctx->r[0] + 0x20;
+    float step = as_float(mem_read32(ctx, ctx->r[1] + 0x14)), left = as_float(mem_read32(ctx, wait));
+    if (shot_log()) fprintf(shot_log(), "%.4f entrance %08X step %.3f left %.2f\n", now_s(), ctx->r[1], step, left);
+    if (force_max > 0 && step > 0 && step < 1.0f) mem_write32(ctx, wait, as_bits(left + 1.0f - step));
+    TAIL_CALL(RECOMP_ORIGINAL(0x00544730));
+}
+
+/* once a frame, none of the above is under way */
+static void step_frame(Context *ctx) {
+    spin_back(ctx);
+    gun.lr = 0;
 }
