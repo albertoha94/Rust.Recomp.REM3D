@@ -278,14 +278,17 @@ impl TitleMenu {
             self.title_waits(now).then_some(help::Place::Title)
         };
         let scheme = zakuro::input_scheme();
-        // a menu under the help screen takes no mouse, and none's presses
-        self.helped = self.help.update(now, place, scheme);
+        // a menu under the help screen takes no mouse, and none's presses; F1 does nothing over
+        // the inventory, nor Tab over help
+        self.helped = self.help.update(now, place, scheme, self.hub.inventory_shown(now));
+        self.hub.inventory_update(ctx, now, &Canvas::new(ctx), mouse, scheme, self.help.shown(now));
         if self.helped {
             self.last_used.mouse(now, mouse, None);
             zakuro::take_menu_presses();
         }
         self.paint_menus(ctx, now, if self.helped { Mouse { at: None, ..Mouse::default() } } else { mouse });
         let textures = Self::textures(&mut self.textures, &self.assets, ctx);
+        self.hub.inventory_paint(&Canvas::new(ctx), textures, now);
         let options = &self.options;
         self.help.paint(&Canvas::new(ctx), textures, &|label| options.text(label), now, scheme);
     }
@@ -1321,6 +1324,11 @@ impl Canvas {
 
     /// handoff 2: the actions bar, bottom left
     fn actions(&self, textures: &Textures, actions: &[(Prompt, &str)]) {
+        self.actions_at(textures, actions, 4.0 * PT, 1080.0 - 4.0 * PT - 18.0 * PT);
+    }
+
+    /// the actions bar w/ its top left corner at x, y
+    fn actions_at(&self, textures: &Textures, actions: &[(Prompt, &str)], x: f32, y: f32) {
         let (h, pad, label_scale) = (18.0 * PT, 6.0 * PT, 2.5);
         let disc = 13.0 * PT;
         let key = |name: &str| (textures.eng.font.width(name) * 2.0 + 8.0 * PT).max(disc);
@@ -1343,7 +1351,6 @@ impl Canvas {
             w += width(prompt) + 3.0 * PT + textures.eng.font.width(label) * label_scale + 9.0 * PT;
         }
         let w = w - 9.0 * PT + pad;
-        let (x, y) = (4.0 * PT, 1080.0 - 4.0 * PT - h);
         self.fill(x, y, w, h, rgba(INK, 0.5));
         self.fill(x, y + h - PT, w, PT, rgba(ACCENT_HI, 1.0));
         for (prompt, label, at) in parts {

@@ -82,7 +82,9 @@ fn rows(shows: Shows) -> [Vec<Row>; 2] {
         left.push(("Change Weapon", vec![Button("D-pad up"), Slash, Button("D-pad down")]));
         left.push(("Signals", vec![Button("X"), Plus, DPad]));
     }
-    right.push(("Action", vec![Button(if c { "R" } else { "Y" })]));
+    // the keyboard's own Action key, never a shot (overrides/keyboard.c), unless a console button
+    // is bound to E: then the game's, the shoot button while not aiming
+    right.push(("Action", if keyboard && action_key_free() { vec![Key("E")] } else { vec![Button(if c { "R" } else { "Y" })] }));
     if c {
         right.extend(own("Use Herb"));
     } else {
@@ -91,7 +93,16 @@ fn rows(shows: Shows) -> [Vec<Row>; 2] {
     right.push(("Dash (Wesker)", vec![Button("D-pad right")]));
     right.push(("Pause", if keyboard { vec![Key("Esc"), Slash, Button("Start")] } else { vec![Button("Start")] }));
     right.push(("Help", vec![Key(if keyboard { "F1" } else { "View" })]));
+    // the inventory grid (hub/inventory.rs), level w/ Help: keyboard only for now
+    if keyboard {
+        left.push(("Inventory", vec![Key("Tab")]));
+    }
     [left, right]
+}
+
+/// E is the Action key (launcher main.rs action_keys) while no console button is bound to it
+pub(super) fn action_key_free() -> bool {
+    zakuro::extra_free(zakuro::ExtraInput::Key(zakuro::KeyCode::KeyE))
 }
 
 pub(super) struct HelpScreen {
@@ -110,10 +121,12 @@ impl HelpScreen {
 
     /// takes its presses; place: where the launcher's own menus are, if they're where it opens.
     /// Whether it's over a menu, which takes no input meanwhile
-    pub(super) fn update(&mut self, now: Instant, menu: Option<Place>, scheme: Scheme) -> bool {
+    pub(super) fn update(&mut self, now: Instant, menu: Option<Place>, scheme: Scheme, blocked: bool) -> bool {
         let value = zakuro::frontend_value(SLOT_PLACE);
         let place = menu.or(Place::of_the_game(value));
         let (toggle, close) = zakuro::take_help_presses();
+        // the inventory grid is up: F1 does nothing
+        let toggle = toggle && !blocked;
         if let Some(sound) = self.step(now, place, toggle, close) {
             super::play(sound);
         }
@@ -132,6 +145,11 @@ impl HelpScreen {
         });
         self.pause_bar.set(now, place == Some(Place::Paused) && self.up.is_none());
         shown && self.over != Place::Play
+    }
+
+    /// up, or on its way out
+    pub(super) fn shown(&self, now: Instant) -> bool {
+        self.up.is_some() || self.fade.opacity(now) > 0.0
     }
 
     /// what's left of the bar of the menu under it: help shows its own there

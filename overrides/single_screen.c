@@ -1,10 +1,12 @@
 /* Single-screen HUD (roadmap M4.2).
  *
  * In a mission the touch screen holds the weapon and item grid, the three
- * skill slots and the minimap. The skill slots and the minimap are shown on
- * the top screen as well, live copies of those parts of the touch screen that
- * zakuro draws over the top one (zakuro_screen_overlay_*, patches/0003). The
- * grid stays on the touch screen, which still comes up on demand.
+ * skill slots and the minimap. The minimap is shown on the top screen as well,
+ * a live copy of that part of the touch screen that zakuro draws over the top
+ * one (zakuro_screen_overlay_*, patches/0003). The skill slots were copied up
+ * too, under the score, till the port's inventory grid (Tab, inventory.c) had
+ * them (the user, 2026-12-20: "we don't need them in the main screen anymore").
+ * The grid stays on the touch screen, which still comes up on demand.
  *
  * They show while the touch screen holds the mission's HUD (uGUI_CockpitSub
  * draws) and nothing else: in play every other unit draws no objects there, so
@@ -45,8 +47,8 @@ static void set_up(void) {
 static void place(float opacity) {
     /* the minimap, top right, its right edge lined up with the message box under it */
     zakuro_screen_overlay_set(0, 162.1f, 41.5f, 156.2f, 155.7f, -80.0f, 2.2f, 60.0f, 59.8f, opacity);
-    /* the skill slots, under the score, centred on it */
-    zakuro_screen_overlay_set(1, 201.6f, 1.5f, 117.1f, 37.1f, 36.7f, 29.8f, 53.3f, 16.9f, opacity);
+    /* the skill slots, under the score, centred on it: no more (the grid has them) */
+    zakuro_screen_overlay_set(1, 201.6f, 1.5f, 117.1f, 37.1f, 36.7f, 29.8f, 53.3f, 16.9f, 0.0f);
 }
 
 /* menus.c: a unit other than the mission's HUD drew objects on the touch screen */

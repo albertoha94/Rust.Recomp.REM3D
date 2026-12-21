@@ -23,6 +23,15 @@ Older decisions and how they were built: `PORT_ROADMAP.md`, M7.
 | 2026-12-19 | Help may cover the timer and the score; "Page Down" in two words, short forms for the longest key names |
 
 | 2026-12-19 | TYPE C, and only TYPE C, gets weapon and herb controls of the port's own: see "TYPE C's weapons and herb" |
+| 2026-12-20 | Tab opens an inventory grid of our own in a mission (mock 12 v2, approved): see "Inventory grid" |
+| 2026-12-20 | "F1 Help" shows under the skill slots for 8 s when a mission starts (mock 11, the designer's recommendation) |
+| 2026-12-20 | Keyboard and mouse first; the controller (Y opens and closes it) once that is settled |
+| 2026-12-20 | "Make it reload without aiming": R alone reloads (TYPE A, keyboard) |
+| 2026-12-20 | "Make it so I can pick items or interact with E, I DON'T want to shoot with E" |
+| 2026-12-20 | "Instead of Enter, I want to select items with E" (in the grid) |
+| 2026-12-20 | "Make Q heal instead. And the taunt move it to T for now." In the grid neither heals |
+| 2026-12-20 | The skills leave the HUD (the grid has them); "F1 Help" takes their place, level with the score |
+| 2026-12-20 | Mock 13: the skill plate at full size, sized once as the grid opens, "LV.n" at its top right |
 
 ## Waiting for the user
 
@@ -129,9 +138,10 @@ As built, each row checked in the game (2026-12-19). Keyboard and mouse defaults
 | Walk, Rotate, Run, Strafe, Aim, Shoot, Reload | as Details says for the type | as Details says; Reload is 4 / D-pad left |
 | Quick Turn | S + R / left stick down + A | 1 / D-pad up |
 | Change Weapon | 1, 3 / D-pad up, down | the wheel / LT, RT (the port's own) |
-| Signals | Q + 1-4 / Y + D-pad | 3 + E, R, Q, left mouse / D-pad down + face buttons |
-| Action (pick up) | left mouse / X: the shoot button, not aiming | right mouse / RB: the same rule |
-| Use Herb | E / B | F / right stick click (the port's own) |
+| Signals | T + 1-4 / Y + D-pad | 3 + Q, R, T, left mouse / D-pad down + face buttons |
+| Action (pick up) | E (the port's own, never a shot) / X: the shoot button, not aiming | E / RB: the same rule |
+| Use Herb | Q / B | F / right stick click (the port's own) |
+| Reload (TYPE A, keyboard) | R, aiming or not | as before |
 | Dash (Wesker only) | 2 / D-pad right | the same |
 | Pause | Esc, P / Menu | the same |
 | Help | F1 / View | the same |
@@ -166,6 +176,69 @@ As built, each row checked in the game (2026-12-19). Keyboard and mouse defaults
   the game doesn't use it. Select stays on Backspace.
 - Pictures for PS5, Switch and Steam Deck pads are not planned here: only keyboard, mouse and Xbox are supported now.
 
+## Inventory grid
+
+Built 2026-12-20 from mock 12 v2 (`screenshots/mock/m7/12_inventory.html`), keyboard and mouse only. The 3DS reached the
+grenades and the herb only on its touch screen; the grid is ours, not the touch screen's art.
+
+- **Tab** opens and closes it in a mission in play (not under the start pages or MISSION START). **Esc** closes it and does
+  not pause. P closes it and pauses. It fades in and out over 0.2 s, with help's sounds. The mission keeps running.
+- Left plate: WEAPONS (the three of the set) and ITEMS (herb, then the two grenade slots, as the touch screen orders them)
+  with their counts, SKILLS below. Right plate: the selected slot's picture, its name from the game's text, its counts or
+  the skill's effect at its level, and IN HAND. The slot in hand is filled orange.
+- The box opens on what is in hand. WASD (the circle pad's keys) and the arrows move it, held keys repeat after 0.4 s every
+  0.15 s; it doesn't wrap and skips what can't be chosen (an item at 0, a slot with nothing). The mouse over a slot moves the
+  box there; our pointer shows over the grid while the mouse is in use (2026-12-20, it used to hide over the plates).
+- Which grenade is in slot 4 and which in 5 is the mission's (its first and second grenade kinds): names, pictures and
+  counts follow it. Item pictures are centred on the icon, not the sheet's cell.
+- The skill plate (mock 13): the effect at Font_eng 3.0, 62 apart from the plate's top + 400, wrapped at 530; the plate's
+  height, max(560, 400 + 62 (n - 1) + 88), is set when the grid opens from the longest of the three skills at their
+  levels and kept till it closes. "LV.n" (the game's skill_level_0n) at its top right.
+- E or a left click: a weapon or a grenade is put in hand and the grid closes; the herb is used and it closes; a
+  skill does nothing. The pick goes through the touch screen's own path in the game (sGamePad 0x6F91E4 / 0x6F930C,
+  overrides/inventory.c), so the game decides: when it refuses (reloading, hit, grabbed) its "no" sound plays and its
+  "no use" sign shows on the slot for 0.4 s; the grid stays.
+- Inside it Q, R, T, 1-4, right click, the wheel and F1 do nothing (no herb, no reload); E only chooses; the character
+  stops.
+- It closes by itself when play stops: the pause, time up, "Continue?", results.
+- With `REM3D_OWN_MENUS=0` there is no grid and no prompt; Tab stays zakuro's fast forward.
+- **Tab** is zakuro's hold-to-fast-forward when no console button is on it. In a mission in play it is the grid's now; in
+  menus, the pause and loading it is still fast forward. If a player binds a 3DS button to Tab, that binding wins and the
+  grid has no key (none of the defaults or the user's settings use Tab, 2026-12-20).
+- Help lists "Inventory Tab" level with Help (keyboard only). Details does not: its nine rows are full in TYPE C.
+
+## Keyboard in missions (2026-12-20)
+
+Built after the user's hand test of the grid. Keyboard only; the controller is the next step.
+
+| Key | Before | Now |
+|---|---|---|
+| E | the 3DS A: use the herb | **Action** of its own: holds the shoot button while not aiming (Y; R in TYPE C), so it picks up, takes a time bonus, jumps down, does the prompts' "Y". While the aim button is held it does nothing, and a hold ends for good when aiming starts. In the grid it chooses |
+| Q | the 3DS X: signals (Q + 1-4), and the taunt alone | the 3DS A: use the herb (TYPE A, B, D; in TYPE C the A button turns the player right) |
+| T | C-stick up (the game never reads it) | the 3DS X: signals (T + 1-4) and the taunt |
+| Y | nothing | C-stick up (never read) |
+| R | the 3DS B: reload only while aiming (R held + R key); S + R quick turn | the same, and in TYPE A R alone reloads (overrides/keyboard.c) |
+
+- **How R reloads:** the game asks "reload pressed?" (sGamePad 0x6F9B68) also outside aiming, from the upper body's
+  waiting and running states (Upper::WaitState 0x56E7B8, FullMoveWaitState 0x56C64C, after checking the weapon can be
+  reloaded; that is how TYPE C's D-pad left reloads); in TYPE A it says yes only with R held.
+  Here it says yes there for a fresh B without the circle pad held down. Only in TYPE A and with the keyboard and mouse
+  used last: in TYPE B, B + circle pad turns, in TYPE D it runs. The reload, its sound and its refusals are the game's.
+- **How E acts:** zakuro's `action_keys`: while E is held the console's Y (R in TYPE C) is held, as overrides/keyboard.c
+  names it each frame, only in play with the player acting, never with the grid up. If a console button is bound to E,
+  that binding wins and E is not Action.
+- **Bindings move by themselves** (zakuro key update "rem3d q herb, t signals, e action (2026-12-20)"): C-stick up T to Y,
+  X Q to T, A E to Q, each only while still on its old key and only if no other button is on the new one.
+- Mission keys never act in menus: Q stays the menus' page key and CHARACTER SELECT's profile, E MEDAL's next page.
+- Help, Details (TYPE A keyboard: Reload "R"), README and the grid's bar follow.
+
+## Help prompt in a mission
+
+"F1 Help" in the help screen's bar style where the HUD's skill slots were (x 108, level with the score's left edge, y 145 on
+the game's picture; the slots are no longer copied up, 2026-12-20), from the moment the
+player can act after each mission start (restarts too) for 8 s, then a 0.5 s fade. Not drawn while the pause, help or the
+grid is up, nor when the controller was used last.
+
 ## Keys per screen
 
 Only the changes; every other key stays.
@@ -173,6 +246,9 @@ Only the changes; every other key stays.
 | Screen | Before | After |
 |---|---|---|
 | Mission | P / Menu pause; Esc nothing; F1 freezes; View = Select | Esc, P / Menu pause; F1 / View help |
+| Mission (2026-12-20) | Tab fast forward | Tab inventory grid; Tab and Esc close it |
+| Mission (2026-12-20) | E herb, Q signals, R reload only aiming | Q herb, T signals, E Action, R reload (TYPE A) |
+| Grid (2026-12-20) | Enter, Space, click choose | E, click choose |
 | PAUSED | Esc / B resume | the same, and F1 / View help |
 | MEDAL | Z / C, LB / RB page | Q / E, LB / RB page |
 | Title, hub main menu | F1 freezes | F1 / View help |

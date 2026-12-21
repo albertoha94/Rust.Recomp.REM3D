@@ -12,13 +12,14 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use zakuro::Scheme;
+use zakuro::{egui, Scheme};
 
 use super::screens::Fade;
 use super::{rgba, Canvas, Mouse, Textures, BLACK};
 
 mod art;
 mod draw;
+mod inventory;
 mod medal;
 mod person;
 mod select;
@@ -26,6 +27,7 @@ mod select;
 use art::{Art, Pictures};
 pub(in crate::menus) use draw::Layout;
 use draw::{Heat, Scene};
+use inventory::Inventory;
 use medal::Medals;
 use person::Person;
 use select::Select;
@@ -297,6 +299,8 @@ pub(super) struct HubMenu {
     select: Select,
     person: Person,
     medals: Medals,
+    /// the inventory grid on Tab in a mission, and the mission's help prompt
+    inventory: Inventory,
     /// the message that a level was opened, and which, held while it fades out
     notice: Fade,
     notice_level: usize,
@@ -326,6 +330,7 @@ impl HubMenu {
             select: Select::new(&messages),
             person: Person::new(&messages),
             medals: Medals::new(&messages),
+            inventory: Inventory::new(),
             notice: Fade::default(),
             notice_level: 0,
             messages,
@@ -403,6 +408,20 @@ impl HubMenu {
             }
         }
         self.show != Show::Hidden
+    }
+
+    /// the inventory grid in a mission: its keys and the mouse (help: the help screen is up)
+    pub(super) fn inventory_update(&mut self, ctx: &egui::Context, now: Instant, canvas: &Canvas, mouse: Mouse, scheme: Scheme, help: bool) {
+        self.inventory.update(ctx, now, canvas, mouse, scheme, help);
+    }
+
+    /// it's up, or on its way out: help doesn't open meanwhile
+    pub(super) fn inventory_shown(&self, now: Instant) -> bool {
+        self.inventory.shown(now)
+    }
+
+    pub(super) fn inventory_paint(&mut self, canvas: &Canvas, textures: &Textures, now: Instant) {
+        self.inventory.paint(canvas, textures, &mut self.art, &self.messages, now);
     }
 
     /// the main menu waits for the player, w/o a message over it: the help screen opens there

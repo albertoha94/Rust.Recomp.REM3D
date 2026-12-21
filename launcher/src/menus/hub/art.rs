@@ -46,6 +46,8 @@ struct Sheets {
     tiles: Image,
     medals: Image,
     people: [Image; 2],
+    /// the cockpit's: the "no use" sign
+    cockpit: Image,
 }
 
 /// a picture being made, then uploaded
@@ -82,11 +84,16 @@ pub(super) struct Art {
     tiles: Picture,
     medals: Picture,
     locked: Picture,
+    items: Picture,
+    no_use: Picture,
     stages: Vec<Option<Picture>>,
     backs: Vec<Option<Picture>>,
     weapons: Vec<Option<Picture>>,
     people: Vec<Option<Picture>>,
 }
+
+/// the cockpit's a_wp_no_use, a red circle w/ a slash: a pick the game refused
+const NO_USE: [usize; 4] = [438, 26, 72, 72];
 
 /// the portraits in chara: the "?" and the special weapons' one
 const LOCKED: [usize; 4] = [57, 190, 52, 44];
@@ -136,8 +143,9 @@ impl Art {
             tiles: read("02_icon/tex/chara_ID_HQ.tex")?,
             medals: read("02_icon/tex/trofy_ID_HQ.tex")?,
             people: [read("30_menu/tex/plof_0_ID_HQ.tex")?, read("30_menu/tex/plof_1_ID_HQ.tex")?],
+            cockpit: read("10_cockpit/tex/cockpit_00_ID_HQ.tex")?,
         });
-        let [item, skill, tiles, locked, medals] = [0; 5].map(|_| sheets.clone());
+        let [item, skill, tiles, locked, medals, items, no_use] = [0; 7].map(|_| sheets.clone());
         Ok(Art {
             wireframe: Picture::new("rem3d hub wireframe".into(), move || wireframe),
             plate: Picture::new("rem3d hub plate".into(), move || enlarge(&crop(&item.item, [192, 192, 64, 64]), 4, true)),
@@ -145,6 +153,8 @@ impl Art {
             tiles: Picture::new("rem3d hub tiles".into(), move || enlarge(&tiles.tiles, 4, true)),
             medals: Picture::new("rem3d hub medals".into(), move || enlarge(&medals.medals, 4, true)),
             locked: Picture::new("rem3d hub locked".into(), move || enlarge(&grey(crop(&locked.tiles, LOCKED)), 4, true)),
+            items: Picture::new("rem3d hub items".into(), move || enlarge(&items.item, 4, true)),
+            no_use: Picture::new("rem3d hub no use".into(), move || enlarge(&crop(&no_use.cockpit, NO_USE), 4, true)),
             stages: none(STAGES),
             backs: none(STAGES),
             weapons: none(10),
@@ -191,6 +201,13 @@ impl Art {
                 self.weapons_ready(set);
             }
         }
+    }
+
+    /// the inventory's: the item sheet at 4x, 64 x 64 an item before that, and the "no use" sign;
+    /// None till they're made (they're made at load)
+    pub(super) fn inventory(&mut self, ctx: &egui::Context, set: usize) -> Option<(TextureHandle, TextureHandle, TextureHandle, TextureHandle)> {
+        let ready = self.items.ready() && self.no_use.ready() && self.skills.ready() && self.weapons_ready(set.min(8));
+        ready.then(|| (self.items.get(ctx).clone(), self.no_use.get(ctx).clone(), self.skills.get(ctx).clone(), self.weapons(ctx, set.min(8))))
     }
 
     /// MEDAL's sheet at 4x

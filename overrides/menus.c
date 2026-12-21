@@ -326,7 +326,7 @@ enum { SLOT_MOUSE_ROW = 8, SLOT_MOUSE_PRESS = 9 };
 /* B asked to quit (bumped), and the launcher's quit dialog is open (nonzero) */
 enum { SLOT_QUIT_ASK = 4, SLOT_DIALOG_OPEN = 10 };
 enum { SLOT_DIALOG_SOUND = 11 };
-enum { DIALOG_MOVE = 1, DIALOG_DECIDE = 2, DIALOG_CANCEL = 4, HELP_OPENS = 8, HELP_CLOSES = 16 }; /* the last two: help_sound */
+enum { DIALOG_MOVE = 1, DIALOG_DECIDE = 2, DIALOG_CANCEL = 4, HELP_OPENS = 8, HELP_CLOSES = 16, INV_NO = 32 }; /* the last three: help_sound */
 #define SOUND_PTR 0x008D58ACu  /* -> what the title plays its menu sounds through */
 #define PLAY_SOUND 0x005AC1D8u /* (that, sound id, owner) */
 #define ATTRACT_HOLD 300.0f /* frames of PRESS START's 600 before the attract movie */
@@ -644,10 +644,18 @@ int help_sound_back(Context *ctx, uint32_t at) {
 }
 
 uint32_t help_sound(Context *ctx, uint32_t at) {
-    uint32_t asked = zakuro_frontend_get(SLOT_DIALOG_SOUND), ours = asked & (HELP_OPENS | HELP_CLOSES);
+    uint32_t asked = zakuro_frontend_get(SLOT_DIALOG_SOUND), ours = asked & (HELP_OPENS | HELP_CLOSES | INV_NO);
     if (!ours || sound_call.at || !mem_read32(ctx, SOUND_PTR)) return 0;
-    zakuro_frontend_set(SLOT_DIALOG_SOUND, asked & ~ours);
-    return unit_sound(ctx, at, ctx->r[0], ours & HELP_OPENS ? 8 : 3);
+    /* one a frame: the rest the next */
+    uint32_t one = ours & INV_NO ? INV_NO : ours & HELP_OPENS ? HELP_OPENS : HELP_CLOSES;
+    zakuro_frontend_set(SLOT_DIALOG_SOUND, asked & ~one);
+    if (one == INV_NO) {
+        /* the inventory's refused pick (inventory.c): the game's sound for a refused weapon change,
+         * w/ the owner it gives (0x584660) */
+        uint32_t owner = mem_read32(ctx, 0x008D586Cu);
+        return unit_sound(ctx, at, owner ? mem_read32(ctx, owner + 0x28) : ctx->r[0], 4);
+    }
+    return unit_sound(ctx, at, ctx->r[0], one == HELP_OPENS ? 8 : 3);
 }
 
 RECOMP_OVERRIDE(0x004AD8A4) { /* uTitleMerce::vf8, its update */

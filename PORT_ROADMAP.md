@@ -647,6 +647,22 @@ per mock 1; the game's own logic still runs them.
     end's own menu, since the popup is now up behind our options.
 - Open: the intro's
   MT Framework logo still pops the touch screen up (title states 5-7, as before).
+- Inventory grid on Tab and the mission's "F1 Help" prompt (2026-12-20, mocks 12 v2 and 11,
+  keyboard and mouse only; docs/DESIGN-CONTROLS.md has the rules). `overrides/inventory.c` hands
+  the player's cBioItemPack (uPlayer +0xDDC: slots 0-2 weapons, 3 herb, 4-5 grenades, counts at
+  +0xD50) to zakuro slots 64-79 (zakuro now has 128) and makes picks thru the touch panel's own
+  path: it answers sGamePad's "touched?" 0x6F91E4 and "which?" 0x6F930C for uPlayer 0x584574,
+  which calls 0x4FF1B4 itself, so the change, the herb, the sounds and the refusals (reloading,
+  hit) are the game's; a refused pick plays sound 4 (help_sound) and shows the cockpit's
+  a_wp_no_use sign. `launcher/src/menus/hub/inventory.rs` draws it in MEDAL's style; zakuro's
+  Frontend::grid gives it Tab (in play only; fast forward elsewhere) and Esc, and keeps every
+  input but Start from the game while it's up. Mission starts are counted at the start pages
+  (each start and restart); the prompt shows for 8 s from the first frame of play.
+  Grenades: 0x80050900 hand, 0x80050920 flash; no character's starting set has any (table
+  0x8ACA90), so a real grenade wasn't picked in a test; from the code, when the one in hand runs
+  out the game goes back to the slot held before (+0x38). Grenade names follow the item sheet's
+  order (green hand, blue flash), as the touch panel draws slots 4 and 5.
+  Open: controller (Y, conflict to settle), "Tab Inventory" in the prompt (mock 11 a6).
 
 ## What stays 3DS-shaped, and why
 

@@ -255,8 +255,47 @@ RECOMP_OVERRIDE(0x00544730) {
     TAIL_CALL(RECOMP_ORIGINAL(0x00544730));
 }
 
+/* One grenade a throw at 60 fps.
+ *
+ * Upper::FireState::vf11 (0x56DEE8, r1 the player) throws a grenade (0x55F778, then 0x4FF0A4 takes
+ * one off the pack) when the motion's events (player +0x3A8 +0x108) have 0x20000000. At 30 fps that
+ * bit is up for one step; at 60 it stays up for two half steps, and the game threw two grenades
+ * for one press (seen: the count went 3, 2, 1 on two frames in a row; one at 30). So at a step
+ * under 1.0, a bit still up from the step before is hidden for the update and put back after it.
+ */
+#define THROW_EVENTS 0x4B0u /* 0x3A8 + 0x108 */
+#define THROW_BIT 0x20000000u
+#define FIRE_UPDATE 0x0056DEE8u
+static struct { uint32_t lr, sp, player; int up; } throw_;
+
+static uint32_t throw_done(Context *ctx) {
+    uint32_t lr = throw_.lr;
+    throw_.lr = 0;
+    mem_write32(ctx, throw_.player + THROW_EVENTS, mem_read32(ctx, throw_.player + THROW_EVENTS) | THROW_BIT);
+    RETURN_TO(lr);
+}
+
+RECOMP_OVERRIDE(0x0056DEE8) {
+    if (throw_.lr && ctx->r[13] == throw_.sp) return throw_done(ctx);
+    uint32_t player = ctx->r[1];
+    int up = (mem_read32(ctx, player + THROW_EVENTS) & THROW_BIT) != 0;
+    int again = up && throw_.up && throw_.player == player;
+    float step = as_float(mem_read32(ctx, player + 0x14));
+    throw_.player = player;
+    throw_.up = up;
+    if (up && shot_log()) fprintf(shot_log(), "%.4f throw event %08X step %.3f %s\n", now_s(), player, step, again ? "again: hidden" : "first");
+    if (!again || force_max <= 0 || step <= 0 || step >= 1.0f) TAIL_CALL(RECOMP_ORIGINAL(0x0056DEE8));
+    mem_write32(ctx, player + THROW_EVENTS, mem_read32(ctx, player + THROW_EVENTS) & ~THROW_BIT);
+    throw_.lr = ctx->r[14];
+    throw_.sp = ctx->r[13];
+    ctx->r[14] = FIRE_UPDATE;
+    uint32_t back = RECOMP_ORIGINAL(0x0056DEE8)(ctx);
+    return back == FIRE_UPDATE ? throw_done(ctx) : back;
+}
+
 /* once a frame, none of the above is under way */
 static void step_frame(Context *ctx) {
     spin_back(ctx);
     gun.lr = 0;
+    throw_.lr = 0;
 }

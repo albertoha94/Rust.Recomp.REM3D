@@ -58,6 +58,8 @@ void hud_pieces_frame(void);            /* single_screen.c */
 void pause_frame(Context *ctx);         /* menus.c */
 int hub_is_up(void);                    /* menus.c */
 void type_c_frame(Context *ctx, int in_play); /* type_c.c */
+void inventory_frame(Context *ctx, int play, int pages, unsigned acts); /* inventory.c */
+void keyboard_frame(Context *ctx, int in_play); /* keyboard.c */
 
 #define GAMEPAD_PTR 0x008BE7D8u /* -> sGamePad (sPad) */
 #define MAIN_PTR 0x008BE7C0u    /* -> sMain */
@@ -222,6 +224,8 @@ void aim_game_frame(Context *ctx) {
     menu_buttons_frame(!playing);
     help_frame(ctx, playing, takes);
     type_c_frame(ctx, in_play && takes && !hub_is_up());
+    inventory_frame(ctx, playing && takes, in_play && !takes, acts);
+    keyboard_frame(ctx, in_play && takes);
     continue_frame(ctx);
     pause_frame(ctx);
     hud_pieces_frame();

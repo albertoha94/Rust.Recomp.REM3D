@@ -24,7 +24,7 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | Full screen, top screen only: the touch screen never has to be called up; its menus pop up by themselves over a dimmed top screen | ✅ Tested |
 | Widescreen 16:9: a wider view of the stage | ✅ Tested |
 | HUD at the screen edges in widescreen | ✅ Tested |
-| Map and skills on the top screen during missions | ✅ Tested |
+| Minimap on the top screen during missions (the skills are in the inventory grid) | ✅ Tested |
 | 60 fps, at the game's normal speed | ✅ Tested |
 | The game's files read straight from disk (easy to mod) | ✅ Tested |
 | Saves and settings in `%APPDATA%\REM3D` | ✅ Tested |
@@ -41,6 +41,8 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | B / Esc goes back; on the title it asks before quitting | ✅ Tested |
 | Help screen (F1 / View): the controls of your control type, with your own keys, for the device you last used | ✅ Tested |
 | Esc opens and closes the pause in a mission | ✅ Tested |
+| Inventory grid on Tab in a mission: weapons, herb, grenades and skills; equip or use with E or a click (keyboard and mouse for now) | ⚠️ Not tested yet |
+| "F1 Help" shown for 8 s when a mission starts (keyboard and mouse) | ⚠️ Not tested yet |
 
 ### Controls
 
@@ -120,7 +122,7 @@ builds `rem3d.exe`.
 ```
 
 It finds the dump in `File` by itself (or asks once). **F2** opens zakuro's menu; choose **Settings** there. The
-port's own options come first (widescreen, 60 fps, HUD at the edges, map and skills on the top screen) and take
+port's own options come first (widescreen, 60 fps, HUD at the edges, map on the top screen) and take
 effect the next time the game starts. Graphics, sound and controls are further down.
 
 **Keep the dump and `build\romfs`** after building: the game reads both every time it runs.
@@ -138,26 +140,35 @@ own bindings. It opens from the title, the main menu, the pause and in a mission
 |---|---|---|
 | Circle pad (move) | W A S D | left stick |
 | R (ready weapon, hold) | right mouse | RB |
-| Y | left mouse | X |
-| A | E | B |
-| B | R | A |
-| X | Q | Y |
+| Y (shoot; while not aiming, Action) | left mouse | X |
+| A (use herb) | Q | B |
+| B (reload, quick turn with S) | R | A |
+| X (signals: hold with 1-4) | T | Y |
 | L | Left Shift | LB |
 | D-pad up / right / down / left | 1 / 2 / 3 / 4 | D-pad |
 | ZL / ZR (the game doesn't use them) | Z / C | LT / RT |
 | Previous / next weapon, only in TYPE C | mouse wheel up / down | LT / RT |
 | Use herb, only in TYPE C | F | right stick click |
+| Action (pick up, time bonus, jump down), never a shot | E | |
 | Start (pause) | P; **Esc** too, always | Menu |
 | Help | F1 | View |
+| Inventory grid (in a mission) | Tab | |
 | Select (the game doesn't use it) | Backspace | |
 
 The 3DS game's TYPE C changes weapons and uses the herb only on the touch screen, so the port gives it those two rows
 of its own. They can't be moved, but if you bind one of them to another button, your binding wins.
+**E** is the game's Action (the shoot button while not aiming: Y, or R in TYPE C) and never shoots: it does nothing
+while you aim. In TYPE A, **R** alone reloads, aiming or not (on the keyboard; S + R is still the quick turn).
+Settings saved before 2026-12-20 move the herb from E to Q and the signals from Q to T by themselves, unless you had
+put another button on Q or T.
 
 In every menu, **Enter** or **Space** selects, **Esc** or **Backspace** goes back, and the arrows or W A S D move.
 On an Xbox controller, **A** selects and **B** goes back.
 In CHARACTER SELECT, **Z** / **C** / **F** / **Q** (Xbox **LB** / **RB** / **X** / **Y**) open weapons, skills, costumes and the profile.
 In MEDAL, **Q** / **E** (Xbox **LB** / **RB**) turn the pages.
+In a mission, **Tab** opens the inventory: W A S D, the arrows or the mouse choose, **E** or a click puts
+a weapon or a grenade in hand or uses the herb, **Tab** or **Esc** closes it. Under it the game takes no keys. The mission goes on meanwhile. Tab is
+zakuro's hold-to-fast-forward everywhere else, as before.
 
 ## Options for testing
 

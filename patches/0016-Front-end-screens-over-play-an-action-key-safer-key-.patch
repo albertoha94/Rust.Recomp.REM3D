@@ -1,0 +1,339 @@
+From a40c1577de38c8ece42210ce0276098730c184ae Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Sun, 20 Dec 2026 21:23:07 -0600
+Subject: [PATCH] Front end screens over play, an action key, safer key updates
+
+Frontend::grid lets a front end put its own screen over the game in
+play. While the game is in play, Tab asks for it (take_grid_presses),
+unless a console button is bound to Tab. Outside play Tab is still
+fast forward. While the front end says the screen is up
+(set_grid_up): Esc only closes it, the game gets no input but Start,
+the pointer is free and the mouse does not aim, the extra controls do
+nothing, and held keys, buttons and the mouse are dropped when it
+opens or closes.
+
+Frontend::action_keys: while such a key is held, the console button
+the game names each frame (zakuro_action_button) is held too, and the
+hold ends for good once a button that blocks it is held (the aim
+button, so Action never becomes a shot). A console binding on the key
+wins.
+
+A key update never moves a button onto a key the player gave another
+button, unless that one moves off it in the same update.
+
+Front-end value slots go from 64 to 128. top_screen_width() tells a
+front end the top screen's shape.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro/src/lib.rs      | 131 ++++++++++++++++++++++++++++++++--
+ crates/zakuro/src/settings.rs |  29 +++++++-
+ 2 files changed, 153 insertions(+), 7 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 023720f..c748a73 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -115,6 +115,15 @@ pub struct Frontend {
+     pub help: bool,
+     /// controls of its own beside the console's buttons, which its game's C patches take (zakuro_extras)
+     pub extras: Vec<Extra>,
++    /// it has a screen of its own over the game in play (see take_grid_presses): Tab opens and
++    /// closes it while the game says it's in play (zakuro_escape_starts), not fast forward, unless
++    /// a console button is on Tab
++    pub grid: bool,
++    /// keys that hold the console button its game's C patches name each frame
++    /// (zakuro_action_button), while held, unless a console button is bound to them: a game's
++    /// "action" that is one of its buttons only at times (RE:M3D's E, the shoot button while not
++    /// aiming)
++    pub action_keys: Vec<KeyCode>,
+ }
+ 
+ /// bindings a front end moved: a name (made once, kept in settings.toml's key_updates) and
+@@ -236,6 +245,8 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         held_before: Default::default(),
+         help_was: Help::Away,
+         help_pad: [false; 2],
++        grid_was: false,
++        action_held: false,
+         script: frontend().and_then(|frontend| frontend.script.as_deref()).map(Script::parse),
+         orientation: settings.orientation,
+         top_shape: settings.top_shape,
+@@ -577,6 +588,10 @@ struct App {
+     /// open and close it (Back / Select, east) then
+     help_was: Help,
+     help_pad: [bool; 2],
++    /// a front end's screen over play was up last frame
++    grid_was: bool,
++    /// a front end's action key is held, and holds the button its game names (zakuro_action_button)
++    action_held: bool,
+     /// presses a test run makes by itself
+     script: Option<Script>,
+     orientation: Orientation,
+@@ -728,6 +743,7 @@ impl ApplicationHandler for App {
+                 backend.set_layout(self.screen_layout());
+                 backend.set_orientation(self.orientation.screen_orientation());
+                 backend.set_top_width(self.active.top_shape.width());
++                set_top_width(self.active.top_shape.width());
+                 backend.set_scaling(self.active.filter.screens(), self.active.integer_scale);
+                 backend.set_stereo(self.active.stereo());
+                 self.gui = Some(Gui::new(&window));
+@@ -1052,6 +1068,14 @@ impl App {
+             }
+             return;
+         }
++        if code == KeyCode::Tab && !self.settings.keys.binds(KeyCode::Tab) && self.grid_key() {
++            // a front end's screen over the game in play: one press, one toggle
++            if pressed && !event.repeat && !self.menus.over_game() {
++                GRID_ASKS.fetch_or(HELP_TOGGLE, std::sync::atomic::Ordering::Relaxed);
++            }
++            self.fast_forward_key = false;
++            return;
++        }
+         if code == KeyCode::Tab && !event.repeat && !self.settings.keys.binds(KeyCode::Tab) {
+             // fast forward while it's held
+             self.fast_forward_key = pressed && self.game.is_some();
+@@ -1097,6 +1121,14 @@ impl App {
+         if (to_game && !event.repeat) || !pressed {
+             self.keyboard.key(event.physical_key, pressed);
+         }
++        if frontend().is_some_and(|frontend| frontend.action_keys.contains(&code)) && extras::free(ExtraInput::Key(code), &self.settings.keys, &self.settings.pad) {
++            // pressed while the game names a button: held till let go, or till what blocks it is held
++            if !pressed {
++                self.action_held = false;
++            } else if to_game && !event.repeat {
++                self.action_held = ACTION_BUTTONS.load(std::sync::atomic::Ordering::Relaxed) & 0xFFFF != 0;
++            }
++        }
+         if to_game && !event.repeat && pressed {
+             with_extras(|extras| extras.key(code, &self.settings.keys, &self.settings.pad));
+         }
+@@ -1105,6 +1137,12 @@ impl App {
+     /// F1 for a front end's help screen, and Escape and Backspace while it's up, which close it and
+     /// do nothing else; true: the key was one of those
+     fn help_key(&mut self, code: KeyCode, pressed: bool, repeat: bool) -> bool {
++        if pressed && code == KeyCode::Escape && grid_up() && self.game.is_some() && !self.menus.over_game() {
++            if !repeat {
++                GRID_ASKS.fetch_or(HELP_CLOSE, std::sync::atomic::Ordering::Relaxed);
++            }
++            return true;
++        }
+         if !pressed || self.game.is_none() || self.menus.over_game() || !frontend().is_some_and(|frontend| frontend.help) {
+             return false;
+         }
+@@ -1141,6 +1179,15 @@ impl App {
+             HELP_ASKS.fetch_or(HELP_CLOSE, std::sync::atomic::Ordering::Relaxed);
+             self.gamepads.eat(Button::East);
+         }
++        // a front end's screen over play came or went: what's held down stays off till let go,
++        // so the player stops under it and nothing held there acts after it
++        if grid_up() != self.grid_was {
++            self.grid_was = grid_up();
++            self.keyboard.release();
++            self.mouse_down = false;
++            self.action_held = false;
++            self.gamepads.eat_held(|button| script_pad.contains(&button));
++        }
+         if self.help_was == Help::OverMenu && help != Help::OverMenu {
+             self.keyboard.release();
+             self.mouse_down = false;
+@@ -1183,7 +1230,12 @@ impl App {
+     /// the mouse is the game's: not over a front end's menu, the touch screen the game brought
+     /// up, or Zakuro's windows
+     fn mouse_in_play(&self, consumed: bool) -> bool {
+-        !self.pointer_taken(consumed) && !self.menu_up && !self.touch_shown
++        !self.pointer_taken(consumed) && !self.menu_up && !self.touch_shown && !grid_up()
++    }
++
++    /// Tab is a front end's screen over the game (Frontend::grid): while the game is in play
++    fn grid_key(&self) -> bool {
++        self.game.is_some() && frontend().is_some_and(|frontend| frontend.grid) && (grid_up() || ESCAPE_STARTS.load(std::sync::atomic::Ordering::Relaxed))
+     }
+ 
+     /// what decides whether the pointer is held now, see pointer::not_held
+@@ -1195,7 +1247,7 @@ impl App {
+             focused: self.grab_focus && (background || self.focused),
+             running: self.game.is_some() && !self.paused && !self.menus.over_game() && !typing,
+             zakuro: self.pointer_taken(false),
+-            frontend_menu: self.menu_up,
++            frontend_menu: self.menu_up || grid_up(),
+             touch_shown: self.touch_shown,
+             in_play,
+             play_age,
+@@ -1270,7 +1322,7 @@ impl App {
+         }
+         if button == MouseButton::Right && !bound {
+             // over a front end's own menu the mouse is that menu's
+-            let pressed = pressed && !self.pointer_taken(consumed) && !self.menu_up;
++            let pressed = pressed && !self.pointer_taken(consumed) && !self.menu_up && !grid_up();
+             self.tilting_from = pressed.then_some(self.cursor);
+             self.tilt();
+         }
+@@ -1447,6 +1499,7 @@ impl App {
+     fn apply_layout(&mut self) {
+         if let Some(backend) = &mut self.backend {
+             backend.set_top_width(self.active.top_shape.width());
++            set_top_width(self.active.top_shape.width());
+             backend.set_scaling(self.active.filter.screens(), self.active.integer_scale);
+             backend.set_stereo(self.active.stereo());
+         }
+@@ -1965,6 +2018,23 @@ impl App {
+                 if help == Help::OverMenu {
+                     input = Default::default();
+                 }
++                // a front end's action key: the button its game names now, never with what blocks it
++                if self.action_held {
++                    let named = ACTION_BUTTONS.load(std::sync::atomic::Ordering::Relaxed);
++                    let buttons = zakuro_core::services::hid::PadState::from_bits_truncate(named & 0xFFFF);
++                    let blocked = zakuro_core::services::hid::PadState::from_bits_truncate(named >> 16);
++                    if buttons.is_empty() || input.buttons.intersects(blocked) {
++                        self.action_held = false;
++                    } else {
++                        input.buttons |= buttons;
++                    }
++                }
++                // under a front end's screen over play, the game takes Start alone (it pauses)
++                if grid_up() {
++                    let start = input.buttons & zakuro_core::services::hid::PadState::START;
++                    input = Default::default();
++                    input.buttons = start;
++                }
+                 input
+             }
+         };
+@@ -2540,7 +2610,7 @@ pub fn set_frontend_top_painter(painter: impl FnMut(&egui::Context, bool) + Send
+ }
+ 
+ /// values a recompiled game's C patches hand its front end (zakuro_frontend_set), by slot
+-static FRONTEND_VALUES: [std::sync::atomic::AtomicU32; 64] = [const { std::sync::atomic::AtomicU32::new(0) }; 64];
++static FRONTEND_VALUES: [std::sync::atomic::AtomicU32; 128] = [const { std::sync::atomic::AtomicU32::new(0) }; 128];
+ 
+ /// for a recompiled game's own C patches: a value for the front end, which reads it w/ frontend_value
+ #[no_mangle]
+@@ -2649,7 +2719,7 @@ fn with_extras<T>(act: impl FnOnce(&mut extras::Extras) -> T) -> T {
+ /// then, isn't one later
+ #[no_mangle]
+ pub extern "C" fn zakuro_extras(on: i32) -> u32 {
+-    let on = on != 0 && help_up() == Help::Away;
++    let on = on != 0 && help_up() == Help::Away && !grid_up();
+     with_extras(|extras| extras.take(on, Instant::now()))
+ }
+ 
+@@ -2822,6 +2892,57 @@ pub fn take_help_presses() -> (bool, bool) {
+     (asks & HELP_TOGGLE != 0, asks & HELP_CLOSE != 0)
+ }
+ 
++/// the console buttons a front end's action key holds now (low 16 bits) and those that, held,
++/// end its hold (high 16), see zakuro_action_button
++static ACTION_BUTTONS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
++/// for a recompiled game's own C patches, once a game frame: the console buttons (PadState bits)
++/// the front end's action keys hold now, none: they do nothing; and those that, once held, end a
++/// hold till the key is pressed again (the aim button, so the action never becomes a shot)
++#[no_mangle]
++pub extern "C" fn zakuro_action_button(buttons: u32, blocked_by: u32) {
++    ACTION_BUTTONS.store((buttons & 0xFFFF) | (blocked_by & 0xFFFF) << 16, std::sync::atomic::Ordering::Relaxed);
++}
++
++/// a front end's own screen over the game in play is up (Frontend::grid), see set_grid_up
++static GRID_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++/// HELP_TOGGLE (Tab) and HELP_CLOSE (Escape) for it since the last take_grid_presses
++static GRID_ASKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
++/// the front end says whether its screen over the game shows, till it's gone. While it does, the
++/// game gets no input but Start, the keys and the mouse are the front end's (thru egui), the
++/// pointer is free, Escape only closes it, and its extra controls do nothing
++pub fn set_grid_up(up: bool) {
++    GRID_UP.store(up, std::sync::atomic::Ordering::Relaxed);
++}
++
++fn grid_up() -> bool {
++    GRID_UP.load(std::sync::atomic::Ordering::Relaxed)
++}
++
++/// its keys pressed since the last call: (Tab, which opens and closes it in play; Escape while it
++/// was up, which closes it)
++pub fn take_grid_presses() -> (bool, bool) {
++    let asks = GRID_ASKS.swap(0, std::sync::atomic::Ordering::Relaxed);
++    (asks & HELP_TOGGLE != 0, asks & HELP_CLOSE != 0)
++}
++
++/// the top screen's width at its height of 240 (the top screen shape setting), 0 till a window
++static TOP_WIDTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
++fn set_top_width(width: f32) {
++    TOP_WIDTH.store(width.to_bits(), std::sync::atomic::Ordering::Relaxed);
++}
++
++/// the top screen's shape as its width at a height of 240 (400 is the console's), for a front end
++/// that draws over the game's picture: the picture is that shape, fitted to the window and centred
++pub fn top_screen_width() -> f32 {
++    match f32::from_bits(TOP_WIDTH.load(std::sync::atomic::Ordering::Relaxed)) {
++        width if width > 0.0 => width,
++        _ => 400.0,
++    }
++}
++
+ /// the mouse's motion for a game's mouse aiming, in the mouse's own counts: what came since the
+ /// last frame began, and what the frame running now may take (zakuro_mouse_aim_take)
+ static MOUSE_AIM: std::sync::Mutex<MouseAim> =
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 354ce15..b330241 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -802,10 +802,17 @@ impl Settings {
+                 continue;
+             }
+             for (button, old, new) in &update.changes {
++                // not onto a key another button is on (the player's own choice), unless this update
++                // moves that one off it
++                let taken = self.keys.clone().all_mut().into_iter().any(|(label, key)| {
++                    label != button && *key == *new && !update.changes.iter().any(|(other, from, to)| other == label && from == new && to != new)
++                });
+                 if let Some((_, key)) = self.keys.all_mut().into_iter().find(|(label, _)| label == button) {
+-                    if key == old {
++                    if key == old && !taken {
+                         log::info!("the {button} button moves from {old:?} to {new:?}");
+                         *key = *new;
++                    } else if key == old {
++                        log::info!("the {button} button stays on {old:?}: {new:?} is taken");
+                     }
+                 }
+             }
+@@ -891,7 +898,10 @@ mod tests {
+     #[test]
+     fn key_updates_move_only_keys_still_on_their_old_place_and_run_once() {
+         use winit::event::MouseButton;
+-        let first = crate::KeyUpdate::new("one", &[("A", KeyCode::KeyX.into(), KeyCode::Enter.into()), ("B", KeyCode::KeyZ.into(), KeyCode::Escape.into())]);
++        let first = crate::KeyUpdate::new(
++            "one",
++            &[("A", KeyCode::KeyX.into(), KeyCode::Enter.into()), ("B", KeyCode::KeyZ.into(), KeyCode::Escape.into()), ("Start", KeyCode::Enter.into(), KeyCode::KeyP.into())],
++        );
+         let second = crate::KeyUpdate::new("two", &[("A", KeyCode::Enter.into(), KeyCode::KeyE.into()), ("Y", KeyCode::KeyA.into(), Bind::Mouse(MouseButton::Left))]);
+         // an old settings file: both updates run, in order
+         let mut old = Settings::default();
+@@ -919,6 +929,21 @@ mod tests {
+         assert_eq!(toml::from_str::<Keys>(&text).unwrap(), mouse);
+     }
+ 
++    #[test]
++    fn key_updates_never_move_a_button_onto_a_key_the_player_gave_another() {
++        let mut settings = Settings::default();
++        // the player put Select on V; an update that moves A onto V leaves A where it is
++        settings.keys.select = Bind::Key(KeyCode::KeyV);
++        let update = crate::KeyUpdate::new("onto v", &[("A", KeyCode::KeyX.into(), KeyCode::KeyV.into())]);
++        settings.apply_key_updates(&[update]);
++        assert_eq!(settings.keys.a, Bind::Key(KeyCode::KeyX));
++        // a swap within one update goes thru: X onto A's key as A moves off it
++        let mut swapped = Settings::default();
++        let swap = crate::KeyUpdate::new("swap", &[("C-stick up", KeyCode::KeyT.into(), KeyCode::KeyY.into()), ("X", KeyCode::KeyS.into(), KeyCode::KeyT.into())]);
++        swapped.apply_key_updates(&[swap]);
++        assert_eq!((swapped.keys.c_up, swapped.keys.x), (Bind::Key(KeyCode::KeyY), Bind::Key(KeyCode::KeyT)));
++    }
++
+     #[test]
+     fn a_value_this_build_does_not_know_keeps_the_others() {
+         let settings: Settings = toml::from_str("show_fps = true\nlayout = \"three_screens\"\nfilter = \"crt\"\n").unwrap();
+-- 
+2.35.1.windows.2
+

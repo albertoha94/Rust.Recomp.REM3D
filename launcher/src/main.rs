@@ -39,9 +39,9 @@ top_shape = "wide16x9"
 integer_scale = false
 
 [keys]
-a = "KeyE"
+a = "KeyQ"
 b = "KeyR"
-x = "KeyQ"
+x = "KeyT"
 y = "MouseLeft"
 l = "ShiftLeft"
 r = "MouseRight"
@@ -57,7 +57,7 @@ circle_down = "KeyS"
 circle_right = "KeyD"
 zl = "KeyZ"
 zr = "KeyC"
-c_up = "KeyT"
+c_up = "KeyY"
 c_left = "KeyF"
 c_down = "KeyG"
 c_right = "KeyH"
@@ -110,6 +110,13 @@ fn key_updates() -> Vec<zakuro::KeyUpdate> {
                 ("ZR", key(K::Digit2), key(K::KeyC)),
             ],
         ),
+        // the user, 2026-12-20: "Make Q heal instead. And the taunt move it to T for now." The herb
+        // (A) to Q, the signals (X) to T; E is the Action key of its own (keyboard.c, action_keys).
+        // The C-stick, which the game never reads, leaves T for Y
+        zakuro::KeyUpdate::new(
+            "rem3d q herb, t signals, e action (2026-12-20)",
+            &[("C-stick up", key(K::KeyT), key(K::KeyY)), ("X", key(K::KeyQ), key(K::KeyT)), ("A", key(K::KeyE), key(K::KeyQ))],
+        ),
     ]
 }
 
@@ -141,7 +148,7 @@ fn main() {
             option("REM3D_WIDESCREEN", "Widescreen 16:9", "A wider view of the stage. Set Top screen shape to match: 16:9 with it on, the console's with it off.", true),
             option("REM3D_60FPS", "60 fps", "Runs the game twice as often as the console did, at the same speed.", true),
             option("REM3D_HUD_ANCHOR", "HUD at the screen edges", "In widescreen, HUD parts at the sides move out to the edges.", true),
-            option("REM3D_SINGLE_SCREEN", "Map and skills on the top screen", "In missions, the touch screen's minimap and skill slots also show on the top screen.", true),
+            option("REM3D_SINGLE_SCREEN", "Map on the top screen", "In missions, the touch screen's minimap also shows on the top screen.", true),
         ],
         // the touch screen comes up by itself for the game's menus (overrides/menus.c), never by hand
         touch_by_game: true,
@@ -156,6 +163,9 @@ fn main() {
         // have none
         help: std::env::var_os("REM3D_OWN_MENUS").is_none_or(|value| value != "0"),
         extras: extras(),
+        grid: std::env::var_os("REM3D_OWN_MENUS").is_none_or(|value| value != "0"),
+        // E: the game's Action (pick up, time bonus...), never a shot (overrides/keyboard.c)
+        action_keys: vec![zakuro::KeyCode::KeyE],
     };
 
     // our own menus (M7), drawn from the game's files; without them the game's own stay

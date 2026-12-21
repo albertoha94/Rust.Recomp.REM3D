@@ -43,7 +43,7 @@ pub(super) const SOFT: [u8; 3] = [224, 200, 172];
 /// "Use Play Coins?"
 const ASK_COINS: u32 = 0xF4;
 /// each set's weapons, as the game's own screen names them: their weapon_ messages
-const SETS: [[Option<u8>; 3]; 9] = [
+pub(super) const SETS: [[Option<u8>; 3]; 9] = [
     [Some(0), Some(18), Some(23)],
     [Some(15), Some(38), Some(20)],
     [Some(13), Some(28), None],
@@ -285,7 +285,7 @@ impl Texts {
 }
 
 /// a message as one line, w/o its tags (the 3DS' buttons)
-fn one_line(messages: &HashMap<String, String>, label: &str) -> String {
+pub(super) fn one_line(messages: &HashMap<String, String>, label: &str) -> String {
     let text = messages.get(label).map_or(label, |text| text);
     super::select::coloured(text).0.split_whitespace().collect::<Vec<_>>().join(" ")
 }

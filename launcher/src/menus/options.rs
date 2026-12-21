@@ -275,7 +275,8 @@ pub(super) fn details_rows(control_type: u8, keyboard: bool) -> Vec<(&'static st
             (ROTATE, vec![Circle("lr")]),
             (RUN, vec![Circle("u")]),
             (SHOOT, vec![Button("R"), Plus, Button("Y")]),
-            (RELOAD, vec![Button("R"), Plus, Button("B")]),
+            // on the keyboard B alone reloads too, aiming or not (overrides/keyboard.c)
+            (RELOAD, if keyboard { vec![Button("B")] } else { vec![Button("R"), Plus, Button("B")] }),
             (STRAFE, vec![Button("L"), Plus, Circle("")]),
         ],
     };
