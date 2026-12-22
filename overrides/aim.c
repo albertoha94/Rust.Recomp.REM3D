@@ -64,6 +64,7 @@ void help_frame(Context *ctx, int playing, int takes);
 void continue_frame(Context *ctx);      /* menus.c */
 void hud_pieces_frame(void);            /* single_screen.c */
 void pause_frame(Context *ctx);         /* menus.c */
+void focus_pause_frame(int stepping, int in_play, unsigned takes, unsigned acts); /* focus_pause.c */
 int hub_is_up(void);                    /* menus.c */
 void type_c_frame(Context *ctx, int in_play); /* type_c.c */
 uint32_t zakuro_frontend_get(uint32_t slot);
@@ -262,6 +263,7 @@ void aim_game_frame(Context *ctx) {
     keyboard_frame(ctx, in_play && takes);
     continue_frame(ctx);
     pause_frame(ctx);
+    focus_pause_frame((int)stepping, in_play, takes, acts);
     hud_pieces_frame();
     uint32_t key = takes | acts << 8 | stepping << 16 | (unsigned)pad_taken << 24 | (unsigned)playing << 25;
     if (play_log && key != last_key) {

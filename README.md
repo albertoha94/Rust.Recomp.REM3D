@@ -49,6 +49,7 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | B / Esc goes back; on the title it asks before quitting | ✅ Tested |
 | Help screen (F1 / View): the controls of your control type, with your own keys, for the device you last used | ✅ Tested |
 | Esc opens and closes the pause in a mission | ✅ Tested |
+| A mission pauses by itself when the window loses focus (Alt+Tab, minimise, another window) or the controller in use is unplugged; the controller does nothing while the window is in the background | ⚠️ Not tested yet |
 | Inventory grid on Tab in a mission: weapons, herb, grenades and skills; equip or use with E or a click (keyboard and mouse for now) | ⚠️ Not tested yet |
 | "F1 Help" shown for 8 s when a mission starts (keyboard and mouse) | ⚠️ Not tested yet |
 
@@ -260,6 +261,7 @@ nothing elsewhere. Tab also goes from the help screen to the inventory in a miss
 | Environment variable | |
 |---|---|
 | `REM3D_WINDOWED=1` | start in a window |
+| `REM3D_FOCUS_PAUSE=0` | a mission doesn't pause when the window loses focus |
 | `REM3D_OWN_MENUS=0` | the game's own menus instead of ours |
 | `REM3D_TEXTURES=<folder>` | where the setup's `textures.version` and `textures` are (default `build`, or `game` beside `rem3d.exe`) |
 | `REM3D_ROMFS=<folder>` | where the extracted data files are (default `build\romfs`, or `romfs` or `game\romfs` beside `rem3d.exe`) |

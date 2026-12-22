@@ -714,6 +714,19 @@ per mock 1; the game's own logic still runs them.
   signal or grid), a wrong one fails (bitten), a button held from before keeps its meaning.
   REM3D_PROMPT_BUTTON=<hex> (tests) makes every prompt ask that mButton (80001010 X);
   REM3D_KEYS_LOG logs "prompt waits for".
+- Pause on focus loss (2026-12-22, docs/DESIGN-CONTROLS.md "Pause when the window loses focus";
+  the user: always on, sound as the game's pause, the pad ignored while away, unplugging the pad
+  in use pauses too). overrides/focus_pause.c says each game frame where the game is (slot 88:
+  0 no mission to pause = hub, "Continue?" or the player's step stopped 90 frames; 1 a mission but
+  not now = pages, fades, the frames between Start and the pause; 2 in play; 3 the pause up).
+  launcher/src/focus.rs, on zakuro's window_away / take_pad_lost (patch 0021), presses the
+  game's Start in state 2 (6 emulated frames, again after 45 if the pause didn't come), waits in
+  1, ends at 3, drops at 0. Measured: the pause shows 66 ms after Start; the game lets go of the
+  pad (+0x2A8) a frame before uPauseMainMerce draws, so that frame is state 1, not 0. Patch 0021
+  also makes a window in the background ignore the controllers (Frontend::pad_needs_focus) and,
+  coming back, the click that brought the focus, keys held (synthetic presses) and held pad
+  buttons count only once let go. Test runs: only the script's "unfocus" / "unplug";
+  REM3D_FOCUS_PAUSE=0 off; REM3D_PAUSE_LOG=<file> logs both sides.
 
 ## Releases
 

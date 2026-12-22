@@ -19,6 +19,7 @@
 mod assets;
 mod graphics;
 mod menus;
+mod focus;
 mod pad;
 mod recomp;
 
@@ -214,6 +215,8 @@ fn main() {
         touch_by_game: true,
         // REM3D_BACKGROUND=1: off the screens, never in front, muted, for test runs
         background: std::env::var_os("REM3D_BACKGROUND").is_some_and(|value| value != "0"),
+        // the controller does nothing while the window is in the background (focus.rs)
+        pad_needs_focus: true,
         // REM3D_PRESS: presses a test run makes by itself, "ms:button+button,..." (see zakuro's Frontend::script)
         script: std::env::var("REM3D_PRESS").ok().filter(|script| !script.is_empty()),
         // Esc is the menus' Back, so Zakuro's menu is on F2 (and the controller's Home)
@@ -256,7 +259,12 @@ fn main() {
     }
 
     // TYPE A on the controller in a mission (pad.rs): the controller's buttons as the user laid them out
-    zakuro::set_pad_layer(pad::layer);
+    // the controller layout, and the focus pause's Start (focus.rs)
+    zakuro::set_pad_layer(|view| {
+        let mut layered = pad::layer(view);
+        layered.buttons |= focus::buttons();
+        layered
+    });
 
     // SAFETY: the tables 3dsrecomp wrote beside the code build.rs links in
     #[cfg(not(feature = "dll"))]

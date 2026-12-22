@@ -746,6 +746,9 @@ static int own_menus_on(void) {
  * more there. REM3D_OWN_MENUS=0 leaves the bindings alone everywhere. */
 static uint32_t hub_flow; /* the hub's flow of states while it's up, see the hub's notes */
 int hub_is_up(void) { return hub_flow != 0; }
+
+/* focus_pause.c: the mission's own menu up, 1 the pause (its options and questions too), 2 "Continue?" */
+int rem3d_mission_menu(void) { return pause_up() ? 1 : continue_up ? 2 : 0; }
 void menu_buttons_frame(int in_menu) {
     if (!own_menus_on()) return;
     in_menu = in_menu || hub_flow;

@@ -1,0 +1,254 @@
+From f89f5608c4b615b8d0b3f1456bb7ae0c375a06a7 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Tue, 22 Dec 2026 16:29:15 -0600
+Subject: [PATCH 21/22] Front end focus: window away, pad lost, stale input on
+ return
+
+window_away(): the window is in the background (a background test run's
+only from its script's "unfocus"). take_pad_lost(): the controller in use
+was unplugged (a script's "unplug" too). Frontend::pad_needs_focus: a
+window in the background ignores the controllers, as --focus-pad. Coming
+back, the click that brought the focus, keys held meanwhile (winit's
+synthetic presses) and the controllers' held buttons count only once let
+go.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro/src/gamepad.rs | 14 +++++-
+ crates/zakuro/src/lib.rs     | 97 +++++++++++++++++++++++++++++++++++-
+ 2 files changed, 108 insertions(+), 3 deletions(-)
+
+diff --git a/crates/zakuro/src/gamepad.rs b/crates/zakuro/src/gamepad.rs
+index 85e0892..fe6922d 100644
+--- a/crates/zakuro/src/gamepad.rs
++++ b/crates/zakuro/src/gamepad.rs
+@@ -48,6 +48,8 @@ pub struct Gamepads {
+     sticks_eaten: bool,
+     /// the console's Select isn't on Back / Select, which a front end took
+     no_select: bool,
++    /// a controller was unplugged since take_disconnected
++    disconnected: bool,
+ }
+ 
+ /// is gilrs's reading of a controller left out, a Pro Controller's while one is read from its reports
+@@ -60,7 +62,7 @@ impl Gamepads {
+         let gilrs = Gilrs::new()
+             .inspect_err(|error| log::warn!("controllers are not available, {error}"))
+             .ok();
+-        Gamepads { gilrs, buttons, pro: Controllers::new(), pro_held: Vec::new(), menu: false, pressed_in: Vec::new(), eaten: Vec::new(), sticks_eaten: false, no_select: false }
++        Gamepads { gilrs, buttons, pro: Controllers::new(), pro_held: Vec::new(), menu: false, pressed_in: Vec::new(), eaten: Vec::new(), sticks_eaten: false, no_select: false, disconnected: false }
+     }
+ 
+     pub fn set_buttons(&mut self, buttons: PadButtons) {
+@@ -78,7 +80,10 @@ impl Gamepads {
+                     EventType::Connected => {
+                         log::info!("controller connected, {}", gilrs.gamepad(event.id).name());
+                     }
+-                    EventType::Disconnected => log::info!("controller disconnected"),
++                    EventType::Disconnected => {
++                        log::info!("controller disconnected");
++                        self.disconnected = true;
++                    }
+                     _ => {}
+                 }
+             }
+@@ -89,6 +94,11 @@ impl Gamepads {
+         pressed
+     }
+ 
++    /// whether a controller was unplugged since the last call
++    pub fn take_disconnected(&mut self) -> bool {
++        std::mem::take(&mut self.disconnected)
++    }
++
+     /// is a controller plugged in
+     pub fn connected(&self) -> bool {
+         !self.pro.reports().is_empty() || self.gilrs.as_ref().is_some_and(|gilrs| gilrs.gamepads().next().is_some())
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 17a66e4..53d53d6 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -97,6 +97,9 @@ pub struct Frontend {
+     /// out of sight: a window off the screens that never takes the focus or a taskbar button, no sound,
+     /// for runs that test the game while the player works on something else
+     pub background: bool,
++    /// a window in the background ignores the controllers (as --focus-pad), so a button pressed in
++    /// another program never reaches the game; see window_away for a front end's own reaction
++    pub pad_needs_focus: bool,
+     /// presses a test run makes by itself, "ms:button+button,..." w/ ms counted from the start, each
+     /// held a moment; the console's buttons (a b x y l r start select up down left right) or a
+     /// controller's (pad_a pad_b pad_x pad_y pad_lb pad_rb pad_lt pad_rt pad_rs pad_view pad_start pad_up pad_down pad_left pad_right)
+@@ -243,6 +246,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+             // the controller stays the player's, as the window is never in front
+             options.focus_pad = true;
+         }
++        options.focus_pad |= frontend.pad_needs_focus;
+     }
+     let mut settings = Settings::load();
+     export_frontend_options(&settings);
+@@ -321,6 +325,10 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         focused: !frontend().is_some_and(|frontend| frontend.background),
+         pointer_held: None,
+         grab_focus: true,
++        focus_back: None,
++        stale_keys: Vec::new(),
++        stale_mouse: Vec::new(),
++        unplugged: false,
+         stop: false,
+         camera: None,
+         microphone: None,
+@@ -658,6 +666,13 @@ struct App {
+     /// the window has focus, for holding the pointer (a background run's is pretend, see
+     /// Script::unfocused)
+     grab_focus: bool,
++    /// coming back to the window: when the focus came, and the keys and mouse buttons held then
++    /// (the click that brought it, Alt from Alt+Tab), which do nothing till let go
++    focus_back: Option<Instant>,
++    stale_keys: Vec<KeyCode>,
++    stale_mouse: Vec<MouseButton>,
++    /// "unplug" held in the script at the last frame, see Script::unplugged
++    unplugged: bool,
+     stop: bool,
+     /// what the running game's cameras were given to see, to give them another only when the settings change it
+     camera: Option<(CameraSource, Option<PathBuf>)>,
+@@ -798,6 +813,9 @@ impl ApplicationHandler for App {
+     }
+ 
+     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
++        if self.stale_input(&event) {
++            return;
++        }
+         // Tab is the game's while it runs (a front end's grid), not a key for moving the UI's focus around
+         let (tab, repeat) = match &event {
+             WindowEvent::KeyboardInput { event, .. } => (event.physical_key == PhysicalKey::Code(KeyCode::Tab), event.repeat),
+@@ -820,6 +838,9 @@ impl ApplicationHandler for App {
+             WindowEvent::Focused(true) => {
+                 self.focused = true;
+                 self.grab_focus = true;
++                // the controllers' buttons held meanwhile count once let go
++                self.focus_back = Some(Instant::now());
++                self.gamepads.eat_held(|_| false);
+             }
+             WindowEvent::Focused(false) => {
+                 self.focused = false;
+@@ -1232,6 +1253,10 @@ impl App {
+     /// takes in the controllers' buttons, a binding waiting for one takes it, and Home opens and closes the menu over the game
+     fn poll_gamepads(&mut self) {
+         let pressed = self.gamepads.poll();
++        // the controller in use unplugged, for a front end (take_pad_lost)
++        if self.gamepads.take_disconnected() && input_scheme() == Scheme::Controller {
++            PAD_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
++        }
+         if !pressed.is_empty() || self.gamepads.leaning() {
+             set_input_scheme(Scheme::Controller);
+         }
+@@ -1287,6 +1312,43 @@ impl App {
+         }
+     }
+ 
++    /// coming back to the window: the click that brought the focus, and keys held as it came
++    /// (winit's synthetic presses), do nothing, for the game or the menus, till let go
++    fn stale_input(&mut self, event: &WindowEvent) -> bool {
++        match event {
++            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
++                let PhysicalKey::Code(code) = event.physical_key else { return false };
++                let held = self.stale_keys.contains(&code);
++                match event.state {
++                    ElementState::Pressed if *is_synthetic && !held => {
++                        self.stale_keys.push(code);
++                        true
++                    }
++                    ElementState::Pressed => held,
++                    ElementState::Released => {
++                        self.stale_keys.retain(|&key| key != code);
++                        held
++                    }
++                }
++            }
++            WindowEvent::MouseInput { state, button, .. } => {
++                let held = self.stale_mouse.contains(button);
++                match state {
++                    ElementState::Pressed if !held && self.focus_back.is_some_and(|at| at.elapsed() < FOCUS_CLICK) => {
++                        self.stale_mouse.push(*button);
++                        true
++                    }
++                    ElementState::Pressed => held,
++                    ElementState::Released => {
++                        self.stale_mouse.retain(|other| other != button);
++                        held
++                    }
++                }
++            }
++            _ => false,
++        }
++    }
++
+     /// holds the pointer or lets it go, as the game is in play or not; every frame, so a missed
+     /// end of play can't keep it held
+     fn update_pointer(&mut self) {
+@@ -1299,6 +1361,15 @@ impl App {
+                 self.grab_focus = focus;
+             }
+         }
++        // a front end's view of it (window_away): a background run's only pretends (the script's
++        // "unfocus"), as its window is never in front
++        WINDOW_AWAY.store(if background { !self.grab_focus } else { !self.focused }, std::sync::atomic::Ordering::Relaxed);
++        let unplugged = self.script.as_ref().is_some_and(Script::unplugged);
++        if unplugged && !self.unplugged {
++            log::info!("controller in use unplugged (test script)");
++            PAD_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
++        }
++        self.unplugged = unplugged;
+         let conditions = self.pointer_conditions();
+         match (pointer::not_held(&conditions), self.pointer_held.is_some()) {
+             (None, false) => {
+@@ -2750,6 +2821,24 @@ pub fn set_frontend_top_painter(painter: impl FnMut(&egui::Context, bool) + Send
+     *FRONTEND_TOP_PAINTER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(painter));
+ }
+ 
++/// the click that gives the window its focus comes this soon after it
++const FOCUS_CLICK: std::time::Duration = std::time::Duration::from_millis(500);
++
++static WINDOW_AWAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++static PAD_LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// for a front end: the window is in the background now (another window has the focus, or it's
++/// minimised); a background test run's only when its script holds "unfocus"
++pub fn window_away() -> bool {
++    WINDOW_AWAY.load(std::sync::atomic::Ordering::Relaxed)
++}
++
++/// for a front end: the controller in use (the last device used was a controller) was unplugged
++/// since the last call; a test script's "unplug" too
++pub fn take_pad_lost() -> bool {
++    PAD_LOST.swap(false, std::sync::atomic::Ordering::Relaxed)
++}
++
+ /// values a recompiled game's C patches hand its front end (zakuro_frontend_set), by slot
+ static FRONTEND_VALUES: [std::sync::atomic::AtomicU32; 128] = [const { std::sync::atomic::AtomicU32::new(0) }; 128];
+ 
+@@ -3405,6 +3494,12 @@ impl Script {
+         self.held_at(now).any(|button| button == "unfocus")
+     }
+ 
++    /// "unplug" held: as if the controller in use was unplugged as it was pressed (take_pad_lost)
++    fn unplugged(&self) -> bool {
++        let now = self.started.elapsed().as_millis() as u64;
++        self.held_at(now).any(|button| button == "unplug")
++    }
++
+     /// the keyboard keys the script presses and lets go of since the last call: (key, pressed)
+     fn key_changes(&mut self) -> Vec<(winit::keyboard::KeyCode, bool)> {
+         let now = self.started.elapsed().as_millis() as u64;
+@@ -3457,7 +3552,7 @@ impl Script {
+                 "click" | "rclick" | "mdown" | "mup" => {}
+                 mouse if mouse.starts_with("move=") || mouse.starts_with("wheel=") => {}
+                 // the window losing focus, pretend, see unfocused
+-                "unfocus" => {}
++                "unfocus" | "unplug" => {}
+                 // zakuro's own mouse, see mouse_changes
+                 mouse if script_mouse(mouse).is_some() || script_motion(mouse).is_some() => {}
+                 // the keyboard's, see key_changes
+-- 
+2.35.1.windows.2
+
