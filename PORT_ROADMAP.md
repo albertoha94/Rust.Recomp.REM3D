@@ -727,6 +727,23 @@ per mock 1; the game's own logic still runs them.
   coming back, the click that brought the focus, keys held (synthetic presses) and held pad
   buttons count only once let go. Test runs: only the script's "unfocus" / "unplug";
   REM3D_FOCUS_PAUSE=0 off; REM3D_PAUSE_LOG=<file> logs both sides.
+- Signal wheel (2026-12-22, docs/DESIGN-CONTROLS.md "Signal wheel", approved mock 17). In TYPE A
+  in a mission, B held 0.25 s with no D-pad press (keyboard: T held, the arms the D-pad's keys)
+  shows the four signals around the middle of the game's picture (launcher/src/menus/wheel.rs,
+  pad.rs signal_hold). From the code (WaitUpperUseState 0x564F24): X held + D-pad up 0x6F9144
+  -> state 0x33 EmotionGo, right 0x6F8BAC -> 0x32 ComeOn, down 0x6F8C4C -> 0x37 Wait, left 0x6F9018
+  -> 0x34 Yes (measured in play: up Go, right Come on, down Wait, left Yes). The game has no words
+  or icons for them; the names are its state classes. overrides/signal_wheel.c overrides
+  EmotionStateBase's start 0x5664B8 (r0 the state: vtables Go 0x890468, ComeOn 0x890ECC, Wait
+  0x890918, Yes 0x8907E0) and counts each gesture really started in slot 89, so an arm lights
+  only then; slot 90 is the game's X / D-pad / R for the keyboard's wheel. The game refuses every
+  signal while aiming (LT / R held: no gesture in a test), so there's no wheel then. Under
+  MISSION START's banner the player can already act for ~2 s; the wheel waits 2.5 s after play
+  begins in a started mission. Goes at once (and not again for that hold) for a prompt, the grid,
+  help, the pause, "Continue?", time up, focus loss, unplug, the other scheme. Measured while
+  aiming: the laser dot is not fixed; it sits above the middle (1080p x 920-955, y 350-430 at 2 to
+  5 m), under the Go arm, but the wheel is never up then. REM3D_WHEEL_LOG=<file> logs the game's
+  side, <file>.launcher.log the launcher's.
 
 ## Releases
 

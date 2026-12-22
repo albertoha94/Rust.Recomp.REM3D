@@ -36,6 +36,7 @@ mod hub;
 mod options;
 mod recomp;
 mod screens;
+mod wheel;
 
 use screens::Screens;
 
@@ -269,6 +270,8 @@ pub struct TitleMenu {
     options: options::OptionsMenu,
     hub: hub::HubMenu,
     help: help::HelpScreen,
+    /// the signal wheel over a mission in play
+    wheel: wheel::Wheel,
     /// our title screens, fading in and out (PRESS START, NEW GAME / CONTINUE, the list)
     screens: Screens<TitleScreen>,
     /// what's under them (the copyright line, the scheme icon): in w/ the title's menus, out
@@ -308,6 +311,7 @@ impl TitleMenu {
             options: options::OptionsMenu::new(options),
             hub: assets.hub.take().expect("load() reads the hub's files"),
             help: help::HelpScreen::new(),
+            wheel: wheel::Wheel::default(),
             screens: Screens::default(),
             whole: screens::Fade::default(),
             assets,
@@ -357,6 +361,8 @@ impl TitleMenu {
         self.paint_menus(ctx, now, if self.helped { Mouse { at: None, ..Mouse::default() } } else { mouse });
         let textures = Self::textures(&mut self.textures, &self.assets, ctx);
         self.hub.inventory_paint(&Canvas::new(ctx), textures, now);
+        self.wheel.update(now, self.help.shown(now), self.hub.inventory_shown(now), scheme);
+        self.wheel.paint(ctx, textures, now);
         let options = &self.options;
         self.help.paint(&Canvas::new(ctx), textures, &|label| options.text(label), now, scheme);
     }

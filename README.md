@@ -50,6 +50,7 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | Help screen (F1 / View): the controls of your control type, with your own keys, for the device you last used | ✅ Tested |
 | Esc opens and closes the pause in a mission | ✅ Tested |
 | A mission pauses by itself when the window loses focus (Alt+Tab, minimise, another window) or the controller in use is unplugged; the controller does nothing while the window is in the background | ⚠️ Not tested yet |
+| Signal wheel in TYPE A: hold B (keyboard: T) a moment in a mission to see which D-pad direction (1 2 3 4) sends which signal | ⚠️ Not tested yet |
 | Inventory grid on Tab in a mission: weapons, herb, grenades and skills; equip or use with E or a click (keyboard and mouse for now) | ⚠️ Not tested yet |
 | "F1 Help" shown for 8 s when a mission starts (keyboard and mouse) | ⚠️ Not tested yet |
 
@@ -239,7 +240,7 @@ and TYPE A when you've moved one of these buttons in F2):
 | X | reload, aiming or not; with the left stick held down, the quick turn |
 | RB | use the herb |
 | LB + left stick | strafe |
-| B + D-pad | signals (B alone does nothing) |
+| B + D-pad | signals (B alone does nothing; held a moment, it shows which direction sends which) |
 | A, B, X, Y while a grab's prompt ("Break Free") is on screen | the letter shown: press what you see |
 | right stick click | taunt |
 | D-pad left | grenade: from a weapon the first kind, again for the other kind |
@@ -262,6 +263,7 @@ nothing elsewhere. Tab also goes from the help screen to the inventory in a miss
 |---|---|
 | `REM3D_WINDOWED=1` | start in a window |
 | `REM3D_FOCUS_PAUSE=0` | a mission doesn't pause when the window loses focus |
+| `REM3D_WHEEL_LOG=<file>` | logs the signal wheel: the gestures the game starts, and (`<file>.launcher.log`) when the wheel shows and goes |
 | `REM3D_OWN_MENUS=0` | the game's own menus instead of ours |
 | `REM3D_TEXTURES=<folder>` | where the setup's `textures.version` and `textures` are (default `build`, or `game` beside `rem3d.exe`) |
 | `REM3D_ROMFS=<folder>` | where the extracted data files are (default `build\romfs`, or `romfs` or `game\romfs` beside `rem3d.exe`) |

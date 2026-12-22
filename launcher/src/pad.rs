@@ -164,6 +164,23 @@ pub struct TypeA {
     muted: Vec<B>,
     /// the grid's stick way, counted till back under GRID_STICK_BACK
     stick_way: Option<usize>,
+    /// B held for the signals, for the signal wheel (menus/wheel.rs)
+    hold: PadHold,
+}
+
+/// B held for the signals, for the signal wheel (menus/wheel.rs)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PadHold {
+    /// a count of B presses: a new hold
+    pub serial: u32,
+    /// B is held now, giving signals
+    pub held: bool,
+    /// a D-pad arm was pressed under this hold
+    pub dpad: bool,
+    /// a prompt waited or the layout went off under this hold: no wheel for it
+    pub spoiled: bool,
+    /// LT aims now
+    pub aiming: bool,
 }
 
 /// what the frame of the layout needs from the front end
@@ -255,6 +272,13 @@ impl TypeA {
         }
         // B + D-pad: the signals; B alone nothing
         let b = ours(B::East);
+        if b && fresh(B::East) {
+            self.hold = PadHold { serial: self.hold.serial.wrapping_add(1), ..PadHold::default() };
+        }
+        self.hold.held = b && on;
+        self.hold.aiming = lt;
+        self.hold.spoiled |= state.prompt != 0 || !on;
+        self.hold.dpad |= b && ARMS.iter().any(|&arm| fresh(arm));
         let arm_bits = [(B::DPadUp, HID_UP), (B::DPadDown, HID_DOWN), (B::DPadLeft, HID_LEFT), (B::DPadRight, HID_RIGHT)];
         if b {
             for (arm, bit) in arm_bits {
@@ -377,6 +401,7 @@ fn bindings_ours_of(bound: impl Fn(&str) -> Option<String>) -> bool {
 
 static LAYOUT: Mutex<Option<TypeA>> = Mutex::new(None);
 static ASKS: Mutex<Asks> = Mutex::new(Asks { grid_toggle: false, grenade: false, grid: GridPad { fresh: None, held: None, choose: false, close: false } });
+static HOLD: Mutex<PadHold> = Mutex::new(PadHold { serial: 0, held: false, dpad: false, spoiled: false, aiming: false });
 static GRID_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// the grid is up or not (inventory.rs, each frame)
@@ -402,12 +427,18 @@ pub fn take_grid() -> GridPad {
     grid
 }
 
+/// B held for the signals now (the signal wheel)
+pub fn signal_hold() -> PadHold {
+    *HOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// zakuro's call each frame of the game
 pub fn layer(view: &PadView) -> PadLayered {
     let state = State { on: zakuro::frontend_value(SLOT_PLAY) == 1 && bindings_ours(), grid: GRID_UP.load(std::sync::atomic::Ordering::Relaxed), prompt: zakuro::frontend_value(SLOT_PROMPT) };
     let mut layout = LAYOUT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let layout = layout.get_or_insert_with(TypeA::default);
     let (layered, asks) = layout.frame(view, state);
+    *HOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = layout.hold;
     {
         let mut all = ASKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         all.grid_toggle |= asks.grid_toggle;
