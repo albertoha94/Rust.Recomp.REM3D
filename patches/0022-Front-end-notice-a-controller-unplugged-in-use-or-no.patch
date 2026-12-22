@@ -1,0 +1,228 @@
+From 7e34b34c6857ad13693c5b49d4bb0dbad79dcf10 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Tue, 22 Dec 2026 16:29:15 -0600
+Subject: [PATCH 22/22] Front end notice: a controller unplugged, in use or not
+
+take_pad_unplugged(): any controller was unplugged since the last
+call, for a front end's notice, apart from take_pad_lost (the one in
+use, for its pause), so neither takes the other's event. Which pad was
+used last is followed (a button, a stick past 0.25), so unplugging
+another one doesn't count as the one in use; with the one in use gone
+and no controller left, the scheme goes to the keyboard. A test
+script's "unplug_other": a controller not in use unplugged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro/src/gamepad.rs | 39 ++++++++++++++++++++-------
+ crates/zakuro/src/lib.rs     | 51 +++++++++++++++++++++++++++---------
+ 2 files changed, 67 insertions(+), 23 deletions(-)
+
+diff --git a/crates/zakuro/src/gamepad.rs b/crates/zakuro/src/gamepad.rs
+index fe6922d..ce10739 100644
+--- a/crates/zakuro/src/gamepad.rs
++++ b/crates/zakuro/src/gamepad.rs
+@@ -1,7 +1,7 @@
+ //! game controllers, any the system knows, read thru gilrs,
+ //! plus the Switch's Pro Controller on macOS read from its reports, see pro_controller
+ 
+-use gilrs::{Axis, Button, EventType, Gamepad, Gilrs};
++use gilrs::{Axis, Button, EventType, Gamepad, GamepadId, Gilrs};
+ use zakuro_core::services::hid::{InputState, PadState};
+ 
+ use crate::pro_controller::{is_pro_controller, Controllers, Report};
+@@ -48,8 +48,12 @@ pub struct Gamepads {
+     sticks_eaten: bool,
+     /// the console's Select isn't on Back / Select, which a front end took
+     no_select: bool,
+-    /// a controller was unplugged since take_disconnected
+-    disconnected: bool,
++    /// a controller was unplugged since take_disconnected: whether it was the one used last (or
++    /// it can't be told)
++    disconnected: Option<bool>,
++    /// the controller a button or a stick was last used on, none when it can't be told (a Pro
++    /// Controller read from its reports)
++    last_used: Option<GamepadId>,
+ }
+ 
+ /// is gilrs's reading of a controller left out, a Pro Controller's while one is read from its reports
+@@ -62,7 +66,7 @@ impl Gamepads {
+         let gilrs = Gilrs::new()
+             .inspect_err(|error| log::warn!("controllers are not available, {error}"))
+             .ok();
+-        Gamepads { gilrs, buttons, pro: Controllers::new(), pro_held: Vec::new(), menu: false, pressed_in: Vec::new(), eaten: Vec::new(), sticks_eaten: false, no_select: false, disconnected: false }
++        Gamepads { gilrs, buttons, pro: Controllers::new(), pro_held: Vec::new(), menu: false, pressed_in: Vec::new(), eaten: Vec::new(), sticks_eaten: false, no_select: false, disconnected: None, last_used: None }
+     }
+ 
+     pub fn set_buttons(&mut self, buttons: PadButtons) {
+@@ -76,27 +80,42 @@ impl Gamepads {
+         if let Some(gilrs) = &mut self.gilrs {
+             while let Some(event) = gilrs.next_event() {
+                 match event.event {
+-                    EventType::ButtonPressed(button, _) if !left_out(&gilrs.gamepad(event.id), &reports) => pressed.push(button),
++                    EventType::ButtonPressed(button, _) if !left_out(&gilrs.gamepad(event.id), &reports) => {
++                        pressed.push(button);
++                        self.last_used = Some(event.id);
++                    }
++                    EventType::AxisChanged(_, value, _) if value.abs() > 0.25 && !left_out(&gilrs.gamepad(event.id), &reports) => {
++                        self.last_used = Some(event.id);
++                    }
+                     EventType::Connected => {
+                         log::info!("controller connected, {}", gilrs.gamepad(event.id).name());
+                     }
+                     EventType::Disconnected => {
+-                        log::info!("controller disconnected");
+-                        self.disconnected = true;
++                        let used = self.last_used.is_none_or(|id| id == event.id);
++                        log::info!("controller disconnected{}", if used { "" } else { " (not the one used last)" });
++                        self.disconnected = Some(self.disconnected.unwrap_or(false) || used);
++                        if used {
++                            self.last_used = None;
++                        }
+                     }
+                     _ => {}
+                 }
+             }
+         }
+         let held: Vec<Button> = reports.iter().flat_map(|report| report.buttons.iter().copied()).collect();
++        let before = pressed.len();
+         pressed.extend(held.iter().filter(|button| !self.pro_held.contains(button)));
++        if pressed.len() > before {
++            self.last_used = None;
++        }
+         self.pro_held = held;
+         pressed
+     }
+ 
+-    /// whether a controller was unplugged since the last call
+-    pub fn take_disconnected(&mut self) -> bool {
+-        std::mem::take(&mut self.disconnected)
++    /// whether a controller was unplugged since the last call, and if so whether it was the one
++    /// used last (or that can't be told)
++    pub fn take_disconnected(&mut self) -> Option<bool> {
++        self.disconnected.take()
+     }
+ 
+     /// is a controller plugged in
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 53d53d6..7c4f6cd 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -328,7 +328,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         focus_back: None,
+         stale_keys: Vec::new(),
+         stale_mouse: Vec::new(),
+-        unplugged: false,
++        unplugged: (false, false),
+         stop: false,
+         camera: None,
+         microphone: None,
+@@ -671,8 +671,8 @@ struct App {
+     focus_back: Option<Instant>,
+     stale_keys: Vec<KeyCode>,
+     stale_mouse: Vec<MouseButton>,
+-    /// "unplug" held in the script at the last frame, see Script::unplugged
+-    unplugged: bool,
++    /// "unplug" and "unplug_other" held in the script at the last frame, see Script::unplugged
++    unplugged: (bool, bool),
+     stop: bool,
+     /// what the running game's cameras were given to see, to give them another only when the settings change it
+     camera: Option<(CameraSource, Option<PathBuf>)>,
+@@ -1253,9 +1253,10 @@ impl App {
+     /// takes in the controllers' buttons, a binding waiting for one takes it, and Home opens and closes the menu over the game
+     fn poll_gamepads(&mut self) {
+         let pressed = self.gamepads.poll();
+-        // the controller in use unplugged, for a front end (take_pad_lost)
+-        if self.gamepads.take_disconnected() && input_scheme() == Scheme::Controller {
+-            PAD_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
++        // a controller unplugged, for a front end's notice (take_pad_unplugged), and the one in use
++        // for its pause (take_pad_lost); w/ none left, the keyboard is what's used now
++        if let Some(used) = self.gamepads.take_disconnected() {
++            self.pad_unplugged(input_scheme() == Scheme::Controller && used);
+         }
+         if !pressed.is_empty() || self.gamepads.leaning() {
+             set_input_scheme(Scheme::Controller);
+@@ -1364,10 +1365,14 @@ impl App {
+         // a front end's view of it (window_away): a background run's only pretends (the script's
+         // "unfocus"), as its window is never in front
+         WINDOW_AWAY.store(if background { !self.grab_focus } else { !self.focused }, std::sync::atomic::Ordering::Relaxed);
+-        let unplugged = self.script.as_ref().is_some_and(Script::unplugged);
+-        if unplugged && !self.unplugged {
++        let unplugged = self.script.as_ref().map_or((false, false), |script| (script.unplugged("unplug"), script.unplugged("unplug_other")));
++        if unplugged.0 && !self.unplugged.0 {
+             log::info!("controller in use unplugged (test script)");
+-            PAD_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
++            self.pad_unplugged(true);
++        }
++        if unplugged.1 && !self.unplugged.1 {
++            log::info!("a controller not in use unplugged (test script)");
++            self.pad_unplugged(false);
+         }
+         self.unplugged = unplugged;
+         let conditions = self.pointer_conditions();
+@@ -1387,6 +1392,18 @@ impl App {
+         }
+     }
+ 
++    /// a controller unplugged: the one in use or another; w/ the one in use and none left the
++    /// scheme goes to the keyboard (a front end's prompts show keys)
++    fn pad_unplugged(&mut self, in_use: bool) {
++        PAD_UNPLUGGED.store(true, std::sync::atomic::Ordering::Relaxed);
++        if in_use {
++            PAD_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
++            if !self.gamepads.connected() {
++                set_input_scheme(Scheme::Keyboard);
++            }
++        }
++    }
++
+     /// lets the pointer go, if it's held
+     fn release_pointer(&mut self, why: &str) {
+         if let (Some(held), Some(window)) = (self.pointer_held.take(), &self.window) {
+@@ -2826,6 +2843,7 @@ const FOCUS_CLICK: std::time::Duration = std::time::Duration::from_millis(500);
+ 
+ static WINDOW_AWAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+ static PAD_LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++static PAD_UNPLUGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+ 
+ /// for a front end: the window is in the background now (another window has the focus, or it's
+ /// minimised); a background test run's only when its script holds "unfocus"
+@@ -2839,6 +2857,12 @@ pub fn take_pad_lost() -> bool {
+     PAD_LOST.swap(false, std::sync::atomic::Ordering::Relaxed)
+ }
+ 
++/// for a front end's notice: a controller was unplugged since the last call, in use or not (a
++/// test script's "unplug" and "unplug_other" too); apart from take_pad_lost, so each takes its own
++pub fn take_pad_unplugged() -> bool {
++    PAD_UNPLUGGED.swap(false, std::sync::atomic::Ordering::Relaxed)
++}
++
+ /// values a recompiled game's C patches hand its front end (zakuro_frontend_set), by slot
+ static FRONTEND_VALUES: [std::sync::atomic::AtomicU32; 128] = [const { std::sync::atomic::AtomicU32::new(0) }; 128];
+ 
+@@ -3494,10 +3518,11 @@ impl Script {
+         self.held_at(now).any(|button| button == "unfocus")
+     }
+ 
+-    /// "unplug" held: as if the controller in use was unplugged as it was pressed (take_pad_lost)
+-    fn unplugged(&self) -> bool {
++    /// "unplug" held: as if the controller in use was unplugged as it was pressed (take_pad_lost,
++    /// take_pad_unplugged); "unplug_other": a controller not in use (take_pad_unplugged only)
++    fn unplugged(&self, which: &str) -> bool {
+         let now = self.started.elapsed().as_millis() as u64;
+-        self.held_at(now).any(|button| button == "unplug")
++        self.held_at(now).any(|button| button == which)
+     }
+ 
+     /// the keyboard keys the script presses and lets go of since the last call: (key, pressed)
+@@ -3552,7 +3577,7 @@ impl Script {
+                 "click" | "rclick" | "mdown" | "mup" => {}
+                 mouse if mouse.starts_with("move=") || mouse.starts_with("wheel=") => {}
+                 // the window losing focus, pretend, see unfocused
+-                "unfocus" | "unplug" => {}
++                "unfocus" | "unplug" | "unplug_other" => {}
+                 // zakuro's own mouse, see mouse_changes
+                 mouse if script_mouse(mouse).is_some() || script_motion(mouse).is_some() => {}
+                 // the keyboard's, see key_changes
+-- 
+2.35.1.windows.2
+

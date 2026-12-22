@@ -98,6 +98,9 @@ const NOTICE_SHOWN: Duration = Duration::from_millis(2500);
 const NOTICE_FLASH: Duration = Duration::from_millis(2000);
 const NOTICE_FADE: Duration = Duration::from_millis(500);
 const NOTICE_TEXT: &str = "Control scheme changed.";
+const NOTICE_UNPLUGGED: &str = "Control disconnected";
+/// the notice fades in over this (handoff 5, rule 3)
+const NOTICE_FADE_IN: Duration = Duration::from_millis(300);
 
 // sprites in 30_menu's tex_000 (512x512): x, y, w, h
 /// every menu row is this tall, rows this far apart, on all the title's menus
@@ -295,6 +298,11 @@ pub struct TitleMenu {
     /// the control scheme the prompts were last drawn for, and when it last changed
     scheme: Option<Scheme>,
     scheme_changed: Option<Instant>,
+    /// what the notice says: the scheme changed, or a controller was unplugged
+    notice_text: &'static str,
+    /// a screen of ours drew the notice this frame (the title's, the hub's, OPTIONS); else it's
+    /// drawn over everything (a mission)
+    notice_drawn: bool,
     /// the quit dialog while it's open, and the game's last ask for it
     dialog: Option<QuitDialog>,
     quit_ask: u32,
@@ -326,6 +334,8 @@ impl TitleMenu {
             last_used: LastUsed::default(),
             scheme: None,
             scheme_changed: None,
+            notice_text: NOTICE_TEXT,
+            notice_drawn: false,
             dialog: None,
             quit_ask: 0,
             helped: false,
@@ -345,6 +355,15 @@ impl TitleMenu {
             self.title_waits(now).then_some(help::Place::Title)
         };
         let scheme = zakuro::input_scheme();
+        // the notice, on every screen: a controller unplugged (the scheme may have gone to the
+        // keyboard with it: that's the same notice), else the scheme changed; a new one restarts it
+        if zakuro::take_pad_unplugged() {
+            (self.scheme_changed, self.notice_text) = (Some(now), NOTICE_UNPLUGGED);
+        } else if self.scheme.is_some_and(|was| was != scheme) {
+            (self.scheme_changed, self.notice_text) = (Some(now), NOTICE_TEXT);
+        }
+        self.scheme = Some(scheme);
+        self.notice_drawn = false;
         // a menu under the help screen takes no mouse, and none's presses; F1 does nothing over
         // the inventory, nor Tab over help, except over a mission in play
         self.helped = self.help.update(now, place, scheme, self.hub.inventory_shown(now));
@@ -365,6 +384,13 @@ impl TitleMenu {
         self.wheel.paint(ctx, textures, now);
         let options = &self.options;
         self.help.paint(&Canvas::new(ctx), textures, &|label| options.text(label), now, scheme);
+        // in a mission (play, its pages, the pause, help, the grid, the wheel, "Continue?"...): the
+        // notice in the window's top corners over everything (the user: "Always on top, if its
+        // necessary it should overlap."; mock 18), never on its own at a mission's start
+        if !self.notice_drawn {
+            let (left, right) = notice_on_top(ctx);
+            scheme_notice(&left, &right, textures, now, scheme, self.scheme_changed, self.notice_text, false);
+        }
     }
 
     /// one of the title's menus waits for the player, w/o a dialog over it
@@ -482,11 +508,6 @@ impl TitleMenu {
             }
             self.last = (view, cursor);
         }
-        if self.scheme.is_some_and(|was| was != scheme) {
-            self.scheme_changed = Some(now);
-        }
-        self.scheme = Some(scheme);
-
         let textures = Self::textures(&mut self.textures, &self.assets, ctx);
         let assets = &self.assets;
         let canvas = Canvas::new(ctx);
@@ -514,7 +535,8 @@ impl TitleMenu {
         // the scheme icon, from the first frame until a moment after the first press
         let steady = self.first_input.is_none_or(|at| now - at < SCHEME_ICON_AFTER_INPUT);
         let faded = canvas.faded(total);
-        scheme_notice(&faded, &faded, textures, now, scheme, self.scheme_changed, steady);
+        scheme_notice(&faded, &faded, textures, now, scheme, self.scheme_changed, self.notice_text, steady);
+        self.notice_drawn = true;
     }
 
     /// the game's textures, uploaded the first time
@@ -542,30 +564,23 @@ impl TitleMenu {
     fn paint_hub(&mut self, ctx: &egui::Context, now: Instant, mouse: Mouse) {
         let scheme = zakuro::input_scheme();
         if self.hub.up() {
-            if self.scheme.is_some_and(|was| was != scheme) {
-                self.scheme_changed = Some(now);
-            }
             self.last_used.mouse(now, mouse, None);
             if scheme == Scheme::Controller || ctx.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))) {
                 self.last_used.key();
             }
         }
-        self.scheme = Some(scheme);
         let textures = Self::textures(&mut self.textures, &self.assets, ctx);
         let canvas = Canvas::new(ctx);
         let bar = self.help.bar_left(now);
         self.hub.paint(&canvas, textures, now, scheme, bar);
         let (notice, icon) = self.hub.notice_canvas(&canvas, now);
-        scheme_notice(&notice, &icon, textures, now, scheme, self.scheme_changed, false);
+        scheme_notice(&notice, &icon, textures, now, scheme, self.scheme_changed, self.notice_text, false);
+        self.notice_drawn = true;
     }
 
     /// the options while the game shows them (options.rs), w/ the pointer and the scheme notice
     fn paint_options(&mut self, ctx: &egui::Context, now: Instant, mouse: Mouse) {
         let scheme = zakuro::input_scheme();
-        if self.scheme.is_some_and(|was| was != scheme) {
-            self.scheme_changed = Some(now);
-        }
-        self.scheme = Some(scheme);
         let textures = Self::textures(&mut self.textures, &self.assets, ctx);
         let canvas = Canvas::new(ctx);
         // the title's menu, held through the game's pick, fades out under the options coming
@@ -593,7 +608,8 @@ impl TitleMenu {
                 self.last_used.key();
             }
         }
-        scheme_notice(&canvas, &canvas, textures, now, scheme, self.scheme_changed, false);
+        scheme_notice(&canvas, &canvas, textures, now, scheme, self.scheme_changed, self.notice_text, false);
+        self.notice_drawn = true;
     }
 
     /// the pointer, over everything (zakuro's top painter, after Zakuro's own menus and windows):
@@ -649,15 +665,13 @@ impl TitleMenu {
 
 /// handoff 5: the scheme icon (steady: shown w/o a change, as the title does at first) and, after
 /// a change, the notice w/ the icon flashing, then fading out; `right`: where the icon goes
-fn scheme_notice(canvas: &Canvas, right: &Canvas, textures: &Textures, now: Instant, scheme: Scheme, changed: Option<Instant>, steady: bool) {
+#[allow(clippy::too_many_arguments)]
+fn scheme_notice(canvas: &Canvas, right: &Canvas, textures: &Textures, now: Instant, scheme: Scheme, changed: Option<Instant>, text: &str, steady: bool) {
     let icon = if scheme == Scheme::Controller { &textures.controller } else { &textures.keyboard };
-    match changed.map(|at| now - at).filter(|&since| since < NOTICE_SHOWN + NOTICE_FADE) {
-        Some(since) => {
-            let fade = if since > NOTICE_SHOWN { 1.0 - (since - NOTICE_SHOWN).as_secs_f32() / NOTICE_FADE.as_secs_f32() } else { 1.0 };
-            // 25-100 %, 2.5 times a second
-            let flash = if since < NOTICE_FLASH { 0.625 + 0.375 * (since.as_secs_f32() * 2.5 * std::f32::consts::TAU).cos() } else { 1.0 };
+    match changed.and_then(|at| notice_look(now - at)) {
+        Some((fade, flash)) => {
             right.scheme_icon(icon, fade, flash);
-            canvas.notice(&textures.eng, NOTICE_TEXT, fade);
+            canvas.notice(&textures.eng, text, fade);
         }
         None if steady => right.scheme_icon(icon, 1.0, 1.0),
         None => {}
@@ -673,6 +687,34 @@ fn scheme_notice(canvas: &Canvas, right: &Canvas, textures: &Textures, now: Inst
 /// where to draw ours)
 /// the notice's canvases over everything, in the window's top corners as the hub's (16:10 at the
 /// window's top, 21:9 the icon at its right edge): the message's, and the icon's
+/// the notice's strength and the icon's flash this long after it began; none once it's gone:
+/// in over NOTICE_FADE_IN, shown till NOTICE_SHOWN, out over NOTICE_FADE; the icon 25-100 %,
+/// 2.5 times a second, for NOTICE_FLASH
+fn notice_look(since: Duration) -> Option<(f32, f32)> {
+    if since >= NOTICE_SHOWN + NOTICE_FADE {
+        return None;
+    }
+    let fade = if since > NOTICE_SHOWN {
+        1.0 - (since - NOTICE_SHOWN).as_secs_f32() / NOTICE_FADE.as_secs_f32()
+    } else {
+        (since.as_secs_f32() / NOTICE_FADE_IN.as_secs_f32()).min(1.0)
+    };
+    let flash = if since < NOTICE_FLASH { 0.625 + 0.375 * (since.as_secs_f32() * 2.5 * std::f32::consts::TAU).cos() } else { 1.0 };
+    Some((fade, flash))
+}
+
+fn notice_on_top(ctx: &egui::Context) -> (Canvas, Canvas) {
+    let screen = ctx.content_rect();
+    let (w, h) = (screen.width().max(1.0), screen.height().max(1.0));
+    let k = if w * 9.0 >= h * 16.0 { h / 1080.0 } else { w / 1920.0 };
+    let tall = (h / k).min(1200.0);
+    let origin = Pos2::new(screen.min.x, screen.center().y - tall * k / 2.0);
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("rem3d notice")));
+    let left = Canvas { painter, origin, k };
+    let right = Canvas { origin: Pos2::new(origin.x + (w / k - 1920.0) * k, origin.y), ..left.clone() };
+    (left, right)
+}
+
 fn top_pointer(held: bool, at: Option<Pos2>, wanted: CursorIcon, mouse_last: bool) -> (bool, Option<Pos2>) {
     let Some(at) = at.filter(|_| !held) else { return (false, None) };
     if !matches!(wanted, CursorIcon::Default | CursorIcon::None) {
@@ -1716,6 +1758,20 @@ fn inside(polygon: &[(f32, f32)], x: f32, y: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_notice_fades_in_shows_and_fades_out() {
+        let ms = |ms: u64| notice_look(Duration::from_millis(ms));
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        assert!(near(ms(0).unwrap().0, 0.0), "fades in from nothing");
+        assert!(near(ms(150).unwrap().0, 0.5), "half way at 0.15 s");
+        assert!(near(ms(300).unwrap().0, 1.0));
+        assert!(near(ms(2500).unwrap().0, 1.0), "shown till 2.5 s");
+        assert!(near(ms(2750).unwrap().0, 0.5), "out over 0.5 s");
+        assert_eq!(ms(3000), None, "gone at 3 s");
+        assert!(near(ms(0).unwrap().1, 1.0) && near(ms(200).unwrap().1, 0.25), "the icon flashes 25-100 %, 2.5 times a second");
+        assert!(near(ms(2100).unwrap().1, 1.0), "steady after 2 s");
+    }
 
     fn at(x: f32, y: f32, moved: bool) -> Mouse {
         Mouse { at: Some(Pos2::new(x, y)), moved, ..Mouse::default() }

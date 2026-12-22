@@ -744,6 +744,19 @@ per mock 1; the game's own logic still runs them.
   aiming: the laser dot is not fixed; it sits above the middle (1080p x 920-955, y 350-430 at 2 to
   5 m), under the Go arm, but the wheel is never up then. REM3D_WHEEL_LOG=<file> logs the game's
   side, <file>.launcher.log the launcher's.
+- Control scheme notice in missions (2026-12-22, docs/DESIGN-CONTROLS.md "The control scheme
+  notice in missions", mock 18; the user: "Always on top, if its necessary it should overlap.").
+  menus.rs follows the scheme and the unplugs every frame (paint), whatever screen is up; the
+  title's, the hub's and OPTIONS' painters draw the notice as before, and on any other screen
+  (play, the pages, MISSION START, the pause, help, the grid, the wheel, grab prompts, time up,
+  "Continue?") it is drawn last on a Foreground layer in the window's top corners (16:10: the
+  window's top; 21:9: the icon at the right edge). Fades in over 0.3 s now on every screen
+  (notice_look). zakuro patch 0022: take_pad_unplugged() for the notice, apart from the focus
+  pause's take_pad_lost; the pad used last is followed by its gilrs id (a button, a stick past
+  0.25), so another pad unplugged isn't "the one in use" (notice, no pause); the one in use gone
+  with none left switches the scheme to the keyboard. Script "unplug_other" = a pad not in use.
+  A mouse moved while the pointer is held never changed the scheme (CursorMoved checks the hold;
+  raw motion only aims).
 
 ## Releases
 

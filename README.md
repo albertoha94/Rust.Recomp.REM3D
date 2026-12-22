@@ -51,6 +51,7 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | Esc opens and closes the pause in a mission | ✅ Tested |
 | A mission pauses by itself when the window loses focus (Alt+Tab, minimise, another window) or the controller in use is unplugged; the controller does nothing while the window is in the background | ⚠️ Not tested yet |
 | Signal wheel in TYPE A: hold B (keyboard: T) a moment in a mission to see which D-pad direction (1 2 3 4) sends which signal | ⚠️ Not tested yet |
+| "Control scheme changed." and "Control disconnected" in the top corners in missions too, over everything; any controller unplugged shows it (only the one in use pauses), and with none left the prompts switch to the keyboard | ⚠️ Not tested yet |
 | Inventory grid on Tab in a mission: weapons, herb, grenades and skills; equip or use with E or a click (keyboard and mouse for now) | ⚠️ Not tested yet |
 | "F1 Help" shown for 8 s when a mission starts (keyboard and mouse) | ⚠️ Not tested yet |
 
