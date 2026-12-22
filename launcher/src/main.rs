@@ -19,6 +19,7 @@
 mod assets;
 mod graphics;
 mod menus;
+mod pad;
 mod recomp;
 
 #[cfg(not(feature = "dll"))]
@@ -254,6 +255,9 @@ fn main() {
         }
     }
 
+    // TYPE A on the controller in a mission (pad.rs): the controller's buttons as the user laid them out
+    zakuro::set_pad_layer(pad::layer);
+
     // SAFETY: the tables 3dsrecomp wrote beside the code build.rs links in
     #[cfg(not(feature = "dll"))]
     let code = unsafe {
@@ -385,7 +389,7 @@ fn option(key: &str, label: &str, hint: &str, default: bool) -> zakuro::Frontend
 }
 
 /// the options that take a value: zakuro's (zakuro/crates/zakuro/src/cli.rs) and ours
-const VALUE_OPTIONS: [&str; 15] = [
+const VALUE_OPTIONS: [&str; 14] = [
     graphics::OPTION,
     recomp::WINDOW_OPTION,
     recomp::RESOLUTION_OPTION,
@@ -399,7 +403,6 @@ const VALUE_OPTIONS: [&str; 15] = [
     "--data",
     "--state-save",
     "--state-load",
-    "--fast-forward",
     "--at",
 ];
 

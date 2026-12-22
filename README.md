@@ -226,14 +226,34 @@ W A S D walk while the right mouse button aims, the mouse still aiming (Left Shi
 Settings saved before 2026-12-20 move the herb from E to Q and the signals from Q to T by themselves, unless you had
 put another button on Q or T.
 
+**TYPE A on an Xbox controller** has a layout of its own in missions (the table's Xbox column is TYPE B, C and D, menus,
+and TYPE A when you've moved one of these buttons in F2):
+
+| Xbox controller, TYPE A in a mission | does |
+|---|---|
+| left stick | walk, rotate, run; while LT is held, walk and strafe (it never aims then) |
+| LT (hold) | aim; the right stick aims as well |
+| RT, while LT is held | shoot (RT alone does nothing) |
+| A | Action (pick up, open, jump down), never a shot |
+| X | reload, aiming or not; with the left stick held down, the quick turn |
+| RB | use the herb |
+| LB + left stick | strafe |
+| B + D-pad | signals (B alone does nothing) |
+| A, B, X, Y while a grab's prompt ("Break Free") is on screen | the letter shown: press what you see |
+| right stick click | taunt |
+| D-pad left | grenade: from a weapon the first kind, again for the other kind |
+| D-pad up / down, D-pad right | change weapon, Wesker's dash |
+| Y | inventory grid: D-pad or left stick move, **A** selects, **B** or **Y** close |
+| Menu, View | pause, help |
+
 In every menu, **Enter** or **Space** selects, **Esc** or **Backspace** goes back, and the arrows or W A S D move.
 On an Xbox controller, **A** selects and **B** goes back.
 DUO is off for now: its button on the main menu is dimmed, and MISSION SELECT stays on SOLO.
 In CHARACTER SELECT, **Z** / **C** / **F** / **Q** (Xbox **LB** / **RB** / **X** / **Y**) open weapons, skills, costumes and the profile.
 In MEDAL, **Q** / **E** (Xbox **LB** / **RB**) turn the pages.
 In a mission, **Tab** opens the inventory: W A S D, the arrows or the mouse choose, **E** or a click puts
-a weapon or a grenade in hand or uses the herb, **Tab** or **Esc** closes it. Under it the game takes no keys. The mission goes on meanwhile. Tab is
-zakuro's hold-to-fast-forward everywhere else, as before. Tab also goes from the help screen to the inventory in a mission.
+a weapon or a grenade in hand or uses the herb, **Tab** or **Esc** closes it. Under it the game takes no keys. The mission goes on meanwhile. Tab does
+nothing elsewhere. Tab also goes from the help screen to the inventory in a mission.
 
 ## Options for testing
 

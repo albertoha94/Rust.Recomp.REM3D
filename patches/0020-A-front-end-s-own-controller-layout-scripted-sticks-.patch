@@ -1,0 +1,663 @@
+From b4eccdeb000cffd5d409c10d673a6fcee441ccf2 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Tue, 22 Dec 2026 16:29:15 -0600
+Subject: [PATCH 20/22] A front end's own controller layout, scripted sticks;
+ fast forward removed
+
+set_pad_layer(): a front end is asked each emulated frame with the
+controller buttons held (eaten ones left out) and both sticks, and gives
+back the buttons it took, the console buttons it gives for them and the
+circle pad in place of the left stick. Gamepads::sticks(), eaten(),
+apply_but(); eat_held() eats every button, the sticks' clicks too.
+Test scripts lean the sticks: "pad_lstick=0x1", "pad_rstick=1x0".
+Fast forward is gone: Tab held, the trigger and stick click, the badge,
+--fast-forward (now an unknown option) and Extras::owns.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro/src/cli.rs     |   8 --
+ crates/zakuro/src/extras.rs  |  33 +------
+ crates/zakuro/src/gamepad.rs |  95 ++++++++++++++++---
+ crates/zakuro/src/lib.rs     | 178 ++++++++++++++++++++++-------------
+ crates/zakuro/src/menus.rs   |  11 ---
+ 5 files changed, 204 insertions(+), 121 deletions(-)
+
+diff --git a/crates/zakuro/src/cli.rs b/crates/zakuro/src/cli.rs
+index 45bbfd0..f1b0f25 100644
+--- a/crates/zakuro/src/cli.rs
++++ b/crates/zakuro/src/cli.rs
+@@ -32,8 +32,6 @@ pub struct Options {
+     pub at: Option<(i32, i32)>,
+     /// pads only play while the window's in front, so a front end can show its own window on top
+     pub focus_pad: bool,
+-    /// fast forward at most this many times the console's speed, no cap when none
+-    pub fast_forward: Option<u32>,
+     /// after a headless run, save the state to this file
+     pub state_save: Option<String>,
+     /// start the game from this state, booting as usual when it won't load
+@@ -73,7 +71,6 @@ options:
+   --fullscreen                     start in full screen
+   --at <x,y>                       open the window there, so full screen is on that screen
+   --focus-pad                      controllers only play while the window is in front
+-  --fast-forward <n>               fast forward at most n times the console's speed
+   --state-save <file>              with --headless, save the state to file after the frames
+   --state-load <file>              start the game from a state saved to file
+   --data <dir>                     where saves live (default: the system's
+@@ -104,7 +101,6 @@ pub fn parse() -> Result<Options, String> {
+         fullscreen: false,
+         at: None,
+         focus_pad: false,
+-        fast_forward: None,
+         state_save: None,
+         state_load: None,
+     };
+@@ -155,10 +151,6 @@ pub fn parse() -> Result<Options, String> {
+             "--focus-pad" => options.focus_pad = true,
+             "--state-save" => options.state_save = Some(args.next().ok_or("--state-save needs a file")?),
+             "--state-load" => options.state_load = Some(args.next().ok_or("--state-load needs a file")?),
+-            "--fast-forward" => {
+-                let times = args.next().and_then(|v| v.parse::<u32>().ok()).filter(|&n| n >= 2);
+-                options.fast_forward = Some(times.ok_or("--fast-forward takes a speed of 2 or more")?);
+-            }
+             "--at" => {
+                 let at = args.next().and_then(|v| {
+                     let (x, y) = v.split_once(',')?;
+diff --git a/crates/zakuro/src/extras.rs b/crates/zakuro/src/extras.rs
+index e6b4711..cce0a16 100644
+--- a/crates/zakuro/src/extras.rs
++++ b/crates/zakuro/src/extras.rs
+@@ -56,8 +56,8 @@ pub struct Extras {
+     /// a notch for the game, and when it got the last one
+     notch: Option<ExtraInput>,
+     notch_at: Option<Instant>,
+-    /// the controls' controller buttons held, and whether each was ever held while armed
+-    held: Vec<(Button, bool)>,
++    /// the controls' controller buttons held
++    held: Vec<Button>,
+ }
+ 
+ impl Extras {
+@@ -120,26 +120,19 @@ impl Extras {
+         let mut buttons: Vec<Button> = self.controls.iter().flat_map(|extra| &extra.on).filter_map(|on| if let ExtraInput::Pad(button) = *on { Some(button) } else { None }).collect();
+         buttons.dedup();
+         for button in buttons {
+-            let known = self.held.iter().position(|&(held, _)| held == button);
++            let known = self.held.iter().position(|&held| held == button);
+             match (known, holding(button)) {
+                 (None, true) => {
+-                    self.held.push((button, self.armed));
++                    self.held.push(button);
+                     self.press(ExtraInput::Pad(button), keys, pad);
+                 }
+-                (Some(at), true) => self.held[at].1 |= self.armed,
+                 (Some(at), false) => {
+                     self.held.swap_remove(at);
+                 }
+-                (None, false) => {}
++                _ => {}
+             }
+         }
+     }
+-
+-    /// is a controller button theirs now, not zakuro's fast forward: while the game takes them, and
+-    /// after it till it's let go
+-    pub fn owns(&self, button: Button) -> bool {
+-        self.bits(ExtraInput::Pad(button)) != 0 && (self.armed || self.held.iter().any(|&(held, ours)| held == button && ours))
+-    }
+ }
+ 
+ #[cfg(test)]
+@@ -269,20 +262,4 @@ mod tests {
+         extras.pad(|_| true, &keys, &pad);
+         assert_eq!(extras.take(true, Instant::now()), DOWN | USE, "the triggers' and the stick's, not F's and LT's");
+     }
+-
+-    #[test]
+-    fn a_button_is_theirs_till_let_go() {
+-        let (keys, pad) = bound();
+-        let now = Instant::now();
+-        let mut extras = extras();
+-        let stick = Button::RightThumb;
+-        assert!(!extras.owns(stick));
+-        extras.take(true, now);
+-        assert!(extras.owns(stick) && !extras.owns(Button::LeftThumb));
+-        extras.pad(|button| button == stick, &keys, &pad);
+-        extras.take(false, now);
+-        assert!(extras.owns(stick));
+-        extras.pad(|_| false, &keys, &pad);
+-        assert!(!extras.owns(stick));
+-    }
+ }
+diff --git a/crates/zakuro/src/gamepad.rs b/crates/zakuro/src/gamepad.rs
+index 098bc96..85e0892 100644
+--- a/crates/zakuro/src/gamepad.rs
++++ b/crates/zakuro/src/gamepad.rs
+@@ -10,6 +10,27 @@ use crate::settings::PadButtons;
+ /// how far a stick has to lean b4 it counts, some rest a bit off center
+ const DEADZONE: f32 = 0.15;
+ 
++/// every button a controller has that a game or a front end may use
++pub const ALL_BUTTONS: [Button; 17] = [
++    Button::South,
++    Button::East,
++    Button::West,
++    Button::North,
++    Button::LeftTrigger,
++    Button::RightTrigger,
++    Button::LeftTrigger2,
++    Button::RightTrigger2,
++    Button::Select,
++    Button::Start,
++    Button::Mode,
++    Button::LeftThumb,
++    Button::RightThumb,
++    Button::DPadUp,
++    Button::DPadDown,
++    Button::DPadLeft,
++    Button::DPadRight,
++];
++
+ pub struct Gamepads {
+     /// none when the system couldn't be asked for controllers
+     gilrs: Option<Gilrs>,
+@@ -91,15 +112,58 @@ impl Gamepads {
+             })
+     }
+ 
+-    /// does a controller hold button down
++    /// does a controller hold button down (a d pad that is a pair of axes too)
+     pub fn holding(&self, button: Button) -> bool {
+         let reports = self.pro.reports();
++        let axis = |pad: &Gamepad| match button {
++            Button::DPadRight => pad.value(Axis::DPadX) > 0.5,
++            Button::DPadLeft => pad.value(Axis::DPadX) < -0.5,
++            Button::DPadUp => pad.value(Axis::DPadY) > 0.5,
++            Button::DPadDown => pad.value(Axis::DPadY) < -0.5,
++            _ => false,
++        };
+         reports.iter().any(|report| report.buttons.contains(&button))
+             || self.gilrs.as_ref().is_some_and(|gilrs| {
+-                gilrs.gamepads().any(|(_, pad)| !left_out(&pad, &reports) && pad.is_pressed(button))
++                gilrs.gamepads().any(|(_, pad)| !left_out(&pad, &reports) && (pad.is_pressed(button) || axis(&pad)))
+             })
+     }
+ 
++    /// the sticks, left and right, of the controller leaning the most each way, (0, 0) when the
++    /// sticks are eaten (see eat_held)
++    pub fn sticks(&self) -> ([f32; 2], [f32; 2]) {
++        let (mut left, mut right) = ([0.0f32; 2], [0.0f32; 2]);
++        if self.sticks_eaten {
++            return (left, right);
++        }
++        let take = |stick: &mut [f32; 2], [x, y]: [f32; 2]| {
++            if x.hypot(y) > stick[0].hypot(stick[1]) {
++                *stick = [x.clamp(-1.0, 1.0), y.clamp(-1.0, 1.0)];
++            }
++        };
++        let reports = self.pro.reports();
++        for report in &reports {
++            take(&mut left, report.left);
++            take(&mut right, report.right);
++        }
++        if let Some(gilrs) = &self.gilrs {
++            for (_, pad) in gilrs.gamepads().filter(|(_, pad)| !left_out(pad, &reports)) {
++                take(&mut left, [pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY)]);
++                take(&mut right, [pad.value(Axis::RightStickX), pad.value(Axis::RightStickY)]);
++            }
++        }
++        (left, right)
++    }
++
++    /// is a button one the game doesn't see till it's let go (see eat)
++    pub fn eaten(&self, button: Button) -> bool {
++        self.eaten.contains(&button)
++    }
++
++    /// are the sticks off till they're back (see eat_held)
++    pub fn sticks_eaten(&self) -> bool {
++        self.sticks_eaten
++    }
++
+     /// whether the console's Select stays off a controller's Back / Select
+     pub fn leave_out_select(&mut self, out: bool) {
+         self.no_select = out;
+@@ -114,7 +178,7 @@ impl Gamepads {
+ 
+     /// eat for all that's held now, the sticks too; others: what else (a script) holds a button
+     pub fn eat_held(&mut self, others: impl Fn(Button) -> bool) {
+-        for button in self.buttons.map().map(|(_, bound)| bound).into_iter().chain([Button::South, Button::East]) {
++        for button in ALL_BUTTONS {
+             if others(button) || self.holding(button) {
+                 self.eat(button);
+             }
+@@ -165,13 +229,16 @@ impl Gamepads {
+         state
+     }
+ 
+-    /// what the controllers hold down, over what the keyboard does
+-    pub fn apply(&self, mut state: InputState) -> InputState {
++    /// what the controllers hold down, over what the keyboard does, but for the buttons a front
++    /// end's layout took (see crate::set_pad_layer), and w/o the left stick when it moves the circle
++    /// pad itself
++    pub fn apply_but(&self, mut state: InputState, taken: &[Button], circle_taken: bool) -> InputState {
+         let reports = self.pro.reports();
++        let left_of = |left: [f32; 2]| if circle_taken { [0.0; 2] } else { left };
+         for report in &reports {
+-            state.buttons |= self.console_buttons(|bound| report.buttons.contains(&bound));
++            state.buttons |= self.console_buttons(|bound| report.buttons.contains(&bound) && !taken.contains(&bound));
+             if !self.sticks_eaten {
+-                sticks(&mut state, report.left, report.right);
++                sticks(&mut state, left_of(report.left), report.right);
+             }
+         }
+         let Some(gilrs) = &self.gilrs else { return state };
+@@ -179,7 +246,7 @@ impl Gamepads {
+             if left_out(&pad, &reports) {
+                 continue;
+             }
+-            state.buttons |= self.console_buttons(|bound| pad.is_pressed(bound));
++            state.buttons |= self.console_buttons(|bound| pad.is_pressed(bound) && !taken.contains(&bound));
+             // the d pad of some controllers is a pair of axes
+             let dpad = [
+                 (PadState::RIGHT, pad.value(Axis::DPadX) > 0.5),
+@@ -188,14 +255,20 @@ impl Gamepads {
+                 (PadState::DOWN, pad.value(Axis::DPadY) < -0.5),
+             ];
+             for (button, held) in dpad {
+-                if held {
++                let arm = match button {
++                    PadState::RIGHT => Button::DPadRight,
++                    PadState::LEFT => Button::DPadLeft,
++                    PadState::UP => Button::DPadUp,
++                    _ => Button::DPadDown,
++                };
++                if held && !taken.contains(&arm) {
+                     state.buttons.set(button, true);
+                 }
+             }
+             let left = [pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY)];
+             let right = [pad.value(Axis::RightStickX), pad.value(Axis::RightStickY)];
+             if !self.sticks_eaten {
+-                sticks(&mut state, left, right);
++                sticks(&mut state, left_of(left), right);
+             }
+         }
+         state
+@@ -253,7 +326,7 @@ mod tests {
+             return;
+         }
+         let state = InputState { buttons: PadState::A, circle_x: 1.0, circle_y: 0.0, touch: Some((1, 2)), ..InputState::default() };
+-        let applied = gamepads.apply(state);
++        let applied = gamepads.apply_but(state, &[], false);
+         assert_eq!(applied.buttons, PadState::A);
+         assert_eq!((applied.circle_x, applied.circle_y, applied.touch), (1.0, 0.0, Some((1, 2))));
+     }
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 9076918..17a66e4 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -99,7 +99,8 @@ pub struct Frontend {
+     pub background: bool,
+     /// presses a test run makes by itself, "ms:button+button,..." w/ ms counted from the start, each
+     /// held a moment; the console's buttons (a b x y l r start select up down left right) or a
+-    /// controller's (pad_a pad_b pad_x pad_y pad_lb pad_rb pad_lt pad_rt pad_rs pad_view pad_start pad_up pad_down pad_left pad_right), keyboard
++    /// controller's (pad_a pad_b pad_x pad_y pad_lb pad_rb pad_lt pad_rt pad_rs pad_view pad_start pad_up pad_down pad_left pad_right)
++    /// and its sticks ("pad_lstick=0.5x-1", "pad_rstick=1x0": x right, y up), keyboard
+     /// keys (key_w, key_enter...), the mouse's buttons (mouse_left mouse_right) and its motion for
+     /// mouse aiming ("mmove=40x-10", counts right and down, spread over the hold), "unfocus" (a
+     /// background run's window acts as if it lost focus while it's held); "name~ms" holds one for ms
+@@ -116,7 +117,7 @@ pub struct Frontend {
+     /// controls of its own beside the console's buttons, which its game's C patches take (zakuro_extras)
+     pub extras: Vec<Extra>,
+     /// it has a screen of its own over the game in play (see take_grid_presses): Tab opens and
+-    /// closes it while the game says it's in play (zakuro_escape_starts), not fast forward, unless
++    /// closes it while the game says it's in play (zakuro_escape_starts), unless
+     /// a console button is on Tab
+     pub grid: bool,
+     /// keys that hold the console button its game's C patches name each frame
+@@ -316,13 +317,10 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         shown: 0,
+         spent: Spent::default(),
+         paused: false,
+-        fast_forward_key: false,
+-        fast_forwarding: false,
+         // a background window never comes in front
+         focused: !frontend().is_some_and(|frontend| frontend.background),
+         pointer_held: None,
+         grab_focus: true,
+-        next_shown: Instant::now(),
+         stop: false,
+         camera: None,
+         microphone: None,
+@@ -653,8 +651,6 @@ struct App {
+     spent: Spent,
+     /// stopped w/ F1, w/o the menu
+     paused: bool,
+-    /// Tab is held down, for fast forward
+-    fast_forward_key: bool,
+     /// whether the window is in front, for --focus-pad
+     focused: bool,
+     /// the mouse pointer held (hidden, at the window's middle) while the game is in play, see pointer.rs
+@@ -662,10 +658,6 @@ struct App {
+     /// the window has focus, for holding the pointer (a background run's is pretend, see
+     /// Script::unfocused)
+     grab_focus: bool,
+-    /// the game runs as fast as it can, its sound left out
+-    fast_forwarding: bool,
+-    /// when fast forward shows its next frame, on a grid at the console's frame rate
+-    next_shown: Instant,
+     stop: bool,
+     /// what the running game's cameras were given to see, to give them another only when the settings change it
+     camera: Option<(CameraSource, Option<PathBuf>)>,
+@@ -806,7 +798,7 @@ impl ApplicationHandler for App {
+     }
+ 
+     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+-        // Tab is fast forward while a game runs, not a key for moving the UI's focus around
++        // Tab is the game's while it runs (a front end's grid), not a key for moving the UI's focus around
+         let (tab, repeat) = match &event {
+             WindowEvent::KeyboardInput { event, .. } => (event.physical_key == PhysicalKey::Code(KeyCode::Tab), event.repeat),
+             _ => (false, false),
+@@ -834,7 +826,6 @@ impl ApplicationHandler for App {
+                 // the pointer goes at once, not on the next frame
+                 self.grab_focus = false;
+                 self.release_pointer("the window lost focus");
+-                self.fast_forward_key = false;
+                 self.blow(false);
+                 self.keyboard.release();
+             }
+@@ -1119,13 +1110,8 @@ impl App {
+             if pressed && !event.repeat && !self.menus.over_game() {
+                 GRID_ASKS.fetch_or(HELP_TOGGLE, std::sync::atomic::Ordering::Relaxed);
+             }
+-            self.fast_forward_key = false;
+             return;
+         }
+-        if code == KeyCode::Tab && !event.repeat && !self.settings.keys.binds(KeyCode::Tab) {
+-            // fast forward while it's held
+-            self.fast_forward_key = pressed && self.game.is_some();
+-        }
+         if pressed && !event.repeat {
+             match code {
+                 code if self.game.is_some() && code == frontend().and_then(|frontend| frontend.menu_key).unwrap_or(KeyCode::Escape) => {
+@@ -1961,32 +1947,6 @@ impl App {
+         // a game waiting on its keyboard waits for the user, not running
+         let typing = self.game.as_ref().is_some_and(|game| game.system.keyboard_request().is_some());
+         let playing = self.game.is_some() && !self.paused && !self.menus.over_game() && !typing;
+-        // Tab or a controller's right trigger, or the right stick's click while ZR has the trigger, whichever no console button is on
+-        let free = |button: gilrs::Button| self.settings.pad.map().iter().all(|&(_, bound)| bound != button);
+-        let trigger = [gilrs::Button::RightTrigger2, gilrs::Button::RightThumb].into_iter().find(|&button| free(button));
+-        // not while it's one of the front end's extra controls
+-        let trigger = trigger.filter(|&button| !with_extras(|extras| extras.owns(button)));
+-        let pad = self.focused || !self.options.focus_pad;
+-        // a test run's script holds it as a controller does
+-        let script_pad = self.script.as_ref().map(|script| script.held().1).unwrap_or_default();
+-        let held = |button| pad && self.gamepads.holding(button) || script_pad.contains(&button);
+-        let fast = playing && (self.fast_forward_key || trigger.is_some_and(held));
+-        if fast {
+-            // the output waits out fast forward instead of running dry
+-            if let Some(audio) = &self.audio {
+-                audio.hold();
+-            }
+-        }
+-        if fast != self.fast_forwarding {
+-            self.fast_forwarding = fast;
+-            if !fast {
+-                // back at the console's pace, w/ no sound piled up
+-                if let Some(audio) = &self.audio {
+-                    audio.clear();
+-                }
+-                self.next_frame = Instant::now();
+-            }
+-        }
+         if playing {
+             let start = Instant::now();
+             self.emulate();
+@@ -2006,28 +1966,17 @@ impl App {
+         self.update_pointer();
+ 
+         self.next_frame += FRAME_TIME;
+-        if fast {
+-            self.next_frame = match self.options.fast_forward {
+-                // n frames in one frame's time, never more than a frame behind
+-                Some(times) => (self.next_frame - FRAME_TIME + FRAME_TIME / times).max(Instant::now() - FRAME_TIME),
+-                // nothing to wait for
+-                None => Instant::now(),
+-            };
+-        }
+         // behind the schedule, showing the frame would wait on the display, so it goes unshown, a few at most
+         // a presenter that doesn't wait (mailbox mode) shows them all, a game that couldn't keep up showed a fifth of its frames
+-        // fast forward shows them at the console's frame rate, waiting on the display for no more
+         let behind = Instant::now() > self.next_frame;
+         let waits = self.backend.as_ref().is_some_and(Backend::waits_for_display);
+-        let unshown = if fast { Instant::now() < self.next_shown } else { skips_showing(playing, behind, waits, self.skipped) };
++        let unshown = skips_showing(playing, behind, waits, self.skipped);
+         if unshown {
+             self.skipped += 1;
+         } else {
+             self.skipped = 0;
+             let start = Instant::now();
+             self.present(event_loop);
+-            // the next one a frame later, or right away after falling behind, at the console's rate on average
+-            self.next_shown = (self.next_shown + FRAME_TIME).max(Instant::now() - FRAME_TIME);
+             self.spent.showing.add(start.elapsed());
+             self.shown += 1;
+         }
+@@ -2135,22 +2084,57 @@ impl App {
+         // with --focus-pad, a window in front of the game keeps the controller
+         let pad = self.focused || !self.options.focus_pad;
+         with_extras(|extras| extras.pad(|button| script_pad.contains(&button) || pad && self.gamepads.holding(button), &self.settings.keys, &self.settings.pad));
++        // a front end's own controller layout: what the controllers (and a script) hold now
++        let (script_left, script_right) = self.script.as_ref().map_or((None, None), Script::sticks);
++        let layered = {
++            let (left, right) = if pad { self.gamepads.sticks() } else { ([0.0; 2], [0.0; 2]) };
++            let eaten = self.gamepads.sticks_eaten();
++            let view = PadView {
++                held: gamepad::ALL_BUTTONS
++                    .into_iter()
++                    .filter(|&button| (pad && self.gamepads.holding(button) || script_pad.contains(&button)) && !self.gamepads.eaten(button))
++                    .collect(),
++                left: script_left.filter(|_| !eaten).unwrap_or(left),
++                right: script_right.filter(|_| !eaten).unwrap_or(right),
++            };
++            pad_layered(&view)
++        };
++        if script_left.is_some() || script_right.is_some() {
++            set_input_scheme(Scheme::Controller);
++        }
+         let Some(game) = &mut self.game else { return };
+         let input = match &mut game.replay {
+             Some(replay) => replay.input(game.frame),
+             None => {
++                let keyboard = self.keyboard.state();
+                 // with --focus-pad, a window in front of the game keeps the controller
+                 let mut input = if self.options.focus_pad && !self.focused {
+-                    self.keyboard.state()
++                    keyboard
+                 } else {
+-                    self.gamepads.apply(self.keyboard.state())
++                    self.gamepads.apply_but(keyboard, &layered.taken, layered.circle.is_some())
+                 };
+                 if let Some(script) = &self.script {
+                     let (console, pad) = script.held();
+                     if !pad.is_empty() {
+                         set_input_scheme(Scheme::Controller);
+                     }
+-                    input.buttons |= console | self.gamepads.console_buttons(|button| pad.contains(&button));
++                    input.buttons |= console | self.gamepads.console_buttons(|button| pad.contains(&button) && !layered.taken.contains(&button));
++                    // its sticks, as a controller's
++                    if !self.gamepads.sticks_eaten() {
++                        if let Some([x, y]) = script_left.filter(|_| layered.circle.is_none()).filter(|[x, y]| x.hypot(*y) > 0.15) {
++                            (input.circle_x, input.circle_y) = (x, y);
++                        }
++                        if let Some([x, y]) = script_right.filter(|[x, y]| x.hypot(*y) > 0.15) {
++                            (input.c_stick_x, input.c_stick_y) = (x, y);
++                        }
++                    }
++                }
++                // the layout's buttons, and its circle pad unless the keys move it
++                input.buttons |= zakuro_core::services::hid::PadState::from_bits_truncate(layered.buttons);
++                if let Some([x, y]) = layered.circle {
++                    if keyboard.circle_x == 0.0 && keyboard.circle_y == 0.0 {
++                        (input.circle_x, input.circle_y) = (x, y);
++                    }
+                 }
+                 // a front end's menu where A does what the game only takes Start for
+                 if menu.is_some_and(|flags| flags & MENU_A_STARTS != 0)
+@@ -2226,8 +2210,7 @@ impl App {
+         }
+         game.count_frame();
+         let sound = game.system.take_audio();
+-        // fast forward plays no sound, there's too much of it too soon
+-        if let (Some(audio), false) = (&self.audio, self.fast_forwarding) {
++        if let Some(audio) = &self.audio {
+             audio.push(&sound);
+         }
+         match outcome {
+@@ -2448,7 +2431,6 @@ impl App {
+         gui.hide_cursor = hide_cursor;
+         let show_fps = self.settings.show_fps;
+         let game = self.game.as_ref().map(|game| (game.name.clone(), game.fps, game.system.recompiled.is_some()));
+-        let fast = self.fast_forwarding;
+         let keyboard = self.game.as_ref().and_then(|game| game.system.keyboard_request().cloned());
+         let room = self.room.as_ref().filter(|_| self.menus.multiplayer_open).map(|connection| {
+             let members = connection.members();
+@@ -2474,7 +2456,7 @@ impl App {
+             }
+             match &game {
+                 Some((name, fps, recompiled)) => {
+-                    actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*fps), *recompiled, fast, jobs, waiting.len(), saved.as_deref()));
++                    actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*fps), *recompiled, jobs, waiting.len(), saved.as_deref()));
+                     if let Some(text) = &corner {
+                         menus::corner(ui.ctx(), text);
+                     }
+@@ -3138,6 +3120,47 @@ pub extern "C" fn zakuro_move_adds(adds: u32, when: u32) {
+     MOVE_ADDS.store((adds & 0xFFFF) | (when & 0xFFFF) << 16, std::sync::atomic::Ordering::Relaxed);
+ }
+ 
++/// what a front end's own controller layout (set_pad_layer) sees each frame of the game: the
++/// controller buttons held (a test run's script's too), but none the game mustn't see till let go,
++/// and the sticks, x right and y up
++#[derive(Debug, Clone, Default)]
++pub struct PadView {
++    pub held: Vec<gilrs::Button>,
++    pub left: [f32; 2],
++    pub right: [f32; 2],
++}
++
++impl PadView {
++    pub fn holding(&self, button: gilrs::Button) -> bool {
++        self.held.contains(&button)
++    }
++}
++
++/// and what it makes of it: the controller buttons it took (the bindings leave them out), the
++/// console's buttons it gives the game for them (PadState bits: A 1, B 2, Select 4, Start 8, right
++/// 0x10, left 0x20, up 0x40, down 0x80, R 0x100, L 0x200, X 0x400, Y 0x800), and the circle pad,
++/// when some, in place of the left stick's
++#[derive(Debug, Clone, Default, PartialEq)]
++pub struct PadLayered {
++    pub taken: Vec<gilrs::Button>,
++    pub buttons: u32,
++    pub circle: Option<[f32; 2]>,
++}
++
++type PadLayer = Box<dyn FnMut(&PadView) -> PadLayered + Send>;
++static PAD_LAYER: std::sync::Mutex<Option<PadLayer>> = std::sync::Mutex::new(None);
++
++/// a front end's own controller layout, asked each frame the game runs w/ what the controllers
++/// hold; it decides itself when it's on (a game's control type in play, say), and takes nothing
++/// when it isn't
++pub fn set_pad_layer(layer: impl FnMut(&PadView) -> PadLayered + Send + 'static) {
++    *PAD_LAYER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(layer));
++}
++
++fn pad_layered(view: &PadView) -> PadLayered {
++    PAD_LAYER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut().map_or_else(PadLayered::default, |layer| layer(view))
++}
++
+ /// a front end's own screen over the game in play is up (Frontend::grid), see set_grid_up
+ static GRID_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+ /// HELP_TOGGLE (Tab) and HELP_CLOSE (Escape) for it since the last take_grid_presses
+@@ -3273,6 +3296,18 @@ fn script_motion(name: &str) -> Option<[f32; 2]> {
+     Some([x.trim().parse().ok()?, y.trim().parse().ok()?])
+ }
+ 
++/// a script's controller stick, "pad_lstick=0.5x-1" (left, half right and all the way down) or
++/// "pad_rstick=1x0": (right?, where it leans)
++fn script_stick(name: &str) -> Option<(bool, [f32; 2])> {
++    let (right, at) = match name.split_once('=')? {
++        ("pad_lstick", at) => (false, at),
++        ("pad_rstick", at) => (true, at),
++        _ => return None,
++    };
++    let (x, y) = at.split_once('x')?;
++    Some((right, [x.trim().parse::<f32>().ok()?.clamp(-1.0, 1.0), y.trim().parse::<f32>().ok()?.clamp(-1.0, 1.0)]))
++}
++
+ /// a script's keyboard key, "key_w", "key_enter", "key_up"..., as a key
+ fn script_key(name: &str) -> Option<winit::keyboard::KeyCode> {
+     use winit::keyboard::KeyCode;
+@@ -3349,6 +3384,21 @@ impl Script {
+         (changes, motion)
+     }
+ 
++    /// the controller's sticks the script leans now, left and right ("pad_lstick=0.5x1", x right
++    /// and y up, as the console has it)
++    fn sticks(&self) -> (Option<[f32; 2]>, Option<[f32; 2]>) {
++        let now = self.started.elapsed().as_millis() as u64;
++        let (mut left, mut right) = (None, None);
++        for name in self.held_at(now) {
++            match script_stick(name) {
++                Some((false, at)) => left = Some(at),
++                Some((true, at)) => right = Some(at),
++                None => {}
++            }
++        }
++        (left, right)
++    }
++
+     /// "unfocus" held: a background run's window acts as if it lost focus (the pointer it would hold goes)
+     fn unfocused(&self) -> bool {
+         let now = self.started.elapsed().as_millis() as u64;
+@@ -3401,6 +3451,8 @@ impl Script {
+                 "pad_down" => pad.push(Button::DPadDown),
+                 "pad_left" => pad.push(Button::DPadLeft),
+                 "pad_right" => pad.push(Button::DPadRight),
++                // the controller's sticks, see sticks
++                stick if script_stick(stick).is_some() => {}
+                 // the mouse, for a front end's own menus, which read the script themselves
+                 "click" | "rclick" | "mdown" | "mup" => {}
+                 mouse if mouse.starts_with("move=") || mouse.starts_with("wheel=") => {}
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index b5a98e1..637ff7a 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -392,7 +392,6 @@ impl Menus {
+         program_id: Option<u64>,
+         fps: Option<f32>,
+         recompiled: bool,
+-        fast: bool,
+         jobs: &[Job],
+         waiting: usize,
+         saved: Option<&str>,
+@@ -414,16 +413,6 @@ impl Menus {
+                 self.toast = None;
+             }
+         }
+-        if fast {
+-            egui::Area::new(egui::Id::new("fast forward"))
+-                .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-8.0, 8.0))
+-                .interactable(false)
+-                .show(&ctx, |ui| {
+-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+-                        ui.label(RichText::new("» fast forward").monospace());
+-                    });
+-                });
+-        }
+         if let Some(fps) = fps {
+             // clicks go thru to the screen under it
+             egui::Area::new(egui::Id::new("fps")).fixed_pos(egui::pos2(8.0, 8.0)).interactable(false).show(&ctx, |ui| {
+-- 
+2.35.1.windows.2
+

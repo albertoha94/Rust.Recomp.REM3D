@@ -590,8 +590,8 @@ per mock 1; the game's own logic still runs them.
   for ours, so the rest is the game's. The inputs are zakuro's `extras.rs` (Frontend::extras, listed
   in the launcher's `main.rs`), taken once a game frame. `REM3D_WEAPON_LOG=<file>` logs the weapon,
   the health, the type and these presses.
-  - The right stick click, held, is also zakuro's fast forward when no button is on it. In TYPE C in
-    play it's only the herb; in the other types it still speeds the game up.
+  - The right stick click was also zakuro's fast forward; fast forward is gone (2026-12-21, patch
+    0020). In TYPE A in play the click is the taunt (pad.rs), in TYPE C the herb.
 - Keys in menus (2026-12-16, the user: E must not select): in every menu, ours and the game's, the
   keys bound to the 3DS A, B and D-pad (E, R, 1-4) do nothing. Enter / Space, Esc / Backspace and
   the arrows are A, B and the D-pad there, the circle pad's keys move, and the keys bound to X, Y,
@@ -655,14 +655,14 @@ per mock 1; the game's own logic still runs them.
   which calls 0x4FF1B4 itself, so the change, the herb, the sounds and the refusals (reloading,
   hit) are the game's; a refused pick plays sound 4 (help_sound) and shows the cockpit's
   a_wp_no_use sign. `launcher/src/menus/hub/inventory.rs` draws it in MEDAL's style; zakuro's
-  Frontend::grid gives it Tab (in play only; fast forward elsewhere) and Esc, and keeps every
+  Frontend::grid gives it Tab (in play only; nothing elsewhere) and Esc, and keeps every
   input but Start from the game while it's up. Mission starts are counted at the start pages
   (each start and restart); the prompt shows for 8 s from the first frame of play.
   Grenades: 0x80050900 hand, 0x80050920 flash; no character's starting set has any (table
   0x8ACA90), so a real grenade wasn't picked in a test; from the code, when the one in hand runs
   out the game goes back to the slot held before (+0x38). Grenade names follow the item sheet's
   order (green hand, blue flash), as the touch panel draws slots 4 and 5.
-  Open: controller (Y, conflict to settle), "Tab Inventory" in the prompt (mock 11 a6).
+  Open: "Tab Inventory" in the prompt (mock 11 a6). The controller: TYPE A's Y (below).
 - RECOMP SETTINGS (2026-12-21, mock 15): OPTIONS' fifth row, from the title and the pause.
   WINDOW (at once, remembered as REM3D_FULL_SCREEN; F11 and F2 Fullscreen move it too),
   GRAPHICS (REM3D_UPSCALED), RESOLUTION (0 = Auto = ceil(screen height / 240), 1-8; players'
@@ -676,6 +676,44 @@ per mock 1; the game's own logic still runs them.
   (row, opens) and 82 (page open), sound bit 64 = sound 5. `launcher/src/menus/recomp.rs` draws
   and runs the page; zakuro (patch 0019) gives front_settings()/change_setting(), menu_held(),
   `--name=value`, and a background run's full screen "in name only" so hidden tests cover WINDOW.
+- TYPE A on the Xbox controller (2026-12-21, docs/DESIGN-CONTROLS.md "Controller, TYPE A", mock
+  16): LT aims, RT shoots while LT is held, A acts, X reloads (stick down + X the quick turn, never a
+  reload), RB the herb, B + D-pad signals, the right stick click taunts, Y the grid, D-pad left
+  steps between grenades; while LT aims the left stick walks and the right stick aims.
+  `launcher/src/pad.rs` is the layout, a pure state machine (unit tested) zakuro asks each emulated
+  frame thru `zakuro::set_pad_layer` (patch 0020): it takes the buttons pressed while it's on (each
+  keeps its meaning till let go) and gives the game 3DS buttons and, while LT aims, the circle pad
+  (centred under 0.25, so the left stick never aims). On: overrides/keyboard.c says a mission is in
+  play in TYPE A (slot 83), the grid isn't up and the player's F2 bindings of A B X Y L R ZL ZR and
+  the D-pad are zakuro's defaults (nothing on the right click); the launcher says so back in slot
+  86. keyboard.c then adds L for the walk while aiming and reloads on X w/o aiming (not with the
+  circle pad held down); aim.c adds the right stick (slots 84/85, dead zone 0.2, no ramp) at 0.6 x
+  AIM SPEED at full tilt: the game's own mAimAnalog at full tilt, measured (ramps 0.23 -> 0.6 in
+  ~0.3 s; 70 deg the first second, 77 a second after; ours 76 a second at 30 and 60 fps).
+  Found in the game's code (sGamePad getters): the taunt arms on X pressed (0x6F928C -> 0x586B88,
+  uPlayer +0xF4B) and fires on X let go (0x6F90C4); signals read X held + a D-pad press
+  (0x6F8BAC/8C4C/9018/9144), the frame X is first pressed returns early, so the layout gives X a
+  few frames before the D-pad; a signal clears the arm (0x58B270), so letting B go after it
+  doesn't taunt. REM3D_PAD_LOG=<file> logs what the layout gives; REM3D_PAD_AIM tunes the stick;
+  scripts can lean the sticks ("pad_lstick=0x1", "pad_rstick=1x0"). Fast forward is gone from zakuro.
+  Not checked in a game run: a real grenade and D-pad up/down back from a grenade (from the code:
+  0x4FF1B4 goes back to +0x38, the slot held before). No state or start set has one, and
+  REM3D_INV_LOADOUT can't make one (2026-12-22: grenade kinds in loadout entries 1-8 leave those
+  slots empty; weapons there do change): only a pickup in play fills slots 4/5. D-pad left with
+  none was checked: nothing changes (the "no" sound; muted run).
+  Grab prompts ("Break Free", 2026-12-22, measured): a cActionCommand press-button param; one
+  press of the shown button frees the player, another face button fails it after ~0.5 s (bitten).
+  Its update asks the button getter 0x49CC10 (twin 0x3BDF34; param +0x18 mButton = 0x8000 | face |
+  a D-pad arm or L/R for TYPE C, 0x80008200 the plain action) every frame it waits and stops the
+  frame it ends (+5: 2 answered, 3 failed); the icon (uActionIcon vf4/vf16) asks only as it
+  appears. keyboard.c publishes the face buttons asked each game frame in slot 87 (the plain
+  action 0x80008200 left out); A, B, X and Y prompts all exist (data). "Follow the letter shown"
+  (the user, 2026-12-22): pad.rs gives a face button pressed while one waits its own 3DS letter
+  till let go or the prompt ends (4 frames at least), then nothing till let go; RB / RT pressed then
+  nothing. Checked: all four letters forced and answered by the Xbox button shown (freed, no taunt,
+  signal or grid), a wrong one fails (bitten), a button held from before keeps its meaning.
+  REM3D_PROMPT_BUTTON=<hex> (tests) makes every prompt ask that mButton (80001010 X);
+  REM3D_KEYS_LOG logs "prompt waits for".
 
 ## Releases
 

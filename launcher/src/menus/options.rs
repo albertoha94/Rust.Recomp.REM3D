@@ -243,6 +243,9 @@ pub(super) enum Glyph {
     DPad,
     /// the mouse's wheel, both ways
     Wheel,
+    /// the controller's right stick, moved (TYPE A's aim, pad.rs), and clicked (its taunt)
+    RightStick,
+    RightClick,
 }
 
 /// TYPE C's controls of the port's own (main.rs, extras), those no binding of the player's took
@@ -266,6 +269,11 @@ fn type_c_rows(keyboard: bool, free: impl Fn(ExtraInput) -> bool) -> Vec<(&'stat
 /// for the keyboard and mouse w/ the port's Aim row (mock o5, o9, o10): the right button is
 /// already held while aiming, so TYPE B's R + L + circle pad shows as L + circle pad. TYPE C has the
 /// port's own weapon and herb controls too
+/// TYPE A on the controller w/ the port's own layout (pad.rs; mock 16): the player kept its buttons
+pub(super) fn type_a_pad(control_type: u8, keyboard: bool) -> bool {
+    control_type == 0 && !keyboard && crate::pad::bindings_ours()
+}
+
 pub(super) fn details_rows(control_type: u8, keyboard: bool) -> Vec<(&'static str, Vec<Glyph>)> {
     use Glyph::*;
     const WALK: &str = "contoroller_settings_menu_04_04";
@@ -276,6 +284,19 @@ pub(super) fn details_rows(control_type: u8, keyboard: bool) -> Vec<(&'static st
     const RELOAD: &str = "contoroller_settings_menu_04_09";
     const ROTATE: &str = "contoroller_settings_menu_04_11";
     const DIRECTION: &str = "contoroller_settings_menu_04_12";
+    if type_a_pad(control_type, keyboard) {
+        // mock 16 4b: LT aims, RT shoots, X reloads aiming or not; the right stick aims, last as on
+        // the keyboard's page
+        return vec![
+            (WALK, vec![Circle("")]),
+            (ROTATE, vec![Circle("lr")]),
+            (RUN, vec![Circle("u")]),
+            (SHOOT, vec![Key("LT"), Plus, Key("RT")]),
+            (RELOAD, vec![Key("X")]),
+            (STRAFE, vec![Key("LB"), Plus, Circle("")]),
+            ("Aim", vec![Key("LT"), Plus, RightStick]),
+        ];
+    }
     let mut rows = match control_type {
         1 => vec![
             (WALK, vec![Circle("")]),
@@ -985,7 +1006,9 @@ pub(super) fn draw_glyph_low(canvas: &Canvas, textures: &Textures, glyph: Glyph,
             let names = ["D-pad up", "D-pad left", "D-pad down", "D-pad right"].map(super::key_name);
             canvas.key_cluster(textures, x, yc, &names, [true; 4], cluster_key)
         }
-        (Glyph::Circle(lit), Scheme::Controller) => canvas.stick(textures, x, top, lit),
+        (Glyph::Circle(lit), Scheme::Controller) => canvas.stick(textures, x, top, "L", lit),
+        (Glyph::RightStick, _) => canvas.stick(textures, x, top, "R", ""),
+        (Glyph::RightClick, _) => canvas.stick_click(textures, x, top, "R"),
         (Glyph::Circle(lit), Scheme::Keyboard) => {
             let names = ["Circle pad up", "Circle pad left", "Circle pad down", "Circle pad right"].map(|button| super::key_name(button));
             let on = |dir: char| lit.is_empty() || match dir {
@@ -1025,8 +1048,9 @@ impl Canvas {
         self.text(font, text, x - width, y, scale, colour, Align::Left, true, false)
     }
 
-    /// the left stick (mock glyph LS): a well, a raised cap w/ L, the directions used lit
-    fn stick(&self, textures: &Textures, x: f32, top: f32, lit: &str) -> f32 {
+    /// a stick (mock glyph LS, mock 16's RS): a well, a raised cap w/ its letter, the directions
+    /// used lit
+    fn stick(&self, textures: &Textures, x: f32, top: f32, letter: &str, lit: &str) -> f32 {
         let k = G / 60.0;
         let c = self.pos(x + 30.0 * k, top + 30.0 * k);
         self.painter.circle(c, 19.0 * k * self.k, rgba(INK, 1.0), Stroke::new(3.0 * k * self.k, rgba(ACCENT_HI, 1.0)));
@@ -1047,7 +1071,40 @@ impl Canvas {
         if lit.contains('r') {
             arrow([(60.0, 30.0), (51.0, 20.0), (51.0, 40.0)]);
         }
-        self.text(&textures.opt, "L", x + 31.0 * k, top + 17.0 * k, 1.5, rgba(ACCENT_HI, 1.0), Align::Center, false, false);
+        self.text(&textures.opt, letter, x + 31.0 * k, top + 17.0 * k, 1.5, rgba(ACCENT_HI, 1.0), Align::Center, false, false);
+        G
+    }
+
+    /// a stick pressed in (mock 16 RS-c): the same well, the cap filled ACCENT_HI to ACCENT and 2
+    /// lower, its letter dark, four ticks on the diagonals; no arrows
+    fn stick_click(&self, textures: &Textures, x: f32, top: f32, letter: &str) -> f32 {
+        let k = G / 60.0;
+        self.painter.circle(self.pos(x + 30.0 * k, top + 30.0 * k), 19.0 * k * self.k, rgba(INK, 1.0), Stroke::new(3.0 * k * self.k, rgba(ACCENT_HI, 1.0)));
+        let (cx, cy, r) = (x + 30.0 * k, top + 31.0 * k, 12.5 * k);
+        let mut mesh = egui::Mesh::default();
+        let shade = |py: f32| {
+            let t = ((py - (cy - r)) / (2.0 * r)).clamp(0.0, 1.0);
+            rgba([0, 1, 2].map(|i| (ACCENT_HI[i] as f32 + (ACCENT[i] as f32 - ACCENT_HI[i] as f32) * t).round() as u8), 1.0)
+        };
+        mesh.colored_vertex(self.pos(cx, cy), shade(cy));
+        let n = 32u32;
+        for i in 0..n {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            let (px, py) = (cx + r * a.cos(), cy + r * a.sin());
+            mesh.colored_vertex(self.pos(px, py), shade(py));
+        }
+        for i in 0..n {
+            mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+        }
+        self.painter.add(Shape::mesh(mesh));
+        self.painter.circle_stroke(self.pos(cx, cy), r * self.k, Stroke::new(1.5 * k * self.k, rgba(ACCENT_HI, 1.0)));
+        for degrees in [45.0f32, 135.0, 225.0, 315.0] {
+            let (c, s) = (degrees.to_radians().cos(), degrees.to_radians().sin());
+            let from = self.pos(x + (30.0 + 24.0 * c) * k, top + (30.0 + 24.0 * s) * k);
+            let to = self.pos(x + (30.0 + 29.0 * c) * k, top + (30.0 + 29.0 * s) * k);
+            self.painter.line_segment([from, to], Stroke::new(3.5 * k * self.k, rgba(ACCENT_HI, 1.0)));
+        }
+        self.text(&textures.opt, letter, x + 31.0 * k, top + 19.0 * k, 1.5, rgba(INK, 1.0), Align::Center, false, false);
         G
     }
 
@@ -1217,9 +1274,14 @@ mod tests {
 
     #[test]
     fn details_rows_follow_the_type_and_the_device() {
+        // TYPE A on the controller: the port's layout (mock 16 4b), Aim last
         let a = details_rows(0, false);
-        assert_eq!(a.len(), 6);
-        assert_eq!(a[3], ("contoroller_settings_menu_04_08", vec![Glyph::Button("R"), Glyph::Plus, Glyph::Button("Y")]));
+        assert_eq!(a.len(), 7);
+        assert_eq!(a[3], ("contoroller_settings_menu_04_08", vec![Glyph::Key("LT"), Glyph::Plus, Glyph::Key("RT")]));
+        assert_eq!(a[4].1, vec![Glyph::Key("X")]);
+        assert_eq!(a[6], ("Aim", vec![Glyph::Key("LT"), Glyph::Plus, Glyph::RightStick]));
+        // TYPE D keeps the game's
+        assert_eq!(details_rows(3, false)[3], ("contoroller_settings_menu_04_08", vec![Glyph::Button("R"), Glyph::Plus, Glyph::Button("Y")]));
         let b = details_rows(1, true);
         // the keyboard adds Aim, and TYPE B's Move While Aiming leaves out the held right button
         assert_eq!(b.last().unwrap().0, "Aim");

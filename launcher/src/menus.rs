@@ -665,6 +665,8 @@ fn scheme_notice(canvas: &Canvas, right: &Canvas, textures: &Textures, now: Inst
 /// ask egui for a cursor of their own (a text field's I-beam, a window's resize arrows), that
 /// one shows instead: ours would hide what the edge or field does. Returns (hide the OS cursor,
 /// where to draw ours)
+/// the notice's canvases over everything, in the window's top corners as the hub's (16:10 at the
+/// window's top, 21:9 the icon at its right edge): the message's, and the icon's
 fn top_pointer(held: bool, at: Option<Pos2>, wanted: CursorIcon, mouse_last: bool) -> (bool, Option<Pos2>) {
     let Some(at) = at.filter(|_| !held) else { return (false, None) };
     if !matches!(wanted, CursorIcon::Default | CursorIcon::None) {
@@ -881,6 +883,8 @@ enum Prompt {
     Buttons(Vec<&'static str>),
     /// the D-pad's left and right
     DPadLeftRight,
+    /// the whole D-pad
+    DPad,
 }
 
 /// the Xbox name of the controller button a console button is on (zakuro's bindings)
@@ -906,6 +910,8 @@ fn pad_letter(button: &str) -> &'static str {
             "Y" => "X",
             "L" => "LB",
             "R" => "RB",
+            "Start" => "Menu",
+            "Select" => "View",
             _ => "?",
         },
     }
@@ -1311,6 +1317,45 @@ impl Canvas {
         self.painter.add(Shape::line(edge, Stroke::new(2.0 * self.k, Color32::from_rgba_unmultiplied(255, 250, 235, 140))));
     }
 
+    /// a trigger, LT or RT (mock 16, 5_new_glyphs): the LB / RB pill made taller, its top an arch
+    /// and its bottom near square, so it never reads as a bumper; FACE to INK down its face
+    fn trigger(&self, font: &FontTex, letter: &str, x: f32, y: f32, size: f32, scale: f32) -> f32 {
+        let w = (size * 1.45).round().max(font.font.width(letter) * scale + size * 0.5);
+        let (top, h) = (y + size * 0.02, size * 0.96);
+        let (rt, rb) = ((size * 0.5).min(w / 2.0), size * 0.08);
+        let mut outline = Vec::new();
+        let arc = |outline: &mut Vec<(f32, f32)>, cx: f32, cy: f32, r: f32, from: f32, to: f32| {
+            for i in 0..=8 {
+                let a = (from + (to - from) * i as f32 / 8.0).to_radians();
+                outline.push((cx + r * a.cos(), cy + r * a.sin()));
+            }
+        };
+        // clockwise from the top left's arch: top left, top right, bottom right, bottom left
+        arc(&mut outline, x + rt, top + rt, rt, 180.0, 270.0);
+        arc(&mut outline, x + w - rt, top + rt, rt, 270.0, 360.0);
+        arc(&mut outline, x + w - rb, top + h - rb, rb, 0.0, 90.0);
+        arc(&mut outline, x + rb, top + h - rb, rb, 90.0, 180.0);
+        let shade = |py: f32| {
+            let t = ((py - top) / h).clamp(0.0, 1.0);
+            rgba([0, 1, 2].map(|i| (FACE[i] as f32 + (INK[i] as f32 - FACE[i] as f32) * t).round() as u8), 1.0)
+        };
+        let mut mesh = egui::Mesh::default();
+        let (cx, cy) = (x + w / 2.0, top + h / 2.0);
+        mesh.colored_vertex(self.pos(cx, cy), shade(cy));
+        for &(px, py) in &outline {
+            mesh.colored_vertex(self.pos(px, py), shade(py));
+        }
+        let n = outline.len() as u32;
+        for i in 0..n {
+            mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+        }
+        self.painter.add(Shape::mesh(mesh));
+        let points = outline.iter().map(|&(px, py)| self.pos(px, py)).collect();
+        self.painter.add(Shape::closed_line(points, Stroke::new(2.0 * self.k, rgba(ACCENT_HI, 1.0))));
+        self.text(font, letter, x + w / 2.0 + 1.0, y + (size - 16.0 * scale) / 2.0 + 1.0 + 2.5 * scale, scale, rgba(ACCENT_HI, 1.0), Align::Center, false, false);
+        w
+    }
+
     /// handoff 6.2: a button's prompt, a 13-point disc with its letter in OpticalA (a pill for LB
     /// and the like), at any size at any size: a disc for a letter, a pill (LB, RB...) for longer names
     fn prompt_sized(&self, textures: &Textures, letter: &str, x: f32, y: f32, size: f32) -> f32 {
@@ -1325,6 +1370,9 @@ impl Canvas {
             self.painter.circle(self.pos(x + r, y + r), (r - border / 2.0) * self.k, rgba(INK, 1.0), Stroke::new(border * self.k, rgba(ACCENT_HI, 1.0)));
             self.system_sign(letter, x + r, y + r, size / 39.0 * 1.05, rgba(ACCENT_HI, 1.0));
             return size;
+        }
+        if matches!(letter, "LT" | "RT") {
+            return self.trigger(font, letter, x, y, size, scale);
         }
         if letter.chars().count() > 1 {
             let w = (size * 1.45).max(font.font.width(letter) * scale + size * 0.5);
@@ -1361,6 +1409,7 @@ impl Canvas {
                 w
             }
             Prompt::DPadLeftRight => self.dpad(x, y, size, "leftright"),
+            Prompt::DPad => self.dpad(x, y, size, ""),
         }
     }
 
@@ -1414,7 +1463,7 @@ impl Canvas {
         let width = |prompt: &Prompt| match prompt {
             Prompt::Button(letter) => button(letter),
             Prompt::Buttons(letters) => letters.iter().map(|letter| button(letter) + PT).sum::<f32>() - PT,
-            Prompt::DPadLeftRight => disc,
+            Prompt::DPadLeftRight | Prompt::DPad => disc,
             Prompt::Key(name) => key(name),
             Prompt::Keys(names) => names.iter().map(|name| key(name) + PT).sum::<f32>() - PT,
         };

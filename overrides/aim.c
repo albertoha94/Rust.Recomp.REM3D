@@ -33,12 +33,19 @@
  * The OS pointer is hidden and held all through a mission in play (not only
  * while aiming): see aim_game_frame below.
  *
+ * TYPE A on the controller (launcher/src/pad.rs, the user, 2026-12-21): while LT aims, the right
+ * stick aims as the mouse does, the left stick walking (keyboard.c's L, which the right stick's aim
+ * goes thru as the mouse's does). The launcher hands it over after its dead zone (SLOT_PAD_STICK_X /
+ * Y); full tilt turns as fast as the circle pad at full tilt does (PAD_AIM, the game's own
+ * mAimAnalog measured, no ramp), times AIM SPEED, w/ AIM CONTROLS' inversion. Not divided by
+ * mDeltaTime: a stick is a speed, which the game turns by aim x delta, the same at 30 and 60 fps.
+ *
  * REM3D_AIM_LOG=<file> logs each frame the local player aims or the mouse
  * moves: type, R/L held, the touch screen touched, whether it aims, the
  * mouse's counts, the game's own aim, ours, and the player's facing (yaw from
  * its quaternion, +0x50).
- * REM3D_AIM_SCALE=<x> sets the aim a count gives (default MOUSE_AIM), for
- * tuning; REM3D_AIM_TYPE=<0-3> plays as CONTROL TYPE A-D whatever the options
+ * REM3D_AIM_SCALE=<x> sets the aim a count gives (default MOUSE_AIM), and
+ * REM3D_PAD_AIM=<x> the right stick's at full tilt (default PAD_AIM), for tuning; REM3D_AIM_TYPE=<0-3> plays as CONTROL TYPE A-D whatever the options
  * say (it writes the PadData's type each frame), for testing each.
  */
 #include <math.h>
@@ -62,6 +69,10 @@ void type_c_frame(Context *ctx, int in_play); /* type_c.c */
 uint32_t zakuro_frontend_get(uint32_t slot);
 #define SLOT_INV_FLAGS 80 /* the launcher's: INV_KEYBOARD, the keyboard and mouse used last */
 #define INV_KEYBOARD 1u
+#define SLOT_PAD_STICK_X 84 /* the launcher's: the right stick while LT aims, f32 bits */
+#define SLOT_PAD_STICK_Y 85
+#define SLOT_PAD_LAYER 86 /* the launcher's: PAD_LAYER_ON, its TYPE A controller layout is on */
+#define PAD_LAYER_ON 1u
 void inventory_frame(Context *ctx, int play, int pages, unsigned acts); /* inventory.c */
 void keyboard_frame(Context *ctx, int in_play); /* keyboard.c */
 
@@ -82,6 +93,11 @@ void keyboard_frame(Context *ctx, int in_play); /* keyboard.c */
  * 60 fps, 9.7 / 20.3 / 41.1 at 30). The circle pad turns about 70 degrees in
  * its first second. */
 #define MOUSE_AIM 0.012f
+/* the aim the right stick gives at full tilt: the circle pad's at full tilt once ramped up, the
+ * game's mAimAnalog measured (2026-12-21, REM3D_AIM_LOG, TYPE A, R + the circle pad all the way
+ * right: it ramps from 0.23 to 0.6 in about 0.3 s and stays at 0.6, 70 degrees in the first second,
+ * 77 a second after). Same speed then, w/o the ramp */
+#define PAD_AIM 0.6f
 
 static float as_float(uint32_t bits) { float f; memcpy(&f, &bits, 4); return f; }
 static uint32_t as_bits(float f) { uint32_t b; memcpy(&b, &f, 4); return b; }
@@ -89,6 +105,7 @@ static uint32_t as_bits(float f) { uint32_t b; memcpy(&b, &f, 4); return b; }
 static int set_up_done;
 static FILE *aim_log;
 static float aim_scale = MOUSE_AIM;
+static float pad_aim = PAD_AIM;
 static int force_type = -1;
 static unsigned frame;
 static unsigned aim_reads; /* player 0's aim reads since the game's last frame */
@@ -99,6 +116,8 @@ static void set_up(void) {
     if (path && *path) aim_log = fopen(path, "w");
     const char *scale = getenv("REM3D_AIM_SCALE");
     if (scale && *scale) aim_scale = (float)atof(scale);
+    const char *stick = getenv("REM3D_PAD_AIM");
+    if (stick && *stick) pad_aim = (float)atof(stick);
     const char *type = getenv("REM3D_AIM_TYPE");
     if (type && *type >= '0' && *type <= '3') force_type = *type - '0';
 }
@@ -134,9 +153,15 @@ static void aim_vector(Context *ctx, uint32_t which) {
         int strafe = mem_read8(ctx, game + 0x2A8) && four && (held & PAD_L);
         int gives = 0;   /* the game's aim goes thru */
         int aiming = 0;  /* and the game aims: the mouse's too */
+        int pad_layer = 0; /* TYPE A's controller layout: the right stick's too */
         switch (type) {
-        /* TYPE A on the keyboard: L walks while the right button aims (keyboard.c), the mouse still aims */
-        case 0: gives = aim && !strafe; aiming = aim && (!strafe || (zakuro_frontend_get(SLOT_INV_FLAGS) & INV_KEYBOARD)); break;
+        /* TYPE A on the keyboard: L walks while the right button aims (keyboard.c), the mouse still aims;
+         * the same w/ the controller's layout (LT aims, the left stick walks, the right stick aims) */
+        case 0:
+            gives = aim && !strafe;
+            pad_layer = (zakuro_frontend_get(SLOT_PAD_LAYER) & PAD_LAYER_ON) != 0;
+            aiming = aim && (!strafe || (zakuro_frontend_get(SLOT_INV_FLAGS) & INV_KEYBOARD) || pad_layer);
+            break;
         case 1: case 3: gives = aiming = aim && !strafe; break;
         case 2: gives = 1; aiming = aim; break;
         default: break;
@@ -149,7 +174,10 @@ static void aim_vector(Context *ctx, uint32_t which) {
             float mx = 0, my = 0;
             zakuro_mouse_aim_take(&mx, &my);
             float gx = x, gy = y, ax = 0, ay = 0;
-            if (aiming && (mx != 0 || my != 0)) {
+            float sx = pad_layer ? as_float(zakuro_frontend_get(SLOT_PAD_STICK_X)) : 0, sy = pad_layer ? as_float(zakuro_frontend_get(SLOT_PAD_STICK_Y)) : 0;
+            if (!(sx >= -1.0f && sx <= 1.0f)) sx = 0;
+            if (!(sy >= -1.0f && sy <= 1.0f)) sy = 0;
+            if (aiming && (mx != 0 || my != 0 || sx != 0 || sy != 0)) {
                 uint32_t main = mem_read32(ctx, MAIN_PTR);
                 float delta = main ? as_float(mem_read32(ctx, main + 0x5C)) : 1.0f;
                 if (!(delta > 0.05f && delta < 4.0f)) delta = 1.0f;
@@ -157,18 +185,18 @@ static void aim_vector(Context *ctx, uint32_t which) {
                 float speed = speed_type < 5 ? as_float(mem_read32(ctx, SPEED_TABLE + speed_type * 4)) : 1.0f;
                 if (!(speed > 0 && speed < 10)) speed = 1.0f;
                 float k = aim_scale * speed / delta;
-                ax = mx * k;
-                ay = -my * k; /* the mouse's down is the stick's -y */
+                ax = mx * k + sx * pad_aim * speed;
+                ay = -my * k + sy * pad_aim * speed; /* the mouse's down is the stick's -y */
                 uint8_t invert = mem_read8(ctx, data + 4);
                 if (invert & 2) ax = -ax;
                 if (invert & 1) ay = -ay;
                 x += ax;
                 y += ay;
             }
-            if (aim_log && (aim || mx != 0 || my != 0 || gx != 0 || gy != 0 || frame % 60 == 0)) {
+            if (aim_log && (aim || mx != 0 || my != 0 || sx != 0 || sy != 0 || gx != 0 || gy != 0 || frame % 60 == 0)) {
                 fprintf(aim_log,
-                        "%6u %s type %u R %u L %u touch %u aims %d | mouse %7.1f %7.1f | game %6.3f %6.3f | ours %6.3f %6.3f | out %6.3f %6.3f | yaw %8.3f\n",
-                        frame, which == 0x006E012Cu ? "a" : "b", type, !!(held & PAD_R), !!(held & PAD_L), !!(held & PAD_TOUCH), aiming, mx, my, gx, gy, ax,
+                        "%6u %s type %u R %u L %u touch %u aims %d | mouse %7.1f %7.1f stick %5.2f %5.2f | game %6.3f %6.3f | ours %6.3f %6.3f | out %6.3f %6.3f | yaw %8.3f\n",
+                        frame, which == 0x006E012Cu ? "a" : "b", type, !!(held & PAD_R), !!(held & PAD_L), !!(held & PAD_TOUCH), aiming, mx, my, sx, sy, gx, gy, ax,
                         ay, x, y, yaw_of(ctx, ctx->r[4]));
                 fflush(aim_log);
             }

@@ -41,6 +41,8 @@ const REFUSED: u32 = 2;
 /// help's sounds (overrides/menus.c help_sound): the grid opens and closes w/ them
 const SOUND_OPEN: u32 = 8;
 const SOUND_CLOSE: u32 = 16;
+/// the game's sound for a refused weapon change (overrides/menus.c INV_NO): D-pad left w/ no grenade
+const SOUND_NO: u32 = 32;
 
 /// a held key moves again after this, then every REPEAT
 const REPEAT_FIRST: Duration = Duration::from_millis(400);
@@ -273,6 +275,23 @@ pub(super) struct Inventory {
     prompt_due: bool,
     prompt_at: Option<Instant>,
     prompt_shown: Fade,
+    /// the device used last, for the bar
+    scheme: Scheme,
+}
+
+/// TYPE A's D-pad left on the controller (the user, 2026-12-21): the grenade it equips, from the
+/// slot in hand. From a weapon (or the herb) the first grenade slot, or the only one w/ some left;
+/// from a grenade the other one. None: a grenade in hand w/ the other gone, Some(None): no grenade
+/// at all, the game's "no" sound
+fn grenade_step(pack: &Pack, hand: Option<usize>) -> Option<Option<usize>> {
+    let (first, second) = (pack.live(4), pack.live(5));
+    match hand {
+        Some(4) => second.then_some(Some(5)),
+        Some(5) => first.then_some(Some(4)),
+        _ if first => Some(Some(4)),
+        _ if second => Some(Some(5)),
+        _ => Some(None),
+    }
 }
 
 impl Inventory {
@@ -291,6 +310,7 @@ impl Inventory {
             prompt_due: false,
             prompt_at: None,
             prompt_shown: Fade::default(),
+            scheme: Scheme::Keyboard,
         }
     }
 
@@ -306,17 +326,33 @@ impl Inventory {
         let pack = Pack::read();
         zakuro::set_frontend_value(SLOT_FLAGS, if scheme == Scheme::Keyboard { KEYBOARD } else { 0 } | if help { HELP_UP } else { 0 });
         let (toggle, close) = zakuro::take_grid_presses();
+        // TYPE A on the controller (pad.rs): Y opens and closes it, D-pad left a grenade, and while
+        // it's up the pad's presses are its own
+        let toggle = crate::pad::take_grid_toggle() || toggle;
+        let grenade = crate::pad::take_grenade();
+        let pad = crate::pad::take_grid();
+        self.scheme = scheme;
         let can = pack.ready && pack.play && pack.acts;
         self.prompt(now, &pack, help, scheme);
+        if grenade && can && !self.up && self.fade.opacity(now) == 0.0 {
+            match grenade_step(&pack, pack.hand) {
+                Some(Some(slot)) => {
+                    self.serial = self.serial % 255 + 1;
+                    zakuro::set_frontend_value(SLOT_ASK, (slot as u32 + 1) | self.serial << 8);
+                }
+                Some(None) => super::super::play(SOUND_NO),
+                None => {}
+            }
+        }
         if self.up {
             self.pack = pack;
             if !can {
                 // the mission ended, paused, "Continue?": it goes w/o a sound
                 self.close(now, None);
-            } else if (toggle || close) && self.pick.is_none() {
+            } else if (toggle || close || pad.close) && self.pick.is_none() {
                 self.close(now, Some(SOUND_CLOSE));
             } else {
-                self.input(ctx, now, canvas, mouse);
+                self.input(ctx, now, canvas, mouse, pad);
             }
         } else if toggle && can && (!help || tab_opens) && self.fade.opacity(now) == 0.0 {
             self.pack = pack;
@@ -331,6 +367,7 @@ impl Inventory {
             super::super::play(SOUND_OPEN);
         }
         zakuro::set_grid_up(self.up);
+        crate::pad::set_grid_up(self.up);
     }
 
     fn close(&mut self, now: Instant, sound: Option<u32>) {
@@ -343,7 +380,7 @@ impl Inventory {
         }
     }
 
-    fn input(&mut self, ctx: &egui::Context, now: Instant, canvas: &Canvas, mouse: Mouse) {
+    fn input(&mut self, ctx: &egui::Context, now: Instant, canvas: &Canvas, mouse: Mouse, pad: crate::pad::GridPad) {
         // the game's answer to a pick
         if let Some((cell, serial, at)) = self.pick {
             let answer = zakuro::frontend_value(SLOT_ANSWER);
@@ -378,6 +415,8 @@ impl Inventory {
             let choose = i.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::E, pressed: true, repeat: false, .. }));
             (fresh, down, choose)
         });
+        // the controller's: the D-pad and the left stick move, A chooses
+        let (fresh, down, choose) = (fresh.or(pad.fresh), down.or(pad.held), choose || pad.choose);
         let step = match (fresh, down, self.held) {
             (Some(way), ..) => {
                 self.held = Some((way, now + REPEAT_FIRST));
@@ -534,13 +573,7 @@ impl Inventory {
             c.selbox(x, y, s, s);
             self.detail(&c, textures, messages, &items, &weapons, &skills, focus);
         }
-        let mut bar = vec![(circle_keys(), "Move")];
-        match does(focus) {
-            Does::Equip => bar.push((keys(&["E", MOUSE_CLICK]), "Equip")),
-            Does::Use => bar.push((keys(&["E", MOUSE_CLICK]), "Use")),
-            Does::Nothing => {}
-        }
-        bar.push((keys(&["Tab", "Esc"]), "Close"));
+        let bar = bar(self.scheme, does(focus));
         super::low(&own.faded(opacity), &layout).actions(textures, &bar);
     }
 
@@ -643,6 +676,27 @@ fn detail_height_for(lines: usize) -> f32 {
         return DETAIL[3];
     }
     DETAIL[3].max(SKILL_TOP + SKILL_STEP_Y * (lines - 1) as f32 + 48.0 + 40.0)
+}
+
+/// the actions bar: on the keyboard Move, Equip or Use, Close (mock 13); on the controller (TYPE A,
+/// mock 16 1b) Move, Select, Back. A skill does nothing: no Equip, no Select
+fn bar(scheme: Scheme, does: Does) -> Vec<(Prompt, &'static str)> {
+    if scheme == Scheme::Controller {
+        let mut bar = vec![(Prompt::DPad, "Move")];
+        if does != Does::Nothing {
+            bar.push((Prompt::Button("A"), "Select"));
+        }
+        bar.push((Prompt::Buttons(vec!["B", "Y"]), "Back"));
+        return bar;
+    }
+    let mut bar = vec![(circle_keys(), "Move")];
+    match does {
+        Does::Equip => bar.push((keys(&["E", MOUSE_CLICK]), "Equip")),
+        Does::Use => bar.push((keys(&["E", MOUSE_CLICK]), "Use")),
+        Does::Nothing => {}
+    }
+    bar.push((keys(&["Tab", "Esc"]), "Close"));
+    bar
 }
 
 fn within([x, y, s]: [f32; 3], at: Pos2) -> bool {
@@ -795,6 +849,30 @@ mod tests {
         assert_eq!(detail_height_for(4), 674.0, "HUNK's Smart Reload LV.3");
         assert_eq!(detail_height_for(7), 860.0, "the longest, level w/ the grid plate");
         assert_eq!(DETAIL[1] + detail_height_for(7), GRID[1] + GRID[3]);
+    }
+
+    #[test]
+    fn d_pad_left_steps_between_grenades_only() {
+        let grenade = |count: u32| 1 | count << 1;
+        let weapon = 1 | 5 << 1 | ENDLESS << 13;
+        let both = pack([weapon, weapon, 0, 0, grenade(2), grenade(1)], 0);
+        assert_eq!(grenade_step(&both, Some(0)), Some(Some(4)), "from a weapon the first");
+        assert_eq!(grenade_step(&both, Some(4)), Some(Some(5)));
+        assert_eq!(grenade_step(&both, Some(5)), Some(Some(4)));
+        let second = pack([weapon, 0, 0, 0, grenade(0), grenade(3)], 0);
+        assert_eq!(grenade_step(&second, Some(0)), Some(Some(5)), "the only kind w/ some left");
+        assert_eq!(grenade_step(&second, Some(5)), None, "in hand already: nothing, no sound");
+        let none = pack([weapon, 0, 0, 0, grenade(0), 0], 0);
+        assert_eq!(grenade_step(&none, Some(0)), Some(None), "none: the no sound");
+    }
+
+    #[test]
+    fn the_bar_follows_the_device() {
+        let names = |bar: Vec<(Prompt, &'static str)>| bar.into_iter().map(|(_, name)| name).collect::<Vec<_>>();
+        assert_eq!(names(bar(Scheme::Controller, Does::Equip)), ["Move", "Select", "Back"]);
+        assert_eq!(bar(Scheme::Controller, Does::Use)[2].0, Prompt::Buttons(vec!["B", "Y"]));
+        assert_eq!(names(bar(Scheme::Controller, Does::Nothing)), ["Move", "Back"]);
+        assert_eq!(names(bar(Scheme::Keyboard, Does::Use)), ["Move", "Use", "Close"]);
     }
 
     #[test]

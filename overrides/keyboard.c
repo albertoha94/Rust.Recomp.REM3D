@@ -31,6 +31,14 @@
  * like R alone. A long hold then a tap is no turn, nor is a third tap right after a turn. Not under
  * help (the launcher's INV_HELP_UP), the grid (the game gets no keys) or menus.
  *
+ * TYPE A on the controller (the user, 2026-12-21; launcher/src/pad.rs). Each game frame this tells
+ * the launcher whether a mission is in play in TYPE A (SLOT_PAD_PLAY), and the launcher says whether
+ * its controller layout is on (SLOT_PAD_LAYER, off w/ the player's own bindings or the grid up).
+ * While it is, LT is R, so the walk while aiming above is named for the pad too (the left stick
+ * walks, the right stick aims, aim.c), and X (the 3DS B) reloads w/o aiming as R does on the
+ * keyboard, but not w/ the circle pad held down: stick down + X is the game's own quick turn
+ * (0x6F8934, not overridden for the pad), which must never reload too.
+ *
  * REM3D_KEYS_LOG=<file> logs each reload this makes, each quick turn and each change of the
  * action button.
  */
@@ -65,6 +73,10 @@ int hub_is_up(void); /* menus.c */
 #define SLOT_INV_FLAGS 80 /* the launcher's: INV_KEYBOARD, the keyboard and mouse used last */
 #define INV_KEYBOARD 1u
 #define INV_HELP_UP 2u /* the help screen is up */
+#define SLOT_PAD_PLAY 83  /* to the launcher: 1 a mission in play in TYPE A */
+#define SLOT_PAD_LAYER 86 /* the launcher's: PAD_LAYER_ON, its TYPE A controller layout is on */
+#define PAD_LAYER_ON 1u
+void zakuro_frontend_set(uint32_t slot, uint32_t value);
 
 /* the console's buttons (zakuro's PadState) */
 #define HID_R (1u << 8)
@@ -82,9 +94,11 @@ int hub_is_up(void); /* menus.c */
 static FILE *keys_log;
 static int set_up;
 
+static double log_since; /* when the log began: its times count from it */
 static void log_set_up(void) {
     if (set_up) return;
     set_up = 1;
+    log_since = now_s();
     const char *path = getenv("REM3D_KEYS_LOG");
     if (path && *path) keys_log = fopen(path, "w");
 }
@@ -98,6 +112,11 @@ static struct { int down, tap, turned; double down_at, up_at, until; } qt;
 
 static int keyboard_type_a(Context *ctx, uint32_t pad) {
     return mem_read8(ctx, pad + 0x145) == TYPE_A && (zakuro_frontend_get(SLOT_INV_FLAGS) & INV_KEYBOARD);
+}
+
+/* the launcher's TYPE A controller layout is on (pad.rs) */
+static int pad_layer_on(void) {
+    return (zakuro_frontend_get(SLOT_PAD_LAYER) & PAD_LAYER_ON) != 0;
 }
 
 /* once a game frame: S's presses and lets go, for the quick turn; on: TYPE A, keyboard, in play */
@@ -127,18 +146,77 @@ static void quick_turn_frame(Context *ctx, int on) {
     qt.down = down;
 }
 
+/* The game's button prompts ("B Break Free" when grabbed, measured 2026-12-22), for the launcher's
+ * TYPE A controller layout (pad.rs). A prompt is a cActionCommand param; while it waits for its
+ * button, its update asks the button mask getter (0x49CC10, its twin 0x3BDF34 in the game's other
+ * code copy; r0 the param, +0x18 mButton) every frame, and stops the frame the prompt is answered
+ * (+5 becomes 2), failed (3: another face button pressed, after a short grace) or out of time.
+ * One press of the asked button answers it. The icon that draws the letter (uActionIcon vf4 /
+ * vf16) asks the same getter only when it appears, before presses count: not counted here.
+ * mButton has the high bit and a face button plus a D-pad arm or L / R: the face button in TYPE A,
+ * B and D, the other in TYPE C; 0x80008200 is the plain action button (Y, R in TYPE C). Each game
+ * frame SLOT_PAD_PROMPT gets the face buttons (sGamePad bits) the prompts asked for that frame, the
+ * plain action left out; while it is set the launcher's layout gives each face button pressed its
+ * own letter, as drawn ("Follow the letter shown", the user, 2026-12-22).
+ * Tests: REM3D_PROMPT_BUTTON=<hex> makes every prompt but the action ask that mButton (80001010 X). */
+#define SLOT_PAD_PROMPT 87 /* to the launcher: the face buttons a prompt waits for now, 0 none */
+static uint32_t prompt_asks;
+static uint32_t prompt_mask(uint32_t b) {
+    if (b == 0x80008200u) return 0x8000u;
+    if (!(b & 0x80000000u)) return b;
+    uint32_t face = b & 0xF000u;
+    if (face && (b & 0x3F0u)) return face;
+    return b & 0xFFFFu;
+}
+static void note_prompt(Context *ctx) {
+    static int read;
+    static uint32_t forced;
+    if (!read) {
+        read = 1;
+        const char *v = getenv("REM3D_PROMPT_BUTTON"); /* tests: every prompt but the action asks this */
+        if (v && *v) forced = (uint32_t)strtoul(v, NULL, 16);
+    }
+    uint32_t lr = ctx->r[14], button = ctx->r[0] + 0x18, b = mem_read32(ctx, button);
+    if (forced && b != 0x80008200u && (b & 0x80000000u) && b != forced) mem_write32(ctx, button, b = forced);
+    if (lr == 0x003BC1ACu || lr == 0x003BC49Cu || lr == 0x0049AEA8u || lr == 0x0049B184u) return; /* the icon */
+    if (b == 0x80008200u) return; /* the plain action (pick up...): A's Y already, not a letter prompt */
+    prompt_asks |= prompt_mask(b);
+}
+RECOMP_OVERRIDE(0x0049CC10) {
+    note_prompt(ctx);
+    TAIL_CALL(RECOMP_ORIGINAL(0x0049CC10));
+}
+RECOMP_OVERRIDE(0x003BDF34) {
+    note_prompt(ctx);
+    TAIL_CALL(RECOMP_ORIGINAL(0x003BDF34));
+}
+static void prompt_frame(void) {
+    static uint32_t last;
+    uint32_t asks = prompt_asks & 0xF000u;
+    prompt_asks = 0;
+    zakuro_frontend_set(SLOT_PAD_PROMPT, asks);
+    if (keys_log && asks != last) {
+        fprintf(keys_log, "%7.2f s prompt waits for %04X\n", now_s() - log_since, asks);
+        fflush(keys_log);
+    }
+    last = asks;
+}
+
 /* once a game frame (aim.c): in play, the pad taken, the player acting */
 void keyboard_frame(Context *ctx, int in_play) {
     static uint32_t last = 0xFFFFFFFFu;
     log_set_up();
-    uint32_t pad = mem_read32(ctx, GAMEPAD_PTR), buttons = 0, blocked = 0, walk = 0;
+    prompt_frame();
+    uint32_t pad = mem_read32(ctx, GAMEPAD_PTR), buttons = 0, blocked = 0, walk = 0, type_a = 0;
     if (in_play && pad && !hub_is_up() && mem_read8(ctx, pad + 0x2A8) && mem_read8(ctx, pad + 0x2A9)) {
         uint8_t type = mem_read8(ctx, pad + 0x145);
         int c = type == TYPE_C;
         buttons = c ? HID_R : HID_Y;
         blocked = c ? HID_L : HID_R;
-        if (type == TYPE_A && (zakuro_frontend_get(SLOT_INV_FLAGS) & INV_KEYBOARD)) walk = HID_L;
+        type_a = type == TYPE_A;
+        if (type_a && ((zakuro_frontend_get(SLOT_INV_FLAGS) & INV_KEYBOARD) || pad_layer_on())) walk = HID_L;
     }
+    zakuro_frontend_set(SLOT_PAD_PLAY, type_a);
     quick_turn_frame(ctx, walk != 0 && !(zakuro_frontend_get(SLOT_INV_FLAGS) & INV_HELP_UP));
     zakuro_action_button(buttons, blocked);
     zakuro_move_adds(walk, HID_R);
@@ -153,15 +231,17 @@ void keyboard_frame(Context *ctx, int in_play) {
 RECOMP_OVERRIDE(0x006F9B68) {
     uint32_t pad = ctx->r[0];
     uint32_t lr = ctx->r[14];
+    int keyboard = (zakuro_frontend_get(SLOT_INV_FLAGS) & INV_KEYBOARD) != 0;
     if ((lr == 0x0056E7BCu || lr == 0x0056C650u) && ctx->r[1] == 0 && mem_read8(ctx, pad + 0x2A8) && mem_read8(ctx, pad + 0x145) == TYPE_A &&
-        (zakuro_frontend_get(SLOT_INV_FLAGS) & INV_KEYBOARD)) {
+        (keyboard || pad_layer_on())) {
         uint32_t own = mem_read32(ctx, GAMEPAD_PTR);
         uint32_t held = own ? mem_read32(ctx, own + 0x8C) : 0, pressed = own ? mem_read32(ctx, own + 0x94) : 0;
-        (void)held; /* S + R reloads too: the quick turn is S twice (quick_turn_frame) */
-        if (pressed & PAD_B) {
+        /* S + R reloads too: the quick turn is S twice (quick_turn_frame); on the pad stick down + X
+         * is the game's quick turn, never a reload */
+        if ((pressed & PAD_B) && (keyboard || !(held & PAD_CIRCLE_DOWN))) {
             log_set_up();
             if (keys_log) {
-                fprintf(keys_log, "reload asked w/o aiming\n");
+                fprintf(keys_log, "%7.2f s reload asked w/o aiming (%s)\n", now_s() - log_since, keyboard ? "keyboard" : "controller");
                 fflush(keys_log);
             }
             ctx->r[0] = 1;

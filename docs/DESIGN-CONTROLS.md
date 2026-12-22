@@ -39,10 +39,36 @@ Older decisions and how they were built: `PORT_ROADMAP.md`, M7.
 | 2026-12-20 | "Make Q heal instead. And the taunt move it to T for now." In the grid neither heals |
 | 2026-12-20 | The skills leave the HUD (the grid has them); "F1 Help" takes their place, level with the score |
 | 2026-12-20 | Mock 13: the skill plate at full size, sized once as the grid opens, "LV.n" at its top right |
+| 2026-12-21 | Controller: "Lets go one controller type at a time." TYPE A first; TYPE B, C, D stay as they are and unplanned |
+| 2026-12-21 | ~~Controller, TYPE A: a quick tap on Y opens the grid; Y held + D-pad signals as now; Y held 0.5 s alone taunts~~ (replaced the same day, below) |
+| 2026-12-21 | Controller, TYPE A: the right stick aims while aiming, as the mouse does (aiming is now LT held, below) |
+| 2026-12-21 | Controller, TYPE A: "Move the X action to A then. So now A pick up, open and interact. X Reloads." |
+| 2026-12-21 | Controller, TYPE A: ~~"RB + A shoots"~~ (replaced below by RT); X reloads, aiming or not |
+| 2026-12-21 | Controller, TYPE A: quick turn "Stick down + X" |
+| 2026-12-21 | The game's own "Y" prompts: "Later, own step" |
+| 2026-12-21 | The weapon quick select (mock of 2026-12-07, never built): "Drop it" |
+| 2026-12-21 | Controller, TYPE A, the user's revision (replaces Y tap / hold, RB aiming, RB + A shooting, B herb, Y taunt): "For A: * LT is for aim aiming, instead of RB. * Make RB for herb. * Make left side of dpad equip grenades. * Move signals from Y to B, Y only opens the grid now. * Move taunt from Y to Right stick click. * Remove that fast forward thing from the engine. * Move shoot from A to RT." |
+| 2026-12-21 | Controller, TYPE A: RT without LT does "Nothing" |
+| 2026-12-21 | Controller, TYPE A: D-pad left "Only between grenades" (chosen over weapon, grenade 1, grenade 2, weapon) |
+| 2026-12-21 | Help and Details: Aim is "One row" (now "LT + right stick", next rows) |
+| 2026-12-21 | Controller, TYPE A: "Yes, left stick walks": while LT is held the left stick walks (as W A S D on the keyboard) and only the right stick aims; LB no longer needed for it, still strafes when not aiming |
+| 2026-12-21 | Help's drawing: "I think right stick with 4 directions is redundant, better match it with the left stick." The right stick's glyph is drawn as the left stick's, with no arrows |
+| 2026-12-21 | Fast forward: "Remove all of it": keyboard Tab, the right stick click, `--fast-forward` and the badge |
+| 2026-12-22 | Signal wheel (see "Signal wheel"): "The 4 signals", "After 0.25 s held", "Centre", keyboard "Yes, on T held"; no dimming, the mission goes on. Mock 17 first |
+| 2026-12-22 | Pause when the window loses focus (see its section): "Always on", sound "Like the game's pause", the pad while away "Ignored", unplugging the pad in use pauses: "Yes". No mock |
+| 2026-12-22 | Controller, TYPE A, the game's button prompts ("Break Free"): "Follow the letter shown". While a prompt waits, the Xbox A / B / X / Y give the 3DS A / B / X / Y, so you press what you see; outside prompts the layout is unchanged (replaces the B-only trial) |
+| 2026-12-22 | The control scheme notice in missions (see its section): "Always on top, if its necessary it should overlap." (the same top corners, over the HUD); a pad not in use unplugged "Show it, no pause"; plugging in "Nothing"; icon at mission start "No". Mock 18 approved: "Approve as drawn" |
 
 ## Waiting for the user
 
-Nothing.
+Only if dev-recomp finds that D-pad up / down don't leave a grenade in hand (see "D-pad left: grenades"): from a grenade,
+should D-pad up / down go back to the weapon held before it (recommended), or something else?
+
+TYPE B, C, D are not planned yet.
+
+Nothing on "Signal wheel" or "Pause when the window loses focus" (all answered 2026-12-22).
+
+Nothing on "The control scheme notice in missions" (answered and mock 18 approved, "Approve as drawn", 2026-12-22).
 
 ## TYPE C's weapons and herb
 
@@ -70,6 +96,8 @@ the port doesn't bring up in a mission, so neither could be done there.
 - With `REM3D_OWN_MENUS=0` they work the same, as they are controls and not a menu; only the port's help and Details, which
   would list them, aren't there.
 - The right stick click never brings up the touch screen.
+- Unchanged by TYPE A's controller layout (2026-12-21); zakuro's fast forward, which shared RT and the click outside
+  TYPE C's play, is gone (patch 0020).
 
 ## Esc and the pause
 
@@ -208,9 +236,9 @@ grenades and the herb only on its touch screen; the grid is ours, not the touch 
 - Inside it Q, R, T, 1-4, right click, the wheel and F1 do nothing (no herb, no reload); E only chooses; the character
   stops.
 - It closes by itself when play stops: the pause, time up, "Continue?", results.
-- With `REM3D_OWN_MENUS=0` there is no grid and no prompt; Tab stays zakuro's fast forward.
-- **Tab** is zakuro's hold-to-fast-forward when no console button is on it. In a mission in play it is the grid's now; in
-  menus, the pause and loading it is still fast forward. If a player binds a 3DS button to Tab, that binding wins and the
+- With `REM3D_OWN_MENUS=0` there is no grid and no prompt; Tab does nothing there (fast forward removed 2026-12-21).
+- **Tab** opens the grid in a mission in play and does nothing elsewhere (zakuro's hold-to-fast-forward is gone, patch 0020,
+  "Remove that fast forward thing from the engine", 2026-12-21). If a player binds a 3DS button to Tab, that binding wins and the
   grid has no key (none of the defaults or the user's settings use Tab, 2026-12-20).
 - Help shows "[Tab] Inventory" in its bar, before "[F1][Esc] Back", only when it is open over a mission in play on the
   keyboard (and no console button is on Tab); there Tab closes help and opens the grid, and Tab is lit on the keyboard
@@ -267,6 +295,597 @@ and keep the mouse aiming.
 - TYPE B, C, D and the controller are unchanged. Details and help, TYPE A on the keyboard: a "Move While Aiming
   R + W A S D" row after Strafe. To make room in help's left column, Inventory moved to help's bar (mock 14, the user
   chose it over smaller rows).
+
+## Controller, TYPE A (2026-12-21)
+
+Decided 2026-12-21 (Decided table), revised by the user the same day; not built. Mock 16 comes first, redone for the
+revision. "One controller type at a time" (the user): **TYPE A only.** In TYPE B, C and D the pad stays exactly as it is
+(no grid on the pad, no right stick aim, no layer). Xbox pad only, as the rest of the port. Anything visual waits for an
+approved mock. "Unchecked" below means read from the code or the docs, not yet seen in the game: dev-recomp checks it first.
+
+**Kept as it is:** zakuro's layout by position (2026-12-05): Xbox B = 3DS A, A = 3DS B, Y = 3DS X, X = 3DS Y, LB = L,
+RB = R, LT = ZL, RT = ZR (neither read by the game), left stick = circle pad, Menu = Start, View = help. In our menus and on
+the game's screens A selects and B goes back (2026-12-07, 2026-12-15); LB / RB turn pages (2026-12-19). Everything below
+applies only in a mission in play, in TYPE A, with the pad.
+
+### TYPE A on the pad
+
+| Action | Before (zakuro's layout) | Now (the user, 2026-12-21) | The 3DS button the game gets |
+|---|---|---|---|
+| Aim | RB held + left stick | **LT held + right stick** (the left stick walks) | R held |
+| Shoot | RB + X | **LT + RT** | Y, while aiming |
+| Action: pick up, open, interact, the prompts' "Y" | X, not aiming | **A**, not aiming | Y, not aiming |
+| Reload | RB + A | **X**, aiming or not | B (and the reload override) |
+| Quick turn | stick down + A | **stick down + X** | circle pad down + B |
+| Use herb | B | **RB** | A |
+| Signals | Y + D-pad | **B + D-pad** | X held + D-pad |
+| Taunt | Y | **right stick click** | X alone |
+| Inventory grid | none | **Y**: opens and closes, no timing | nothing |
+| Grenades | touch screen only | **D-pad left** | the touch panel's pick (as the grid) |
+| Walk while aiming | RB + LB + left stick, aim held still | **LT + left stick**, the right stick aims; LB not needed | R + L held (L added by the port) |
+| Strafe, weapons, dash, pause, help | LB + stick, D-pad up / down, D-pad right (Wesker), Menu, View | the same | L, D-pad, Start |
+
+Unused in a TYPE A mission after this: the left stick click, and A while aiming. Fast forward is gone (below).
+
+**The layer.** In TYPE A, in play, the port gives the game the 3DS buttons of the last column in place of zakuro's layout.
+- "In play" is keyboard.c's own test (`keyboard_frame`): sGamePad +0x2A8 and +0x2A9 set, the hub not up, the grid not up.
+  So the start pages, MISSION START, the pause, "Continue?", results and every menu keep A select, B back, LB / RB pages,
+  and the screens' own X / Y. LT, RT and the right stick click do nothing there, as today (fast forward gone).
+- A button held while the layer comes or goes stays what it was until let go (as `Gamepads::follow_menu`), so a press
+  never counts twice or changes meaning mid-hold. LT held as the grid or help closes does not aim until pressed again.
+- **Only with zakuro's default pad bindings** for every button in the table (A B, X Y, Y X, B A, LB L, RB R, LT ZL, RT ZR,
+  nothing on the right stick click). If the player bound any of them in F2, the whole layer is off and zakuro's layout
+  with the player's bindings is used; help and Details show that. All or nothing, so no button can mean two things.
+- **LT aims:** LT held gives the game R held. RB is then the herb (the 3DS A), not R. The trigger counts as held past half
+  way, let go under a third (dev-recomp may use zakuro's own trigger threshold if it has one).
+- **RT shoots:** while LT is held, RT gives the game Y (pressed and held as RT is). Without LT, RT does nothing
+  ("Nothing", the user, 2026-12-21: the game only shoots while aiming). RT held before LT shoots nothing until let go and pressed again.
+- **A acts:** A gives the game Y only while LT is not held; while aiming A does nothing (the shot moved to RT). An A held
+  when aiming starts ends there for good, as E on the keyboard.
+- **X reloads, aiming or not:** the "reload pressed?" override in overrides/keyboard.c (0x6F9B68, the two upper-body
+  callers) answers yes for a fresh 3DS B with the pad used last too, but **not while the stick is held down**: that is the
+  game's quick turn, which keeps its own getter (0x6F8934) on the pad. The S S override stays keyboard-only.
+- **RB uses the herb:** the game's own A, with its sounds and refusals.
+- **B + D-pad signals; B alone does nothing.** When B goes down the port keeps the 3DS X from the game. At a fresh D-pad press
+  while B is held, the game gets X held and that D-pad press (X one game frame before the D-pad if the game needs it
+  first; dev-recomp checks with a log), and X stays held until B is let go. B let go with no D-pad press: nothing, no taunt.
+  While B is held the D-pad never changes weapon, dashes or picks a grenade. A D-pad held before B was pressed does not
+  signal until pressed again. This is the old Y rule without the grid and the timing.
+- **The right stick click taunts:** a fresh click gives the game X alone, as a quick press of Y did before (same length of
+  press; dev-recomp measures what the game needs, unchecked). Not while LT is held (a hard push while aiming with the
+  right stick must not taunt), not while B or the D-pad is held (it would be a signal), and the click held does not repeat.
+- **Y opens and closes the grid** on its press, at once. The game never gets X from Y any more, so there is no tap or hold
+  timing, and Y can't signal or taunt.
+- **D-pad left: grenades** (below).
+
+**D-pad left: grenades.** In TYPE A the 3DS reached grenades only on its touch panel; D-pad left now picks them through the
+same path the grid uses (overrides/inventory.c: the answers to "touched?" 0x6F91E4 and "which?" 0x6F930C for uPlayer
+0x584574, which calls 0x4FF1B4), so the change, its sounds and refusals are the game's. "Only between grenades" (the user,
+2026-12-21):
+- From a weapon, a press equips grenade 1 (slot 4), or the only kind that has a count.
+- With a grenade in hand, a press switches to the other grenade if it has a count: grenade 1, grenade 2, grenade 1...
+- With one kind and it already in hand, a press does nothing (no sound: nothing was refused).
+- With no grenade that has a count: the game's "no" sound (4, as a refused grid pick), nothing else.
+- **Back to a weapon:** D-pad up / down, the game's own weapon change. Unchecked: dev-recomp checks first that the game's
+  D-pad up / down really leave a grenade in hand (and to which weapon). If they don't, recommended: from a grenade, D-pad
+  up / down pick the weapon held before it (+0x38, where the game itself goes back when a grenade runs out) through the
+  same pick path; that waits for the user's yes (Waiting). The grid also always goes back to a weapon.
+- **Checked so far (2026-12-22):** with none, D-pad left changes nothing (muted run, so the sound was not heard). One and
+  two kinds and D-pad up / down from a grenade are **still unchecked in play**: no saved state has a grenade, and the
+  test loadout switch can't make one (the pack takes grenades only from a pickup). The order is covered by unit tests
+  only. A tester picking up a grenade by hand (a mission that drops them, e.g. the flash grenade seen in the user's
+  mission) is the next step.
+- A grenade thrown until none is left: the game goes back to the weapon held before (+0x38), as today.
+- Refused by the game (reloading, hit, grabbed, or not asked within PICK_FRAMES): its "no" sound, as with the grid. No
+  sign is drawn (the grid's "no use" sign is on the grid's slot only).
+- One press, one step; a held D-pad left does not repeat. Not while B is held (that is a signal).
+- What the game itself does with D-pad left in TYPE A in play is unchecked (the roadmap's "What the buttons do" names only
+  up / down and right; TYPE C reloads on it). dev-recomp logs its readers first; the port keeps D-pad left from the game in
+  TYPE A play except under B (signals). Also unchecked: D-pad up / down with a grenade in hand (the game's own order).
+
+**What the code says about the buttons involved** (keyboard.c, the roadmap's "What the buttons do"; dev-recomp confirms
+by logging every reader of the 3DS A, B, X, Y, R and D-pad left bits in a TYPE A mission before building):
+- **The 3DS B in TYPE A in play:** reload with R held, quick turn with the circle pad down. No menu or cancel use in play
+  is known. In TYPE B it turns, in D it runs, which is why the layer is TYPE A only.
+- **The 3DS Y:** the action when not aiming, the shot while aiming. Split now between A (not aiming) and RT (aiming).
+- **The 3DS X:** signals with the D-pad, the taunt alone. Whether the game taunts on X's press, on its release or after a
+  hold without the D-pad is unchecked; it decides how B holds X back and how long the click's X lasts.
+- **The game's own prompts** draw the 3DS's "Y". They already didn't match the pad or the keyboard (E); now they mean A.
+  Left as they are: "Later, own step" (the user, 2026-12-21).
+
+### The game's button prompts ("Break Free"), TYPE A on the pad (decided 2026-12-22)
+
+"Follow the letter shown" (the user, 2026-12-22). Measured by dev-recomp (overrides/keyboard.c, mission 1 grab states):
+- **How they work.** A grab shows a letter and "Break Free" (cActionCommand, a press-button param). **One press** of that
+  button frees the player; no mashing. Another face button (after a short grace, ~0.5 s) **fails** it and the enemy
+  bites. Presses before the prompt starts waiting (it shows ~0.5 s before) don't count. It waits about 5 s.
+- **The letter varies:** each prompt in the data has a face button plus a D-pad arm or L / R (the latter for TYPE C). In
+  TYPE A it is always a face button: A, B, X or Y (all four are in the data; B, X and Y were seen in play). The ordinary
+  action prompt (pick up, jump down) is the separate "Y" action: not a letter prompt, A stays the action there.
+- **Built:** while a prompt waits (keyboard.c tells the launcher each game frame, slot 87), a face button **pressed then**
+  gives the 3DS button of its own letter (A A, B B, X X, Y Y) until let go or the prompt ends (at least 4 frames, so a
+  press that ends the prompt still reaches the game), then nothing until let go: no taunt, signal, reload or grid comes
+  from it, and Y does not open the grid. RB and RT pressed during a prompt give nothing until let go (the herb's A and the
+  shot's Y would answer or fail it). A button held from before the prompt keeps its layout meaning.
+- **LT + RT on a "Y" prompt:** the game can't tell the shot from the action (both are the 3DS Y and the prompt reads the
+  pressed Y), so on the 3DS the shot would answer it; here RT pressed during a prompt gives nothing, so only the Xbox Y does.
+- Stick prompts (roll, direction) use the left stick, which the layout leaves alone. Help and the controls picture show
+  nothing new: the prompt draws its own letter, which is now the button to press.
+- Tests only: `REM3D_PROMPT_BUTTON=<hex>` makes every prompt but the action ask that button (80001010 X, 80002020 A,
+  80004040 B, 80008080 Y); `REM3D_KEYS_LOG` logs "prompt waits for".
+
+### Inventory grid on the pad (TYPE A)
+
+The grid as built (mock 12 v2), with these pad controls. Everything else (what it shows, refusals, closing by itself when
+play stops, `REM3D_OWN_MENUS=0`) is as with the keyboard.
+
+| | TYPE A |
+|---|---|
+| Open, in a mission in play | Y (on its press) |
+| Move the box | D-pad, left stick |
+| Choose (weapon or grenade to hand, herb used) | A |
+| Close | Y, B; Menu closes it and pauses |
+| Do nothing inside it | X, RB, LB, LT, RT, the right stick and its click, View |
+
+- **Y** opens the grid on its press, with B held too (no signal starts: B's X was never given without a D-pad press).
+  A Y held as the grid closes does nothing until let go.
+- **Opening while aiming** works, as Tab does: the character stops, aiming ends. Buttons held as the grid opens or closes do
+  nothing until let go and pressed again (the port's rule for menus), LT included: after the grid, aiming needs a new press.
+- **Closing presses do nothing else:** the B that closes never signals, the Y that closes never reopens, RB in the grid
+  never uses the herb, and the A that chooses never acts after the grid closes.
+- D-pad left in the grid only moves the box (no grenade change).
+- **The box** opens on what is in hand, skips what can't be chosen, doesn't wrap. Held D-pad or stick repeat as in our
+  menus with the pad (rule 7): 0.4 s, then every 0.15 s; the stick counts past 0.5 and again once back under 0.3.
+- **The pointer:** a pad press hides our pointer over the grid until the mouse moves (the selection box wins, rule 7);
+  in play the OS pointer stays held (rule 1).
+- **Its actions bar** with the pad: Move (D-pad), Select (A), Back (B, Y), in that order (rule 5),
+  as the keyboard's bar with Xbox glyphs. It changes with the last device while the grid is up. Mock needed.
+- Hot-plug: a pad unplugged with the grid up leaves it up with the keyboard's bar; with B, LT or RT down, everything they
+  gave the game is let go (no signal left held, aiming ends). Focus loss: the same. The grid itself stays up on focus
+  loss, as with Tab.
+
+### Help and Details on the pad (TYPE A)
+
+The rows follow the live bindings and the swap (one table, `details_rows`, as today), so help and Details can't disagree.
+TYPE B, C, D pages are unchanged.
+
+| Row | Details, TYPE A, pad | Help, TYPE A, controller page |
+|---|---|---|
+| Walk, Rotate, Run, Strafe | unchanged | unchanged |
+| Aim | LT + right stick (was RB + left stick); "One row", "left stick walks" (the user, 2026-12-21) | the same |
+| Walk while aiming | (no row in Details) | none needed: Walk's left stick already says it; the keyboard's "Move While Aiming" row stays keyboard-only |
+| Shoot | LT + RT (was RB + X) | the same |
+| Reload | X (was RB + A) | the same |
+| Quick Turn | (no row in Details) | stick down + X (was stick down + A) |
+| Change Weapon, Dash, Pause | | unchanged (D-pad up / down, D-pad right, Menu) |
+| Use Herb | | RB (was B) |
+| Grenade (new) | | D-pad left |
+| Signals | | B + D-pad (was Y + D-pad) |
+| Taunt (new) | | right stick click |
+| Action (pick up) | | A (was X) |
+| Last row on the right | | "Inventory Y" in place of "Help View", as the keyboard pages (2026-12-20); View is in the bar |
+
+- The right stick's glyph, in the drawing and in the rows, is drawn as the left stick's, with no arrows (the user,
+  2026-12-21: "better match it with the left stick"). In every type, as it is one glyph.
+- Lit on the drawing: LT, RT, LB, RB, A, B, X, Y, D-pad, both sticks, the right stick's click (as TYPE C's herb shows it),
+  Menu, View. Not lit: the left stick click.
+- Details TYPE A on the pad gets an Aim row, LT + right stick, last as on the keyboard page: 7 rows (mock 16 4b, approved
+  2026-12-21; this line said "keeps its row count" before the mock).
+- Help's controller page: 17 rows, 9 left and 8 right (mock 16 2b, approved; this line said 16 before the mock). With 9 rows
+  in a column the rows are drawn at 89 % (pitch / 64 px), so the glyphs don't touch; fits at 16:9, 16:10 and 21:9.
+- **Help's bar over a mission in play, pad used last, TYPE A:** "Y Inventory" before "View B Back", as "[Tab] Inventory" on
+  the keyboard (mock 14). There Y closes help and opens the grid; B closes help and never signals. Over the title and the
+  hub, and in TYPE B, C, D, no such entry.
+- **The "F1 Help" prompt** in a mission still isn't drawn when the pad was used last; no pad version is proposed.
+- Rule 14 asks for every pad type (PS5, Switch, Steam Deck). This port supports the Xbox pad only (see Help screen), so only
+  Xbox pictures change; flagged for the user, not proposed.
+
+### What the mocks must show (mock 16, redone for the 2026-12-21 revision; designer-ui-ux, from the built screens; the user approves before building)
+
+1. **The grid with the pad's bar**, TYPE A, over a mission: Move (D-pad), Select (A), Back (B and Y), in that order, the
+   Xbox glyphs of the port's bars; the selection box on the slot in hand, our pointer not drawn. Same layout as mock 12 v2.
+   With a grenade slot that has a count, so the grid shows what D-pad left steps through.
+2. **Help's controller page, TYPE A**, with every row of the table above in its place: Aim "LT + right stick"
+   (one row), Shoot "LT + RT", Reload X, Quick Turn stick down + X, Change Weapon D-pad up / down, Grenade D-pad left,
+   Use Herb RB, Signals B + D-pad, Taunt right stick click, Action A, Dash D-pad right, Pause Menu, Inventory Y in Help's
+   place. Lit on the drawing: LT, RT, LB, RB, A, B, X, Y, D-pad, both sticks and the right stick's click, Menu, View; the
+   left stick click not lit. The right stick's glyph drawn as the left stick's, no arrows, in the drawing and the rows.
+   Show it at 16:9 and say whether 16 rows fit at 16:10 and 21:9 at the current text size.
+3. **Help's bar over a mission with the pad:** "Y Inventory" then "View B Back", as mock 14's keyboard bar.
+4. One frame of **OPTIONS > CONTROL > Details, TYPE A on the pad**, with the new Aim (LT + right stick),
+   Shoot (LT + RT) and Reload (X) rows.
+5. Not drawn any more: the "» fast forward" badge (nothing to mock; the mock set just has no frame with it).
+
+States with no real screenshot to check in the build: the grid's pad bar, help with the pad over a mission, Details TYPE A
+on the pad after the change, a refused D-pad left (no grenades: sound only, nothing drawn over the HUD), the game's "Y"
+prompt over a pickup with the pad (stays as it is; checked only so it is known). Nothing new is drawn over the HUD, so
+nothing can collide with the game's health bars, messages or results.
+
+### What changes elsewhere
+
+- The weapon quick select (LB held or a D-pad press, mock of 2026-12-07) is dropped ("Drop it", 2026-12-21).
+- Fast forward is gone in every type and screen, keyboard included (above).
+- README's controls table, the roadmap ("What the buttons do", the right stick click note, the grid's Tab note) and this
+  file's TYPE C / grid mentions of fast forward follow in the same change.
+
+### Tests (testers, after dev-recomp's own checks)
+
+Each tester: run the game in the background, hidden and muted, one instance at a time, on a copy of the save folder
+(`%APPDATA%\REM3D`); never commit. A platform that is off or has no build is skipped and named. With no real pad, zakuro's
+scripted presses (`REM3D_PRESS`, `pad_*`, held with `~ms`) stand in and say so in the report.
+
+1. **TYPE A on the pad, in a mission at 30 and 60 fps:** walk, run, turn, strafe, aim with LT + right stick (the left
+   stick walks), shoot (LT + RT; RT alone does nothing, A while aiming does nothing), reload (X, aiming and not), action with A
+   (pick up, a time bonus, jump down, a prompt), A while backing away picks up, herb (RB), weapons, dash (Wesker), quick
+   turn (stick down + X: turns, doesn't also reload). Each matches the table above and help's rows. Buttons held across
+   MISSION START, the pause, help and the grid don't change meaning; LT held as the grid closes doesn't aim.
+   **TYPE B, C, D on the pad:** exactly as before (zakuro's layout, TYPE C's LT / RT / click), no grid on Y.
+2. **B, Y and the click:** B + each D-pad direction signals (B first, and B and the D-pad in the same instant); B alone
+   does nothing, quick or long; B held then D-pad never changes weapon, dashes or picks a grenade; the click taunts, not
+   while LT, B or the D-pad is held, and a held click doesn't repeat; Y opens and closes the grid at once, never signals or
+   taunts; LT + RB never uses the herb as R.
+3. **D-pad left:** with no grenades: the "no" sound only; with one kind: a weapon to the grenade, then presses do nothing;
+   with both: a weapon to grenade 1, then grenade 2, grenade 1... and never back to a weapon (REM3D_INV_GIVE=h,a,b to have
+   them); D-pad up / down from a grenade go back to a weapon; while reloading or hit: refused with the "no" sound; a
+   grenade thrown until none is left goes back to the weapon; held doesn't repeat.
+4. **The grid on the pad:** opens on what is in hand; D-pad and stick move, held repeats, no wrap, skips the empty; A
+   chooses a weapon, the herb, a grenade; a refusal (reloading, hit) keeps it up with the "no" sound; B, Y and Menu close
+   (Menu pauses); the closing press does nothing else; RB and D-pad left inside do nothing else; opened while aiming,
+   aiming needs a new LT. It closes by itself at the pause, time up, "Continue?" and results.
+5. **The right stick:** aims only while LT is held, the same turn for the same tilt and time at 30 and 60 fps, AIM SPEED
+   1-5 and invert change it; LT + left stick walks (with and without LB) while it aims, forward and sideways as W A S D
+   do, the left stick never aims at any tilt while LT is held, walk speed noted for full and half tilt; TYPE C's herb on
+   the click unchanged.
+6. **Fast forward is gone:** Tab held on the title, in menus, the pause and loading, RT and the click held anywhere, in
+   every type and with `REM3D_OWN_MENUS=0`: the game never speeds up and no "» fast forward" badge shows; `--fast-forward 4`
+   on the command line is refused or ignored without breaking the start. TYPE C's LT / RT / click still work.
+7. **Bindings:** with any of A, B, X, Y, LB, RB, LT, RT rebound in F2 (or a button put on the click), the TYPE A layer is
+   off: zakuro's layout with the player's binding works, and help / Details show it.
+8. **Menus and our screens with the pad:** title (starts on NEW GAME when CONTINUE is greyed), quit question, hub, MISSION
+   SELECT (DUO off), CHARACTER SELECT (Y profile, X costumes, LB / RB panels), MEDAL (LB / RB), OPTIONS and Details for each
+   type, RECOMP SETTINGS, the pause, "Continue?", results, help (View opens, View / B close; not over the pause).
+   A selects, B backs, LB / RB page, LT / RT / the click do nothing, the game's sounds, our pointer hidden while the pad
+   is in use.
+9. **Help and Details** on the pad: TYPE A's rows and lit buttons above, all rows fit at 16:9, 16:10, 21:9; TYPE B, C, D
+   unchanged.
+10. **Hot-plug and focus loss:** plug out, and Alt+Tab, at the title, in a mission, with the grid up, with B held, with LT
+   held aiming with the right stick: nothing stays held (no signal, aiming ends), prompts and the scheme notice switch;
+   the pointer is free outside the window and held again in play.
+11. **Switching device:** keyboard to pad and back in a mission, with help up and with the grid up: bars, help pages, the
+   "F1 Help" prompt (keyboard only) and the pointer follow the last device; TYPE A keyboard changes (R, E, Q, T, S S, WASD
+   while aiming) still work after the pad was used.
+
+## Signal wheel (decided 2026-12-22)
+
+**Decided; mock 17 approved by the user on 2026-12-22 ("Mock 17"); built 2026-12-22 (tested in hidden runs; see "Built"
+at the end of this section, which wins over the design text where they differ).** Separate from "Controller, TYPE A" above, which is built and waits for its
+commit; nothing here changes it. The user, 2026-12-22, after testing B + D-pad on the Xbox controller: "works, i design a
+wheel that shows up when i press b so that the user can see the prompts and the commands he can do." Answers the same day:
+shows "The 4 signals"; appears "After 0.25 s held"; sits in the "Centre" (chosen over the bottom left I recommended);
+keyboard "Yes, on T held"; no dimming, the mission goes on (told so, no objection).
+
+**What it shows:** while B is held (the signal button), the four signals and which D-pad direction sends each. Not a
+list of every command: help on View does that.
+
+**What the game has (from the code, `build/symbols.csv`):** the player's gesture states are EmotionGoState,
+EmotionComeOnState, EmotionWaitState, EmotionYesState, EmotionProvokeState (the taunt, X alone) and EmotionHandOverState
+(handing over, DUO). So the four signals are **Go, Come on, Wait, Yes**. Unchecked, dev-recomp first:
+- which D-pad direction starts which state (log the state each of B + up / right / down / left starts in a TYPE A mission);
+- the game's own words for them (its message archives, the manual's text if the romfs has it) and any icon for them
+  (designer-ui-ux searches the textures: touch screen panels, the TYPE C help art, the partner's speech marks). Where
+  the game has none: the state names above in the game's Font_eng, and no icon, only the D-pad arm.
+
+### When it shows
+- **TYPE A, pad used last, a mission in play** (the layer's own "in play": not the start pages, MISSION START, the pause,
+  "Continue?", results, menus, help or the grid), and only while B gives signals (the layer is on; with the player's own
+  F2 bindings, no wheel).
+- **After B is held 0.25 s with no D-pad press** ("After 0.25 s held"). A quick B + D-pad sends its signal with no
+  wheel, so a player who knows them never sees it flash. A D-pad press before 0.25 s cancels the wheel for that hold.
+- Fades in over 0.12 s and out over 0.15 s (rule 3). No sound of its own: it is not a menu and the signal's own voice is
+  the feedback.
+- **Not while a grab prompt waits** (slot 87): B is a letter there. If a prompt starts with the wheel up, the wheel goes
+  at once (no fade) the same frame, and does not come back for that B hold. B held from before the prompt keeps its
+  layout meaning, as built; only the drawing goes.
+- **Never while LT aims:** the game refuses signals while aiming (measured, see "Built"); LT pressed with the wheel up
+  removes it for that B hold.
+
+### How it works
+- **The D-pad sends, as now:** a fresh D-pad press under B sends that signal at once (no release-to-send, no stick
+  selection: the right stick aims, the left walks). The wheel only shows; it never changes what is sent.
+- **The chosen arm lights** in the game's orange (the grid's "in hand" fill) for 0.3 s, then dims back. Only if the game
+  started the gesture (the player's state is one of the four); a refused press (mid-reload, hit, grabbed) lights nothing.
+  If dev-recomp can't read that, it lights on the press.
+- **It stays while B is held**, so a second signal can follow; B let go: it fades out (a lit arm fades with it).
+- Not interactive: the mouse doesn't point at it, our pointer isn't drawn, the OS pointer stays hidden and held (rule 1).
+- **Dims nothing; the mission goes on** (timer, enemies, moving, aiming, shooting). It is a HUD hint, not a menu and not
+  the touch screen, so rule 8's dimmed popup and "no stick popup" don't apply: it is ours, on the top screen, and called up
+  by the signal button the player is already holding. Told to the user, no objection (2026-12-22).
+
+### Where it sits: the centre ("Centre", the user, 2026-12-22)
+- **A ring around the centre of the game's picture, hollow in the middle.** Four separate arm plates (up, right, down,
+  left, in D-pad order), no plate behind the middle: the crosshair / laser dot zone at the centre stays clear and the
+  game shows through between the arms. Each arm: the D-pad arm glyph, the icon if the game has one, the name. The plates are
+  dark like the grid's but lighter, about 70 % opaque, as play goes on behind them.
+- **Clear of the aim, as best it can:** the hollow middle is at least about a fifth of the picture's height across (the
+  mock fixes it), so the laser dot and its target in the middle are never covered while aiming in the usual way. The
+  laser's beam from the gun to the dot crosses the lower-left arm area and can't be avoided; the arms sit close to the
+  middle, not at the edges, so the screen's sides (where enemies come in) stay open. Unchecked: where the game's
+  crosshair / laser dot really sits while aiming (exactly the centre, or offset with the over-the-shoulder camera):
+  dev-recomp measures it, and the hollow is centred on that point if it is not the picture's middle.
+- **What it covers:** the middle of the play view, where the enemy in front usually is; the character's head and
+  shoulder under the left arm (the camera keeps the character left of centre); pickups and their "Y" icons in the middle
+  of the view. Nothing of the HUD (score, timer, map, messages, weapon are all at the edges). The game's grab prompt
+  ("Break Free") is never under it, as the wheel goes while one waits.
+- **Kept small:** it shows only while B is held, so covering the centre lasts as long as the player chooses. Size: the mock,
+  with the arms no larger than needed for one name each in Font_eng.
+- Anchored to the game's picture, not the window, so 16:10 and 21:9 keep it centred on the picture.
+- **Collisions:** the "F1 Help" prompt is top left and keyboard-only: never together. The pause, help, the grid,
+  "Continue?", results and the touch popup all remove it first (below). Unknown, to check in the build: the game's own
+  middle-of-screen drawings (MISSION START's banner, a "time bonus" / combo number, a boss name, damage flashes).
+
+### With the rest
+| | The wheel |
+|---|---|
+| Y (grid) with B held | the grid opens (as built), the wheel goes at once; after the grid, B needs a new press |
+| Menu (pause), Esc | the pause opens, the wheel goes at once; nothing is left held (as built) |
+| View (help) | help opens, the wheel goes; B closes help and never signals (as built) |
+| Time up, death, "Continue?", results, mission end | goes at once |
+| Focus loss, pad unplugged | goes at once with everything B gave the game (as built) |
+| Switching to the keyboard | goes (pad wheel); see the keyboard below |
+| The right stick click (taunt) | already refused while B is held; unchanged |
+
+### The keyboard
+Signals on the keyboard are **T + 1-4** (T is the 3DS X; 1-4 are the D-pad up, right, down, left as bound in F2) in TYPE A,
+B and D. Decided ("Yes, on T held"): the same wheel on T held 0.25 s with no 1-4 press, the arms labelled with the keys bound
+to the D-pad (1, 2, 3, 4 by default), on the keyboard in TYPE A only for now ("one controller type at a time"); TYPE C's
+signals (3 + Q, R, T, left mouse) wait for TYPE C's turn. Not with a console button bound to T other than X.
+
+### Rules
+Follows 1 (pointer held), 3 (fades), 5 (no actions bar: not a screen), 9 (no pointer arrow), 14 (no new key: help's Signals
+row is unchanged; nothing goes on F1). Rule 8: not broken (not the touch screen, not a menu); no dimming, as the user
+accepted.
+
+### What the mock must show (mock 17, `screenshots/mock/m7/17_signal_wheel.html`, designer-ui-ux; the user approves first)
+1. **The wheel over a mission in play, TYPE A, pad**, from a real mission screenshot (`screenshots/pad-type-a/`), in the
+   centre: four arm plates around a hollow middle, Xbox D-pad glyphs, the names (the game's words if found, else Go /
+   Come on / Wait / Yes as placeholders, marked so), the game's icons if any.
+2. **The same while aiming** (LT held, laser on, from a real aiming screenshot): the laser dot clear in the hollow middle;
+   say what the arms cover.
+3. **One arm lit** in orange (a signal just sent).
+4. **The keyboard version**: arms labelled 1 2 3 4 in the port's key-cap glyphs.
+5. At 16:9, plus one frame at 21:9 showing it stays centred on the game's picture.
+States with no real screenshot, to check in the build: the wheel while a grab prompt starts (must vanish), over the
+game's middle-of-screen texts, at 30 and 60 fps fading.
+
+### Tests (after dev-recomp's checks)
+B tapped with a D-pad press inside 0.25 s: signal, no wheel ever drawn (frame grabs). B held 0.25 s: wheel; each direction
+sends its signal and lights its arm; a second direction under the same hold works; B let go: fade. A refused signal lights
+nothing. A grab prompt starting with the wheel up: gone that frame; prompt answered by its letter. Y, Menu, Esc, View, death,
+time up, Alt+Tab, unplug with the wheel up: it goes and nothing stays held. Not drawn in TYPE B, C, D, with F2 rebinds, in
+menus, the pause, MISSION START, results. 30 and 60 fps. 16:9, 16:10, 21:9. Keyboard: T held, 1-4, TYPE A.
+While aiming at an enemy in the middle with the wheel up: the laser dot stays visible (screen grab).
+
+### Built (2026-12-22), measured by dev-recomp in hidden runs
+- **Directions, measured:** up Go, right Come on, down Wait, left Yes. The names stay the code's: the game has no words or
+  icons of its own for them.
+- **Not while aiming:** the game refuses every signal while aiming, so the wheel never shows while LT is held. LT pressed
+  with the wheel up: it goes at once and doesn't come back for that B hold. (Replaces "While LT aims it shows too".)
+- **The laser dot** moves with distance and sits under the Go arm, but the two never show together (no wheel while
+  aiming), so the ring stays centred on the game's picture.
+- **After MISSION START:** the player can act about 2 s before the MISSION START banner is gone, so in a mission started
+  from the hub the wheel waits 2.5 s after play begins.
+- Test switch: `REM3D_WHEEL_LOG`.
+- **Untested so far:** real 1-4 key presses, 16:10, a 21:9 window with black bars, 30 against 60 fps, time-bonus and combo
+  numbers, boss names, a real pad.
+
+## Pause when the window loses focus (decided 2026-12-22)
+
+**Decided; no mock; built 2026-12-22 (see "Built" below).** The user, 2026-12-22, after testing Alt+Tab with TYPE A on the pad: "works,
+make it pause the game if i leave the screen." Answers the same day: "Always on" (no option); sound "Like the game's
+pause"; the pad while away "Ignored"; pausing when the pad in use is unplugged "Yes". RE4 does the same (its backlog,
+approved 2026-12-15).
+
+**Today:** on focus loss zakuro lets go of the pointer (shown at the window's middle) and the pad layer lets go of what it
+held, so nothing stays held (checked 2026-12-22, test 10). The mission goes on, with sound. zakuro's `focus_pad` (off,
+except in background test runs) is the only focus option: when on, an unfocused window ignores the pad; off, as players
+have it, **the pad still plays the game from another window**.
+
+### When it pauses
+- **Any loss of focus while a mission is in play:** Alt+Tab, Win key, a click on another window or the desktop (windowed),
+  another program taking the focus, minimising. Full screen (the borderless window) and windowed alike.
+- At once, with no delay: a mission's clock is the score.
+- **Which pause: the game's own** (the 3DS Start, as Esc gives it), with its PAUSED list, fades, sounds, our small bar and
+  the free pointer. Not a plain freeze: the player comes back to a screen that says what happened and how to go on.
+- **The ask must not be lost** (RE4's lesson): the port asks for Start at every game frame until the pause is up or play
+  stops; if the game refuses it at that moment (a grab, a hit, a reload, a gesture), it opens as soon as it can. Exactly one
+  pause, never a pause then a resume.
+
+| State when the focus goes | What happens |
+|---|---|
+| Mission in play, aiming or not, grid up, help up over a mission, the signal wheel up | the game's pause (the grid, help and the wheel go as they do for the pause) |
+| A grab prompt waiting | the pause as soon as the game takes Start (the prompt is not answered or failed by us) |
+| Message pages before MISSION START, the mission fading in, loading | no Start there (it would skip the pages); the ask waits and pauses at MISSION START or the first frame of play, if the focus is still away |
+| MISSION START | the pause (Start pauses there) |
+| Already paused, OPTIONS or a question from the pause | nothing |
+| In-mission scenes | the ask waits for play; if the game's Start skips them, it must not be sent there (dev-recomp checks) |
+| Time up, death, "Continue?", MISSION OVER, results, save notices | nothing, and an ask still waiting is dropped |
+| Title, hub, our menus, MISSION SELECT and the rest | nothing: nothing is lost there; the screen stays where it was |
+| zakuro's menu (F2) | nothing (it already stops the game) |
+
+### Coming back
+- **Stays paused** until the player resumes (Resume, Esc, B, Menu, P). Nothing resumes by itself.
+- The click that gives the window its focus back does nothing in the game (not a pause row, not a shot). Keys held while
+  coming back (Alt from Alt+Tab) do nothing until let go.
+- The pointer is free in the pause (rule 1) and taken again when play resumes, as now.
+- If the focus came back before the ask could pause (a very short loss): it still pauses, once.
+
+### While away
+- **The pad does nothing in the game while the window has no focus** ("Ignored"): otherwise a B pressed in another
+  program resumes the game behind it. This is `focus_pad` on for players too, in every screen. A button held as the
+  focus comes back counts only after it is let go.
+- **Sound: as the game's pause does it** ("Like the game's pause"): the mission's sound stops with the pause; the title's
+  and hub's music go on as today.
+
+### No option
+"Always on": no setting, no RECOMP SETTINGS row, no mock.
+
+### The pad in use unplugged ("Yes", 2026-12-22)
+- When the pad was the device used last and the last pad is unplugged during a mission in play, the same pause is asked
+  for, with the same table above (waits through the start pages, dropped at results, nothing in menus) and the same
+  "never lost, never twice" rule. Unplugging a pad while the keyboard and mouse were in use: nothing. A second pad still
+  plugged in: nothing.
+- The pad layer already lets go of everything (as built); the pause comes on top. Plugging it back in does not resume.
+- Tests: unplug in play, aiming, with B held and the wheel up, during a reload, during the start pages; with the keyboard
+  in use; with two pads.
+
+### Tests and test runs
+- Hidden and background test runs never pause on real focus (their window is never in front); the script's `unfocus`
+  does, so testers can check it; a test switch (`REM3D_FOCUS_PAUSE=0`) turns it off for other tests.
+- Each row of the table, windowed and full screen, at 30 and 60 fps, keyboard and pad: Alt+Tab, a click outside
+  (windowed), minimise, Win key. One pause only, nothing held, the clock stops (two screenshots seconds apart show the same
+  time), resume by each key, the returning click does nothing. During a reload and a grab: paused right after. During the
+  start pages: not skipped, paused at play. In the hub and title: nothing changes. The pad pressed while away does nothing.
+  Recording (rule 12) unchanged.
+- No mock: it reuses the game's pause.
+
+### Built (2026-12-22), measured by dev-recomp in hidden runs
+- The game's pause shows about 66 ms after the Start press.
+- Start is sent only while the player has control, never through the message pages before play; the pause comes on the
+  first frame of play.
+- At "Continue?" (time up or death) a pause still waiting is dropped, and nothing pauses over it.
+- The game lets go of the pad one frame before the pause draws.
+- Test switches: the test script's `unfocus` and `unplug`; `REM3D_FOCUS_PAUSE=0` turns it off; `REM3D_PAUSE_LOG=<file>`
+  logs it.
+- **Not testable hidden, for the user's hands:** a real Alt+Tab, minimise, Win key and unplug; the pad ignored while away;
+  the click that brings the window back doing nothing; keys and buttons held while coming back counting only once let go;
+  the sound; a death, the results screen and a boss intro.
+
+## The control scheme notice in missions (decided 2026-12-22)
+
+**Decided; mock 18 approved by the user on 2026-12-22 ("Approve as drawn"); built 2026-12-22 (see "Built" at the end of
+this section, which wins over the design text where they differ).** The user, 2026-12-22, after passing the
+signal wheel and the focus pause: "Question, the global header on top is not shown during gameplay? It should so it
+notifies the user that the controlelr was disconnected or that he changed of scheme." Answers the same day: placement
+"Always on top, if its necessary it should overlap." (read as: the same top corners as every other screen, drawn above
+everything, overlapping the HUD where it must); a pad not in use unplugged "Show it, no pause"; plugging a pad in
+"Nothing"; the icon alone at mission start "No".
+
+**Today (read in the code, 2026-12-22):**
+- The notice (UI-HANDOFF section 5: "Control scheme changed." on a plate top left, the scheme icon on its own plate top
+  right, flashing) is drawn only on the title, the hub and OPTIONS (`launcher/src/menus.rs`, `scheme_notice` called from
+  `paint`, `paint_hub`, `paint_options`). Never over a mission, the pause, help or the grid.
+- **"Control disconnected" does not exist in this port.** zakuro sees an unplug (`gamepad.rs` `take_disconnected`), but
+  `lib.rs` ~1257 only turns it into `PAD_LOST`, and only when the pad was in use; `focus.rs` takes that (`take_pad_lost`)
+  for the focus pause. Nothing draws a message, and the scheme stays "controller" with no pad left (the handoff goes back
+  to the keyboard).
+- The notice has no fade-in: it appears at full strength (the handoff and rule 3: 0.3 s fade-in).
+- A mouse moving while the pointer is held for play does not change the scheme (zakuro `CursorMoved`), so a bumped mouse
+  won't flash the notice in play; keys, mouse buttons and the wheel do.
+
+### What it says, and when (every screen of a mission, as on the menus)
+| Event | Message (top left) | Icon (flashing 2 s) |
+|---|---|---|
+| The device used changes (keys / mouse buttons / wheel against pad buttons, a stick past 0.25, a trigger past half) | "Control scheme changed." | the new scheme |
+| Any controller is unplugged, in use or not ("Show it, no pause") | "Control disconnected" | the scheme now in use: **the keyboard when no pad is left and the pad was in use** (the scheme switches, so the pause's bar and help show keys); otherwise the scheme in use stays (the keyboard's if the keyboard was in use, the controller's if another pad is still in) |
+| A controller is plugged in ("Nothing") | nothing; the first press on it gives "Control scheme changed." | |
+| Mission start ("No") | nothing: no steady icon as on the title's first seconds | |
+
+- Timing as the handoff and the menus: fade in 0.3 s, shown until 2.5 s, fade out 0.5 s; a new message restarts it and
+  replaces the old one (never two at once). Wall-clock time, so the same at 30 and 60 fps, and it keeps running while the
+  game is paused.
+- No sound (the menus' notice has none; it is a notice, not an action).
+- Only the unplug of the pad in use pauses the mission, as built; the notice is the "why" for that pause. A pad not in use
+  unplugged: the notice only, no pause.
+
+### Where (the game's HUD can't move)
+Measured on the port's 1920x1080 captures (mock 11's HUD boxes; pause from `png/10_help_6f`), in 1080p pixels:
+
+| Thing | x | y |
+|---|---|---|
+| Score (0000000) and its dark backing | 90-482 | 26-126 |
+| Timer | 700-1214 | 28-110 |
+| Minimap | 1560-1828 | 10-276 |
+| Mission text ("Take down all hostiles.") | 1388-1872 | 296-388 |
+| Weapon ring and ammo | 1368-1830 | 748-1070 |
+| Tutorial text plate (some missions) | 88-1834 | 838-1070 |
+| "F1 Help" prompt (keyboard, first 8 s) | from 108 | from 145 |
+| Signal wheel (Yes arm, the leftmost) | ~703 | ~511 |
+| The game's PAUSED panel | 312-1605 | 55-1025 |
+| Our notice as on the menus: message plate / icon plate | 12-~510 / 1776-1908 | 12-57 / 12-102 |
+
+**Decided: the same top corners on every screen, drawn on top of everything** ("Always on top, if its necessary it should
+overlap."). The message plate top left, the icon plate top right, the same plates, sizes, colours and timing as the menus,
+in play, MISSION START, the message pages, scenes, time up / death / "Continue?" / MISSION OVER, the pause and what opens
+from it, help, the grid, results, the hub and the title. One place, so it never moves while shown, whatever opens or
+closes under it. It is drawn above the game's HUD, the PAUSED panel, help, the grid, the signal wheel, "F1 Help" and the
+grab prompts; only our pointer goes over it (in menus, where it shows).
+- **What it overlaps, accepted:** in play the message plate covers the score's top 31 px (its backing and the top edge of
+  the digits) and the icon plate the minimap's right 52 px and top 90 px, for 3 s, at 50 % ink. In the pause the message
+  plate (to y 57) meets the PAUSED panel's top (y 55) over its first ~200 px. Help's and the grid's top bars sit under
+  the plates as the title's do. Clear of it: the timer, the mission text, "F1 Help" (y 145), the wheel, the grab prompts.
+- **An unplug in play:** the notice starts at once; the pause comes about 66 ms later under it.
+- **Window shapes:** anchored to the window's corners as on the menus. At 21:9 the HUD keeps to the picture's edges, so the
+  overlaps stay about the same; at 16:10 the message plate sits in the black band above the picture, while the icon plate
+  keeps its full 90 px height and covers the minimap's top-right corner (52 x 32 px), as mock 18 draws it.
+
+### Rules
+Follows 1 (the pointer is untouched: hidden and held in play, free in the pause), 3 (fades, now with the fade-in), 5 (no
+bar change: the bar of the pause follows the scheme as today), 8 (top screen only), 9, 12 (nothing changes the window).
+14: no new key. The overlap of the HUD is the user's choice.
+
+### Needs (for dev-recomp, after approval)
+- zakuro: an unplug event of its own for the notice (with how many pads are left), apart from `take_pad_lost`, so the
+  pause and the notice never take each other's event; with no pad left and the pad in use, the scheme goes to the keyboard.
+- The fade-in (0.3 s) for every screen's notice.
+- The notice drawn last, on every screen of a mission, over the help screen, the grid and the wheel too (today it is drawn
+  only by the title, hub and OPTIONS painters).
+
+### Not in a screenshot, to check in the build
+The notice with: the time-bonus and combo numbers, "Continue?", MISSION OVER, a boss name, the message pages before
+MISSION START, an in-mission scene, the tutorial plate up, DUO's partner HUD (DUO is off), a real 16:10 window.
+
+### Tests (after dev-recomp's checks; testers, hidden runs plus the user's hands for real unplugs)
+1. In play, pad to keyboard and back (key, mouse button, wheel; pad button, stick, trigger): the message and icon in the
+   top corners over the score and minimap, fade in / out, flash 2 s; a still or bumped mouse while held: nothing.
+2. Unplug the pad in use in play, aiming, with B held and the wheel up, in a grab: "Control disconnected" with the
+   keyboard icon at once, the pause comes under it, the pause's bar shows keys. With two pads: message, controller icon,
+   no pause. A pad unplugged while the keyboard is in use: message, keyboard icon, no pause.
+3. Plug a pad in mid-mission: nothing until its first press. No icon at mission start.
+4. A notice up when Esc / View / Tab / time up / the wheel comes: it stays where it is, on top, never hidden, moved or
+   doubled.
+5. Screen grabs: the plates on top of the score, minimap, PAUSED panel, help and grid bars, "F1 Help" and the wheel, at
+   16:9, 16:10, 21:9; 30 and 60 fps (same timing).
+6. The title, hub and OPTIONS look as before except the fade-in.
+
+### Answers (2026-12-22)
+- Where in play: "Always on top, if its necessary it should overlap." (the corners, on top; not a row under the score
+  or under the timer).
+- A pad not in use unplugged: "Show it, no pause".
+- Plugging a pad in: "Nothing".
+- The icon alone at each mission start: "No".
+
+### What mock 18 must show (`screenshots/mock/m7/18_scheme_notice_mission.html`, designer-ui-ux; the user approves first)
+The top corners in every frame, drawn on top of everything, with the HUD boxes dashed in the notes and the overlaps
+measured. From real captures: `screenshots/pad-type-a/` (play, grab prompt), `screenshots/signal-wheel/` (wheel, 21:9 in
+`5_top_shape_21x9.png`, MISSION START in `after_mission_start.png`), `screenshots/focus-pause/` and `recomp-settings/`
+(the pause), `view_help_wheel_gone.png` (help).
+1. In play, "Control scheme changed." + keyboard icon over the score and the minimap (the main frame).
+2. The same with the mission text and the signal wheel up; with a "Break Free" prompt.
+3. Keyboard, the first 8 s: the plates with "F1 Help" under them.
+4. The pause after an unplug: "Control disconnected", keyboard icon, the pause's keyboard bar, the plate meeting the PAUSED
+   panel's top.
+5. Over help and over the grid.
+6. MISSION START with the notice.
+7. 21:9 (the real capture) and 16:10 (the message plate in the black band, the icon plate over the minimap's corner).
+8. The icon's flash: one frame at 25 % and one at 100 %.
+
+### Built (2026-12-22), by dev-recomp
+- **"The pad in use"** is the last pad that had a button pressed or a stick moved past 0.25. Its unplug pauses the mission
+  (when the pad was the device used last); any other pad unplugged shows "Control disconnected" only.
+- **In missions the notice uses the window's top corners**, as on the menus; at 16:10 that is the window's top (in the
+  black band), with the icon plate reaching the minimap's corner as mock 18 draws it.
+- New test-script press: `unplug_other` (a pad other than the one in use unplugged), beside `unplug`.
+- **Still untested:** a real 16:10 window, MISSION OVER, the results screen and the time-bonus numbers.
 
 ## Help prompt in a mission
 

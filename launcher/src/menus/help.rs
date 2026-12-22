@@ -15,7 +15,7 @@ use zakuro::egui::{self, epaint::Vertex, Color32, CornerRadius, Mesh, Pos2, Rect
 use zakuro::{Bind, Help, MouseButton, Scheme};
 
 use super::hub::Layout;
-use super::options::{details_rows, draw_glyph_low, Glyph};
+use super::options::{details_rows, draw_glyph_low, type_a_pad, Glyph};
 use super::screens::{Fade, Screens};
 use super::{keys, menu_prompt, rgba, Align, Canvas, Prompt, Textures, ACCENT, ACCENT_HI, BLACK, FACE, GREY_BUTTON, INK, PT, WHITE};
 
@@ -60,6 +60,9 @@ type Row = (&'static str, Vec<Glyph>);
 fn rows(shows: Shows) -> [Vec<Row>; 2] {
     use Glyph::*;
     let Shows { keyboard, control_type } = shows;
+    if type_a_pad(control_type, keyboard) {
+        return type_a_pad_rows();
+    }
     let c = control_type == 2;
     let (mut left, mut right) = (Vec::new(), Vec::new());
     let aim = if c { "L" } else { "R" };
@@ -100,6 +103,42 @@ fn rows(shows: Shows) -> [Vec<Row>; 2] {
     } else {
         right.push(("Help", vec![Key("View")]));
     }
+    [left, right]
+}
+
+/// TYPE A on the controller w/ the port's layout (pad.rs; mock 16 2b): 9 rows on the left, moving
+/// and fighting, 8 on the right, the items, the D-pad and the system
+fn type_a_pad_rows() -> [Vec<Row>; 2] {
+    use Glyph::*;
+    let rows = details_rows(0, false);
+    let row = |label: &str| rows.iter().find(|row| row.0 == label).cloned().expect("a TYPE A row");
+    const WALK: &str = "contoroller_settings_menu_04_04";
+    const RUN: &str = "contoroller_settings_menu_04_05";
+    const STRAFE: &str = "contoroller_settings_menu_04_06";
+    const SHOOT: &str = "contoroller_settings_menu_04_08";
+    const RELOAD: &str = "contoroller_settings_menu_04_09";
+    const ROTATE: &str = "contoroller_settings_menu_04_11";
+    let left = vec![
+        row(WALK),
+        row(ROTATE),
+        row(RUN),
+        row(STRAFE),
+        row("Aim"),
+        row(SHOOT),
+        row(RELOAD),
+        ("Quick Turn", vec![Circle("d"), Plus, Key("X")]),
+        ("Action", vec![Key("A")]),
+    ];
+    let right = vec![
+        ("Use Herb", vec![Key("RB")]),
+        ("Grenade", vec![Button("D-pad left")]),
+        ("Change Weapon", vec![Button("D-pad up"), Slash, Button("D-pad down")]),
+        ("Signals", vec![Key("B"), Plus, DPad]),
+        ("Taunt", vec![RightClick]),
+        ("Dash (Wesker)", vec![Button("D-pad right")]),
+        ("Pause", vec![Button("Start")]),
+        ("Inventory", vec![Key("Y")]),
+    ];
     [left, right]
 }
 
@@ -211,20 +250,22 @@ impl HelpScreen {
         let low = super::hub::low(&own, &layout);
         for (shows, opacity) in self.shows.layers(now) {
             let part = own.faded(opacity);
-            let inventory = self.over == Place::Play && grid_key_free();
+            // the grid's key: Tab on the keyboard, Y w/ TYPE A's controller layout
+            let inventory = self.over == Place::Play && if shows.keyboard { grid_key_free() } else { type_a_pad(shows.control_type, false) };
             draw(&part, textures, label, panel, shows, inventory, if shows.keyboard { Scheme::Keyboard } else { Scheme::Controller });
             low.faded(opacity).actions(textures, &actions(shows.keyboard, inventory));
         }
     }
 }
 
-/// closed by the same keys and Back; over a mission in play, on the keyboard, Tab goes to the
-/// inventory grid (mock 14): only there, so the bar shows keys that work
+/// closed by the same keys and Back; over a mission in play Tab on the keyboard (mock 14), Y on the
+/// controller in TYPE A (mock 16 3), goes to the inventory grid: only there, so the bar shows keys
+/// that work
 fn actions(keyboard: bool, inventory: bool) -> Vec<(Prompt, &'static str)> {
     let prompt = if keyboard { keys(&["F1", "Esc"]) } else { Prompt::Buttons(vec!["View", "B"]) };
     let mut actions = vec![(prompt, "Back")];
-    if keyboard && inventory {
-        actions.insert(0, (Prompt::Key("Tab".into()), "Inventory"));
+    if inventory {
+        actions.insert(0, (if keyboard { Prompt::Key("Tab".into()) } else { Prompt::Button("Y") }, "Inventory"));
     }
     actions
 }
@@ -265,6 +306,8 @@ const GAP: f32 = 170.0;
 const GAP_LEAST: f32 = 36.0;
 /// left and right of the rows, together
 const SIDES: f32 = 72.0;
+/// a row's room at full size: 8 rows' pitch
+const ROOM: f32 = 64.0;
 
 fn draw(canvas: &Canvas, textures: &Textures, label: &dyn Fn(&'static str) -> String, [px, py, pw, ph]: [f32; 4], shows: Shows, inventory: bool, scheme: Scheme) {
     let cx = px + pw / 2.0;
@@ -278,6 +321,10 @@ fn draw(canvas: &Canvas, textures: &Textures, label: &dyn Fn(&'static str) -> St
     }
     if shows.keyboard && inventory {
         lit.push("Tab".to_owned());
+    }
+    // and View on the controller (Back), where no row has it
+    if !shows.keyboard {
+        lit.push("View".to_owned());
     }
     let on = |name: &str| lit.iter().any(|lit| lit == name);
     if shows.keyboard {
@@ -296,8 +343,9 @@ fn draw(canvas: &Canvas, textures: &Textures, label: &dyn Fn(&'static str) -> St
     let [labels, glyphs] = measured(&unseen, textures, label, &columns, scheme);
     let wide = labels[0] + labels[1] + glyphs[0] + glyphs[1];
     let pitch = ((ph - ROWS_AT - 14.0) / columns[0].len().max(columns[1].len()) as f32).min(76.0);
-    // the size of OPTIONS' rows; smaller only when long key names would leave the panel
-    let k = ((pw - SIDES - GAP_LEAST - 2.0 * AFTER_LABEL) / wide).min(1.0);
+    // the size of OPTIONS' rows; smaller when long key names would leave the panel, or when more
+    // than 8 rows a column would have a row's glyphs touch the next (mock 16: the room 8 rows have)
+    let k = ((pw - SIDES - GAP_LEAST - 2.0 * AFTER_LABEL) / wide).min(pitch / ROOM).min(1.0);
     let (labels, glyphs) = (labels.map(|w| w * k), glyphs.map(|w| w * k));
     let sum = wide * k + 2.0 * AFTER_LABEL;
     let gap = (pw - SIDES - sum).clamp(GAP_LEAST, GAP);
@@ -376,6 +424,7 @@ fn lit(columns: &[Vec<Row>; 2], keyboard: bool) -> Vec<String> {
             Glyph::Key(key) => lit.push(key.to_owned()),
             Glyph::Wheel => lit.push(MOUSE_WHEEL.to_owned()),
             Glyph::Circle(_) if !keyboard => lit.push("LS".to_owned()),
+            Glyph::RightStick | Glyph::RightClick => lit.push("RS".to_owned()),
             _ => {}
         }
     }
@@ -688,7 +737,8 @@ mod tests {
             for row in details_rows(shows.control_type, shows.keyboard) {
                 assert!(row.0 == "Aim" || all.contains(&row), "{shows:?} {row:?}");
             }
-            for label in ["Aim", "Quick Turn", "Action", "Pause", if shows.keyboard { "Inventory" } else { "Help" }] {
+            let pad_a = !shows.keyboard && shows.control_type == 0;
+            for label in ["Aim", "Quick Turn", "Action", "Pause", if shows.keyboard || pad_a { "Inventory" } else { "Help" }] {
                 assert_eq!(all.iter().filter(|row| row.0 == label).count(), 1, "{shows:?} {label}");
             }
             for label in ["Change Weapon", "Use Herb"] {
@@ -701,11 +751,29 @@ mod tests {
     fn no_column_is_too_long() {
         for shows in ALL {
             for column in rows(shows) {
-                // rows of 60 high glyphs, all at full size
-                assert!(column.len() <= 8, "{shows:?}");
+                // rows of 60 high glyphs: 8 at full size, TYPE A on the controller 9 (mock 16), at 89 %
+                let most = if !shows.keyboard && shows.control_type == 0 { 9 } else { 8 };
+                assert!(column.len() <= most, "{shows:?}");
             }
         }
-        assert!((PANEL_H - ROWS_AT - 14.0) / 8.0 >= 64.0);
+        assert!((PANEL_H - ROWS_AT - 14.0) / 8.0 >= ROOM);
+        let k = (PANEL_H - ROWS_AT - 14.0) / 9.0 / ROOM;
+        assert!((0.88..0.9).contains(&k), "{k}");
+    }
+
+    /// mock 16 2b: TYPE A on the controller, 9 rows left and 8 right, Inventory (Y) last
+    #[test]
+    fn type_a_on_the_pad_has_the_layouts_rows() {
+        let [left, right] = rows(Shows { keyboard: false, control_type: 0 });
+        let names = |column: &[Row]| column.iter().map(|row| row.0).collect::<Vec<_>>();
+        assert_eq!(left.len(), 9);
+        assert_eq!(names(&left)[3..], ["contoroller_settings_menu_04_06", "Aim", "contoroller_settings_menu_04_08", "contoroller_settings_menu_04_09", "Quick Turn", "Action"]);
+        assert_eq!(names(&right), ["Use Herb", "Grenade", "Change Weapon", "Signals", "Taunt", "Dash (Wesker)", "Pause", "Inventory"]);
+        assert_eq!(right[7].1, vec![Glyph::Key("Y")]);
+        let lit = lit(&[left, right], false);
+        for part in ["LT", "RT", "LB", "RB", "A", "B", "X", "Y", "LS", "RS", "Menu", "D-pad left", "D-pad up"] {
+            assert!(lit.iter().any(|lit| lit == part), "{part} {lit:?}");
+        }
     }
 
     /// mock 14: Inventory is the bar's, over a mission in play on the keyboard only, Back last
@@ -714,19 +782,24 @@ mod tests {
         let labels = |keyboard, inventory| actions(keyboard, inventory).into_iter().map(|(_, label)| label).collect::<Vec<_>>();
         assert_eq!(labels(true, true), ["Inventory", "Back"]);
         assert_eq!(labels(true, false), ["Back"]);
-        assert_eq!(labels(false, true), ["Back"]);
+        // the controller's: Y, w/ TYPE A's layout over a mission in play (mock 16 3)
+        assert_eq!(labels(false, true), ["Inventory", "Back"]);
+        assert_eq!(actions(false, true)[0].0, Prompt::Button("Y"));
+        assert_eq!(labels(false, false), ["Back"]);
         // the keyboard's Inventory row is where Help's was, the last on the right; no Help row there
         for shows in ALL {
             let right = &rows(shows)[1];
-            assert_eq!(right.last().unwrap().0, if shows.keyboard { "Inventory" } else { "Help" }, "{shows:?}");
-            assert!(!rows(shows).iter().flatten().any(|row| row.0 == if shows.keyboard { "Help" } else { "Inventory" }), "{shows:?}");
+            let inventory = shows.keyboard || shows.control_type == 0;
+            assert_eq!(right.last().unwrap().0, if inventory { "Inventory" } else { "Help" }, "{shows:?}");
+            assert!(!rows(shows).iter().flatten().any(|row| row.0 == if inventory { "Help" } else { "Inventory" }), "{shows:?}");
         }
         // TYPE A on the keyboard: walk while aiming in the left column, with Strafe
         let a: Vec<_> = rows(Shows { keyboard: true, control_type: 0 })[0].iter().map(|row| row.0).collect();
         assert!(a.contains(&"contoroller_settings_menu_04_07") && a.contains(&"contoroller_settings_menu_04_06"), "{a:?}");
         let turn = |keyboard, control_type| rows(Shows { keyboard, control_type })[0].iter().find(|row| row.0 == "Quick Turn").unwrap().1.clone();
         assert_eq!(turn(true, 0), vec![Glyph::Button("Circle pad down"), Glyph::Button("Circle pad down")]);
-        assert_eq!(turn(false, 0)[2], Glyph::Button("B"));
+        assert_eq!(turn(false, 0)[2], Glyph::Key("X"));
+        assert_eq!(turn(false, 3)[2], Glyph::Button("B"));
         assert_eq!(turn(true, 1)[2], Glyph::Button("B"));
     }
 
