@@ -106,7 +106,9 @@ Your saves and settings go to `%APPDATA%\REM3D`, so they stay when you delete or
 
 **[RecompLauncher](https://recomplauncher.com):** each package carries the launcher's file (`recomplauncher.json`).
 Its Easy Setup asks for your game file, runs the setup and starts the game; saves and settings then go to the
-launcher's data folder for the game (`rem3d.exe --data <folder>`).
+launcher's data folder for the game (`rem3d.exe --data <folder>`). Its game page has Graphics, Window and Resolution; each
+starts on **As set in the game**, which leaves them to RECOMP SETTINGS. Another choice wins over that page for the
+run ("Set at start" there).
 
 ## Building it yourself
 

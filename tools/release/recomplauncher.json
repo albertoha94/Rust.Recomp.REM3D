@@ -46,6 +46,122 @@
       "{data}"
     ]
   },
+  "settings": [
+    {
+      "id": "graphics",
+      "label": "Graphics",
+      "help": "Upscaled: sharper images, made by the setup with Real-ESRGAN from your copy. Original: the game's own images, as on the 3DS. Without upscaled images from the setup the game uses the original ones. As set in the game: what its OPTIONS > RECOMP SETTINGS says (Upscaled at first).",
+      "in": "args",
+      "choices": [
+        {
+          "label": "As set in the game",
+          "args": []
+        },
+        {
+          "label": "Upscaled",
+          "args": [
+            "--graphics=upscaled"
+          ]
+        },
+        {
+          "label": "Original",
+          "args": [
+            "--graphics=original"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "window",
+      "label": "Window",
+      "help": "How the game starts: filling the screen or in a window. F11 switches while you play. As set in the game: as you last left it (full screen at first).",
+      "in": "args",
+      "choices": [
+        {
+          "label": "As set in the game",
+          "args": []
+        },
+        {
+          "label": "Full screen",
+          "args": [
+            "--window=fullscreen"
+          ]
+        },
+        {
+          "label": "Windowed",
+          "args": [
+            "--window=windowed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "resolution",
+      "label": "Resolution",
+      "help": "How many times the 3DS's 400 x 240 the 3D is drawn at. Auto fits your screen (1080p: 5x); lower it if the game is slow. As set in the game: what its OPTIONS > RECOMP SETTINGS says (Auto at first).",
+      "in": "args",
+      "choices": [
+        {
+          "label": "As set in the game",
+          "args": []
+        },
+        {
+          "label": "Auto",
+          "args": [
+            "--resolution=auto"
+          ]
+        },
+        {
+          "label": "1x (original)",
+          "args": [
+            "--resolution=1"
+          ]
+        },
+        {
+          "label": "2x",
+          "args": [
+            "--resolution=2"
+          ]
+        },
+        {
+          "label": "3x",
+          "args": [
+            "--resolution=3"
+          ]
+        },
+        {
+          "label": "4x",
+          "args": [
+            "--resolution=4"
+          ]
+        },
+        {
+          "label": "5x",
+          "args": [
+            "--resolution=5"
+          ]
+        },
+        {
+          "label": "6x",
+          "args": [
+            "--resolution=6"
+          ]
+        },
+        {
+          "label": "7x",
+          "args": [
+            "--resolution=7"
+          ]
+        },
+        {
+          "label": "8x",
+          "args": [
+            "--resolution=8"
+          ]
+        }
+      ]
+    }
+  ],
   "folders": {
     "game": [
       {

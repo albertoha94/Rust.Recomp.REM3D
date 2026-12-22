@@ -679,6 +679,14 @@ per mock 1; the game's own logic still runs them.
 
 ## Releases
 
+- **RecompLauncher settings (2026-12-21, for the next release).** `tools/release/recomplauncher.json` has three
+  settings, all `"in": "args"`: Graphics (`--graphics=upscaled|original`), Window (`--window=fullscreen|windowed`),
+  Resolution (`--resolution=auto|1..8`). Each list starts with "As set in the game", which passes nothing, as in RE4
+  and RE:D: a choice passed always would pin the row as "Set at start" in RECOMP SETTINGS and keep F11 from being
+  remembered. The launcher keeps picks by index: add choices at the end, never insert or reorder. Upscaled asked for
+  without the setup's textures starts on Original (a log line; the page says why). A `config` setting writing
+  settings.toml directly would keep both in step, but the launcher's TOML writing couldn't be tested here.
+  Checked: the file against the schema; hidden runs with every choice (page shots); not with RecompLauncher itself.
 - **Upscaled textures (2026-12-21, for the next release).** The setup's last step (`setup/src/textures.rs`) makes the
   game's textures 4 times as wide and high on the player's PC, with the bundled Real-ESRGAN (`realesrgan-x4plus`).
   - What: the 617 pictures among the 1087 textures in `romfs\`; 590 go through the upscaler, 27 small ones (up to
@@ -773,8 +781,7 @@ per mock 1; the game's own logic still runs them.
     `rem3d.exe --data {data}` (zakuro's own option; the launcher's `app_folder` follows it, so settings, saves and
     `zakuro.log` all go there). Without a console the setup prints `progress <0..1> <text>`, ends a bad file with
     `wrong-input game <reason>`, never opens a dialog nor waits; `rem3d.exe --data` with no set-up game exits 1
-    instead of asking. No `settings`: `rem3d.exe` has no window or scale switch (zakuro's `--scale` is the window's,
-    full screen is the default). Checked against the schema with a small draft-07 checker (no jsonschema here).
+    instead of asking. No `settings` in 0.1.0 (they came with RECOMP SETTINGS, see above). Checked against the schema with a small draft-07 checker (no jsonschema here).
   - Notes to publish with it: only TYPE A on keyboard and mouse was tested by hand; controllers and TYPE B/C/D not.
 
 ## What stays 3DS-shaped, and why
