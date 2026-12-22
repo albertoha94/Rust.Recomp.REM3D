@@ -45,13 +45,18 @@ fn place() -> Option<PathBuf> {
     [dir.join("game"), dir.join("../../../build")].into_iter().find(|dir| dir.join(texture_set::MARKER).is_file())
 }
 
+/// the setup made a whole set (Recomp settings' GRAPHICS can't be Upscaled w/o one)
+static MADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// takes the upscaled textures into use, if they're wanted and there; the pack for the game
 pub fn start(folder: Option<&Path>, asked: Option<bool>) -> Option<PathBuf> {
     let saved = || folder.and_then(|folder| zakuro::saved_option(folder, SETTING));
-    if !asked.or_else(saved).unwrap_or(DEFAULT) {
+    let wanted = asked.or_else(saved).unwrap_or(DEFAULT);
+    let found = place().ok_or("the setup hasn't made them".to_owned()).and_then(|dir| Ok((texture_set::whole(&dir)?, dir)));
+    MADE.store(found.is_ok(), std::sync::atomic::Ordering::Relaxed);
+    if !wanted {
         return None;
     }
-    let found = place().ok_or("the setup hasn't made them".to_owned()).and_then(|dir| Ok((texture_set::whole(&dir)?, dir)));
     match found {
         Ok((set, dir)) => {
             let pack = dir.join(texture_set::FOLDER).join("pack");
@@ -63,6 +68,16 @@ pub fn start(folder: Option<&Path>, asked: Option<bool>) -> Option<PathBuf> {
             None
         }
     }
+}
+
+/// the setup made the upscaled textures (whether they're used or not)
+pub fn made() -> bool {
+    MADE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// the upscaled textures are in use in this run
+pub fn in_use() -> bool {
+    SET.get().is_some()
 }
 
 /// the upscaled picture of a texture, by its path in the romfs without .tex; none: only the game's

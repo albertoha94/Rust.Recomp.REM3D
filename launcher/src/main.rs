@@ -8,6 +8,9 @@
 //!   last time, a .cci/.3ds beside the program or in a File folder above it, or one picked once.
 //! - Its own options (widescreen, HUD) come first in the settings, Esc opens the menu.
 //! - `--graphics upscaled|original`: the textures the setup upscaled, or the game's (graphics.rs).
+//! - OPTIONS > RECOMP SETTINGS has the port's own settings (recomp.rs); `--window
+//!   fullscreen|windowed`, `--resolution auto|1-8`, `--frame-rate 30|60` and `--volume 0-100` set
+//!   them for one run.
 //! - The release (feature `dll`) holds nothing of the game: it loads the code from
 //!   game\rem3d_game.dll beside it, which rem3d-setup.exe (setup/) compiles on the player's PC.
 
@@ -16,6 +19,7 @@
 mod assets;
 mod graphics;
 mod menus;
+mod recomp;
 
 #[cfg(not(feature = "dll"))]
 use std::ffi::c_void;
@@ -45,6 +49,7 @@ const DEFAULTS: &str = r#"
 layout = "top_touch_on_demand"
 top_shape = "wide16x9"
 integer_scale = false
+resolution = 0
 
 [keys]
 a = "KeyQ"
@@ -136,6 +141,13 @@ fn main() {
             std::process::exit(2);
         }
     };
+    let outside = match recomp::outside(cli_value, |name| std::env::args().skip(1).any(|arg| arg == name), |name| std::env::var(name).ok()) {
+        Ok(outside) => outside,
+        Err(error) => {
+            eprintln!("[rem3d] {error}");
+            std::process::exit(2);
+        }
+    };
     let folder = app_folder();
     if let Some(folder) = &folder {
         bring_zakuro_saves(folder);
@@ -162,19 +174,36 @@ fn main() {
 
     // before our menus read their pictures
     let textures = graphics::start(folder.as_deref(), asked);
+    let own_menus = std::env::var_os("REM3D_OWN_MENUS").is_none_or(|value| value != "0");
+    let full_screen = recomp::start_full_screen(&outside, folder.as_deref());
+    recomp::set_start(recomp::Start {
+        window_outside: outside.window,
+        graphics_outside: asked.is_some(),
+        upscaled_made: graphics::made(),
+        upscaled_in_use: graphics::in_use(),
+        resolution_outside: outside.resolution,
+        fps_outside: outside.fps_60,
+        fps_60: recomp::start_fps_60(&outside, folder.as_deref()),
+        volume_outside: outside.volume,
+    });
 
     let frontend = zakuro::Frontend {
         name: NAME.to_owned(),
         folder,
         rom,
         defaults: Some(DEFAULTS.to_owned()),
-        // REM3D_WINDOWED=1 for testing beside other windows
-        fullscreen: std::env::var_os("REM3D_WINDOWED").is_none(),
+        // as it was left (recomp.rs); REM3D_WINDOWED=1 for testing beside other windows
+        fullscreen: full_screen,
         status_in_title: std::env::var_os("REM3D_STATUS").is_some(),
         icon: window_icon(),
         options: vec![
             option("REM3D_WIDESCREEN", "Widescreen 16:9", "A wider view of the stage. Set Top screen shape to match: 16:9 with it on, the console's with it off.", true),
-            option("REM3D_60FPS", "60 fps", "Runs the game twice as often as the console did, at the same speed.", true),
+            // on RECOMP SETTINGS w/ our menus, so not in Zakuro's settings then
+            zakuro::FrontendOption {
+                hidden: own_menus,
+                forced: outside.fps_60,
+                ..option(recomp::FPS_KEY, "60 fps", "Runs the game twice as often as the console did, at the same speed.", true)
+            },
             option("REM3D_HUD_ANCHOR", "HUD at the screen edges", "In widescreen, HUD parts at the sides move out to the edges.", true),
             option("REM3D_SINGLE_SCREEN", "Map on the top screen", "In missions, the touch screen's minimap also shows on the top screen.", true),
             // Upscaled / Original, for a screen of ours: kept, but not in Zakuro's settings
@@ -197,12 +226,19 @@ fn main() {
         // E: the game's Action (pick up, time bonus...), never a shot (overrides/keyboard.c)
         action_keys: vec![zakuro::KeyCode::KeyE],
         textures,
-        arguments: vec![graphics::OPTION.to_owned()],
+        arguments: [graphics::OPTION, recomp::WINDOW_OPTION, recomp::RESOLUTION_OPTION, recomp::FRAME_RATE_OPTION, recomp::VOLUME_OPTION].map(str::to_owned).to_vec(),
+        // RECOMP SETTINGS has the window, the resolution, the texture packs and the volume
+        own_settings: own_menus,
+        // set from outside, a switch isn't kept
+        window_key: outside.window.is_none().then(|| recomp::WINDOW_KEY.to_owned()),
+        resolution: outside.resolution,
+        volume: outside.volume.map(|volume| volume as f32 / 100.0),
+        resolution_update: Some((recomp::RESOLUTION_UPDATE.0.to_owned(), recomp::RESOLUTION_UPDATE.1)),
     };
 
     // our own menus (M7), drawn from the game's files; without them the game's own stay
     // (overrides/menus.c reads REM3D_OWN_MENUS)
-    if std::env::var_os("REM3D_OWN_MENUS").is_none_or(|value| value != "0") {
+    if own_menus {
         match menus::load() {
             Ok(assets) => {
                 // the menus under Zakuro's, and our pointer over everything (on every screen)
@@ -345,17 +381,33 @@ mod release {
 }
 
 fn option(key: &str, label: &str, hint: &str, default: bool) -> zakuro::FrontendOption {
-    zakuro::FrontendOption { key: key.to_owned(), label: label.to_owned(), hint: hint.to_owned(), default, hidden: false }
+    zakuro::FrontendOption { key: key.to_owned(), label: label.to_owned(), hint: hint.to_owned(), default, hidden: false, forced: None }
 }
 
 /// the options that take a value: zakuro's (zakuro/crates/zakuro/src/cli.rs) and ours
-const VALUE_OPTIONS: [&str; 11] =
-    [graphics::OPTION, "--renderer", "--rasterizer", "--scale", "--headless", "--recompiled", "--data", "--state-save", "--state-load", "--fast-forward", "--at"];
+const VALUE_OPTIONS: [&str; 15] = [
+    graphics::OPTION,
+    recomp::WINDOW_OPTION,
+    recomp::RESOLUTION_OPTION,
+    recomp::FRAME_RATE_OPTION,
+    recomp::VOLUME_OPTION,
+    "--renderer",
+    "--rasterizer",
+    "--scale",
+    "--headless",
+    "--recompiled",
+    "--data",
+    "--state-save",
+    "--state-load",
+    "--fast-forward",
+    "--at",
+];
 
-/// the value of an option on the command line
+/// the value of an option on the command line, `--name value` or `--name=value`
 fn cli_value(name: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    args.iter().position(|arg| arg == name).and_then(|at| args.get(at + 1).cloned())
+    let joined = args.iter().find_map(|arg| arg.strip_prefix(name).and_then(|rest| rest.strip_prefix('=')).map(str::to_owned));
+    joined.or_else(|| args.iter().position(|arg| arg == name).and_then(|at| args.get(at + 1).cloned()))
 }
 
 /// is a game named on the command line (an argument that is no option nor an option's value)

@@ -35,6 +35,7 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | The game's files read straight from disk (easy to mod) | ✅ Tested |
 | Saves and settings in `%APPDATA%\REM3D` | ✅ Tested |
 | Upscaled textures: the setup makes the game's textures and menu pictures 4 times as wide and high, on your PC, from your copy; `--graphics original` turns them off | ✅ Tested |
+| RECOMP SETTINGS (OPTIONS, from the title and the pause): window, upscaled or original graphics, resolution (Auto fits your screen), 30 or 60 fps, overall volume | ✅ Tested |
 
 ### Menus
 
@@ -95,7 +96,9 @@ The upscaled textures come with the setup too: if the game starts without them, 
 `rem3d-setup.exe --force` makes everything again.
 
 **Upscaled or original textures:** the game uses the upscaled ones when the setup has made them. To see the game's
-own, start it with `rem3d.exe --graphics original`. A texture pack of your own (zakuro's `mods` folder) works with
+own, choose **OPTIONS > RECOMP SETTINGS > GRAPHICS: ORIGINAL** (or start it with `rem3d.exe --graphics original`).
+The other start options, `--window fullscreen|windowed`, `--resolution auto|1-8`, `--frame-rate 30|60` and
+`--volume 0-100`, win over that page for one run (it shows them as "Set at start"). A texture pack of your own (zakuro's `mods` folder) works with
 both, and wins where it has a texture.
 
 Your saves and settings go to `%APPDATA%\REM3D`, so they stay when you delete or replace the release folder. The
@@ -179,9 +182,9 @@ powershell -ExecutionPolicy Bypass -File build.ps1 -Textures -RealEsrgan "<its f
 .\launcher\target\release\rem3d.exe
 ```
 
-It finds the dump in `File` by itself (or asks once). **F2** opens zakuro's menu; choose **Settings** there. The
-port's own options come first (widescreen, 60 fps, HUD at the edges, map on the top screen) and take
-effect the next time the game starts. Graphics, sound and controls are further down.
+It finds the dump in `File` by itself (or asks once). Window, graphics, resolution, frame rate and volume are in the game's
+**OPTIONS > RECOMP SETTINGS**. **F2** opens zakuro's menu; its **Settings** have the rest (widescreen, HUD at the
+edges, map on the top screen, renderer, Mute, controls).
 
 **Keep the dump and `build\romfs`** after building: the game reads both every time it runs.
 

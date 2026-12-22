@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use zakuro::egui::{self, Color32, CornerRadius, Pos2, Shape, Stroke, TextureHandle};
 use zakuro::{Bind, ExtraInput, PadButton, Scheme};
 
+use super::recomp::{self, RecompPage};
 use super::screens::Fade;
 use super::{rgba, Align, Canvas, FontTex, Mouse, Prompt, Textures, ACCENT, ACCENT_HI, BLACK, FACE, INK, PT, WHITE};
 use crate::assets::{self, Image};
@@ -30,6 +31,12 @@ const SLOT_VALUES2: usize = 16;
 const SLOT_ROW: usize = 17;
 const SLOT_PRESS: usize = 18;
 const SLOT_VOLUME: usize = 19;
+// RECOMP SETTINGS (overrides/menus.c, option_recomp): the box on our row | the game's asks for the
+// page << 8; and ours: the page is open
+const SLOT_RECOMP: usize = 81;
+const SLOT_RECOMP_OPEN: usize = 82;
+/// the list's rows: the game's four and RECOMP SETTINGS
+const LIST_ROWS: usize = 5;
 
 /// the game's pages (option_page in menus.c)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,13 +86,31 @@ pub(super) struct View {
     control: [u8; 4],
     /// auto save (1 ON), colour, BGM, SFX
     game: [u8; 4],
+    /// the list's box is on RECOMP SETTINGS (overrides/menus.c has it); the game's asks for its
+    /// page, counted
+    recomp_row: bool,
+    recomp_asks: u32,
+    /// RECOMP SETTINGS is open (ours), w/ the row the box is on
+    recomp_page: Option<recomp::Row>,
 }
 
 impl View {
     /// the page (w/ Details) and its cursor, to tell when they change
     pub(super) fn key(&self) -> (u32, u32) {
-        let cursor = if matches!(self.page, Page::List) { self.list_cursor } else { self.cursor };
+        if let Some(row) = self.recomp_page {
+            return (RECOMP_PAGE, row as u32);
+        }
+        let cursor = if matches!(self.page, Page::List) { self.list_cursor() } else { self.cursor };
         (self.page as u32 | (self.details as u32) << 8, cursor)
+    }
+
+    /// the list's row the box is on, RECOMP SETTINGS (4) too
+    fn list_cursor(&self) -> u32 {
+        if self.recomp_row {
+            4
+        } else {
+            self.list_cursor.min(3)
+        }
     }
 
     /// the game is leaving its page (3, 6, 9, C) or the options (0x10): what shows fades out
@@ -97,6 +122,7 @@ impl View {
         let state = zakuro::frontend_value(SLOT_STATE);
         let page = Page::from(state >> 16)?;
         let cursor = zakuro::frontend_value(SLOT_CURSOR);
+        let recomp = zakuro::frontend_value(SLOT_RECOMP);
         Some(View {
             state: (state & 0xFF) as u8,
             page,
@@ -106,9 +132,15 @@ impl View {
             cursor: cursor >> 8 & 0xFF,
             control: zakuro::frontend_value(SLOT_VALUES).to_le_bytes(),
             game: zakuro::frontend_value(SLOT_VALUES2).to_le_bytes(),
+            recomp_row: recomp & 1 != 0,
+            recomp_asks: recomp >> 8,
+            recomp_page: None,
         })
     }
 }
+
+/// RECOMP SETTINGS' key among the pages (Page's are 1-5)
+const RECOMP_PAGE: u32 = 6;
 
 /// how long the options stay drawn after the game last showed them
 const STALE: Duration = Duration::from_millis(500);
@@ -297,7 +329,7 @@ pub(super) fn details_rows(control_type: u8, keyboard: bool) -> Vec<(&'static st
 pub(super) fn page_rows(page: Page) -> Vec<[f32; 4]> {
     let count = match page {
         Page::List | Page::Dialog => {
-            return (0..4).map(|i| [960.0 - LIST_W / 2.0, LIST_Y0 + i as f32 * LIST_STEP, LIST_W, LIST_H]).collect();
+            return (0..LIST_ROWS).map(|i| [960.0 - LIST_W / 2.0, LIST_Y0 + i as f32 * LIST_STEP, LIST_W, LIST_H]).collect();
         }
         Page::Control => 4,
         Page::Game | Page::Audio => 2,
@@ -390,7 +422,7 @@ pub(super) fn mouse_asks(view: &View, mouse: Mouse, drag: &mut Option<Drag>) -> 
     match view.page {
         Page::List => {
             if let Some(row) = row_at {
-                if mouse.moved && row != view.list_cursor {
+                if mouse.moved && row != view.list_cursor() {
                     asks.row = Some(row);
                 }
                 if mouse.click {
@@ -512,6 +544,10 @@ pub struct OptionsMenu {
     whole: Fade,
     /// when it last drew, to tell a new opening
     painted: Option<Instant>,
+    /// RECOMP SETTINGS while it's open, the game's asks for it last seen, and what it showed last
+    recomp: Option<RecompPage>,
+    recomp_asks: Option<u32>,
+    recomp_model: Option<recomp::Model>,
 }
 
 impl OptionsMenu {
@@ -531,6 +567,9 @@ impl OptionsMenu {
             help: super::Screens::default(),
             whole: Fade::default(),
             painted: None,
+            recomp: None,
+            recomp_asks: None,
+            recomp_model: None,
         }
     }
 
@@ -551,21 +590,30 @@ impl OptionsMenu {
 
     /// takes the mouse and draws; the view, for the caller's pointer and scheme bookkeeping
     pub(super) fn paint(&mut self, ctx: &egui::Context, canvas: &Canvas, textures: &Textures, now: Instant, mouse: Mouse, scheme: Scheme) -> Option<View> {
-        let view = View::read()?;
+        let mut view = View::read()?;
         if self.painted.is_none_or(|at| now - at > OPENED_AGAIN) {
             // opened again: in from nothing
             self.whole = Fade::default();
             self.screens = super::Screens::default();
             self.help = super::Screens::default();
+            // (RECOMP SETTINGS stays through a hitch: the game says when it's gone)
         }
         self.painted = Some(now);
+        self.recomp_update(&view, now, mouse);
+        view.recomp_page = self.recomp.as_ref().map(|page| page.row);
         self.whole.set(now, view.state != 0x10);
         // the page on screen (the list stays under the dialog), faded in and out w/ the game's
         // leaving states (screens.rs); leaving the options fades all of it out
         let page = if view.page == Page::Dialog { Page::List } else { view.page };
-        self.screens.show(now, page as u32, view, view.leaving());
-        self.help.show(now, help_key(&view), help_label(&view), view.leaving());
-        if view.idle && self.screens.active().is_some() {
+        let key = if view.recomp_page.is_some() { RECOMP_PAGE } else { page as u32 };
+        self.screens.show(now, key, view, view.leaving());
+        let model = self.recomp_model.get_or_insert_with(recomp::Model::read);
+        let help = match view.recomp_page {
+            Some(row) => recomp::help(model, row, scheme),
+            None => help_label(&view),
+        };
+        self.help.show(now, help_key(&view), help, view.leaving());
+        if view.idle && self.screens.active().is_some() && self.recomp.is_none() {
             let asks = mouse_asks(&view, mouse, &mut self.drag);
             send(view.page, asks);
         } else {
@@ -597,9 +645,16 @@ impl OptionsMenu {
         under.fill(0.0, 118.0, 1920.0, PT, rgba(ACCENT, 0.55));
         under.fill(0.0, HELP_Y, 1920.0, HELP_H, rgba(BLACK, 0.82));
         // the pages, the one going under the one coming
+        let model = self.recomp_model.clone().unwrap_or_else(recomp::Model::read);
         for &(shown, opacity) in &layers {
+            let faded = canvas.faded(opacity * total);
+            if shown.recomp_page.is_some() {
+                let dragged = self.recomp.as_ref().and_then(RecompPage::dragged);
+                recomp::draw(&faded, textures, &model, shown.recomp_page, dragged);
+                continue;
+            }
             let drag = if shown == view { self.drag } else { None };
-            draw_page(&canvas.faded(opacity * total), textures, own, texts, &shown, drag, mouse, scheme);
+            draw_page(&faded, textures, own, texts, &shown, drag, mouse, scheme);
         }
         // the help line, crossfading w/ its page and w/ Details
         for (label, opacity) in self.help.layers(now) {
@@ -622,10 +677,44 @@ impl OptionsMenu {
         }
         // the actions bar, over the dialog's dim
         for &(shown, opacity) in &layers {
-            canvas.faded(opacity * total).actions(textures, &actions(&shown, scheme));
+            let bar = match shown.recomp_page {
+                Some(row) => recomp::actions(row, scheme),
+                None => actions(&shown, scheme),
+            };
+            canvas.faded(opacity * total).actions(textures, &bar);
         }
         self.last = Some(view);
         Some(view)
+    }
+
+    /// RECOMP SETTINGS: opened by the game's ask (A on its row, a click), run while open, closed
+    /// by Back, or by the options moving on (never w/o the box on its row)
+    fn recomp_update(&mut self, view: &View, now: Instant, mouse: Mouse) {
+        let asked = self.recomp_asks.is_some_and(|seen| seen != view.recomp_asks);
+        self.recomp_asks = Some(view.recomp_asks);
+        let list = view.page == Page::List && view.recomp_row && !view.leaving();
+        if !list {
+            self.recomp = None;
+        } else if asked && self.recomp.is_none() {
+            // the press that opened it isn't for the page
+            zakuro::take_menu_presses();
+            self.recomp = Some(RecompPage::new());
+        }
+        let mut model = recomp::Model::read();
+        if let Some(page) = self.recomp.as_mut().filter(|_| view.idle) {
+            let out = page.step(now, &model, zakuro::take_menu_presses(), zakuro::menu_held(), mouse);
+            for change in &out.changes {
+                zakuro::change_setting(change.clone());
+            }
+            super::play(out.sounds);
+            // drawn as it will be, zakuro makes the changes at the next frame
+            model = model.with(&out.changes);
+            if out.close {
+                self.recomp = None;
+            }
+        }
+        self.recomp_model = Some(model);
+        zakuro::set_frontend_value(SLOT_RECOMP_OPEN, self.recomp.is_some() as u32);
     }
 }
 
@@ -644,10 +733,11 @@ fn draw_page(canvas: &Canvas, textures: &Textures, own: &OptionTextures, texts: 
     let rows = page_rows(page);
     match page {
         Page::List => {
-            let cursor = (view.list_cursor as usize).min(3);
+            // the dialog is over DEFAULT
+            let cursor = if view.page == Page::List { view.list_cursor() as usize } else { (view.list_cursor as usize).min(3) };
             let [x, y, w, h] = rows[cursor];
             canvas.hilite(&textures.atlas, x, y, w, h);
-            for (label, &[_, y, _, h]) in ["contoroller_settings", "game_setting", "audio_setting", "default"].iter().zip(&rows) {
+            for (label, &[_, y, _, h]) in ["contoroller_settings", "game_setting", "audio_setting", "default", recomp::TITLE].iter().zip(&rows) {
                 canvas.entry(&textures.opt, text(label), y, h);
             }
             if view.page == Page::List {
@@ -692,6 +782,7 @@ fn help_label(view: &View) -> &'static str {
     let page = if view.page == Page::Dialog { Page::List } else { view.page };
     let cursor = view.cursor.min(3);
     match page {
+        Page::List if view.recomp_row && view.page == Page::List => recomp::ENTRY_HELP,
         Page::List => ["contoroller_settings_txt_01", "game_setting_txt_01", "audio_setting_txt_01", "default_txt_01"][view.list_cursor.min(3) as usize],
         Page::Control if view.details => ["contoroller_settings_menu_04_type_a", "contoroller_settings_menu_04_type_b", "contoroller_settings_menu_04_type_c", "contoroller_settings_menu_04_type_d"][view.control[3].min(3) as usize],
         Page::Control => ["contoroller_settings_menu_04_txt_01", "contoroller_settings_menu_01_txt_01", "contoroller_settings_menu_02_txt_01", "contoroller_settings_menu_03_txt_01"][cursor as usize],
@@ -705,6 +796,9 @@ fn help_label(view: &View) -> &'static str {
 /// what the help line crossfades on: a page change or Details opening / closing (a row's help
 /// just changes, as the row does)
 fn help_key(view: &View) -> u32 {
+    if view.recomp_page.is_some() {
+        return RECOMP_PAGE;
+    }
     let page = if view.page == Page::Dialog { Page::List } else { view.page };
     page as u32 | ((page == Page::Control && view.details) as u32) << 8
 }
@@ -1031,7 +1125,7 @@ mod tests {
     use super::*;
 
     fn view(page: Page) -> View {
-        View { state: 2, page, idle: true, details: false, list_cursor: 0, cursor: 0, control: [1, 0, 2, 0], game: [1, 0, 20, 20] }
+        View { state: 2, page, idle: true, details: false, list_cursor: 0, cursor: 0, control: [1, 0, 2, 0], game: [1, 0, 20, 20], recomp_row: false, recomp_asks: 0, recomp_page: None }
     }
 
     fn at(x: f32, y: f32) -> Mouse {

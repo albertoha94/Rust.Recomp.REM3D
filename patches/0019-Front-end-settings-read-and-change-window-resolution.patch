@@ -1,0 +1,527 @@
+From 552b838fbb432ec0f1fd74a5df0c37a85fa7dc41 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Mon, 21 Dec 2026 18:22:44 -0600
+Subject: [PATCH] Front-end settings: read and change window, resolution,
+ volume and options
+
+front_settings()/change_setting() for a front end's own settings page;
+full screen remembered under the front end's key and kept in sync with
+F11; resolution 0 = Auto (screen height / 240); old default 3 moves to
+Auto once; --name=value arguments; F2 hides what the front end shows;
+a background run's full screen in name only, for tests.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro/src/cli.rs      |   2 +
+ crates/zakuro/src/lib.rs      | 207 +++++++++++++++++++++++++++++++++-
+ crates/zakuro/src/menus.rs    |  36 ++++--
+ crates/zakuro/src/settings.rs |  39 ++++++-
+ 4 files changed, 269 insertions(+), 15 deletions(-)
+
+diff --git a/crates/zakuro/src/cli.rs b/crates/zakuro/src/cli.rs
+index e123b5d..45bbfd0 100644
+--- a/crates/zakuro/src/cli.rs
++++ b/crates/zakuro/src/cli.rs
+@@ -173,6 +173,8 @@ pub fn parse() -> Result<Options, String> {
+             other if crate::frontend().is_some_and(|frontend| frontend.arguments.iter().any(|name| name == other)) => {
+                 args.next().ok_or_else(|| format!("{other} needs a value"))?;
+             }
++            // --name=value, the front end's too
++            other if other.split_once('=').is_some_and(|(name, _)| crate::frontend().is_some_and(|frontend| frontend.arguments.iter().any(|own| own == name))) => {}
+             other if other.starts_with('-') => {
+                 return Err(format!("unknown option '{other}'"));
+             }
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index a53cc08..9076918 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -128,7 +128,22 @@ pub struct Frontend {
+     /// (Config::own_textures)
+     pub textures: Option<PathBuf>,
+     /// options of its own on the command line that take a value, which it reads itself
++    /// (`--name value` or `--name=value`)
+     pub arguments: Vec<String>,
++    /// it has a page of its own for the window, the 3D's resolution, the texture packs and the
++    /// volume (front_settings, change_setting): Zakuro's settings leave those rows out
++    pub own_settings: bool,
++    /// the key of settings.toml's [frontend] that keeps full screen (true) or a window: every
++    /// switch (F11, the menu's Fullscreen, change_setting) is saved there, for the front end to
++    /// start the same way next time; none, nothing is kept
++    pub window_key: Option<String>,
++    /// the resolution (0 Auto) and the volume (0 to 1) set from outside for this run, over the
++    /// settings and never saved
++    pub resolution: Option<u32>,
++    pub volume: Option<f32>,
++    /// (a name, made once like a key update, and the old default): a resolution still on that
++    /// old default becomes Auto (0), for a front end whose default Auto now is
++    pub resolution_update: Option<(String, u32)>,
+ }
+ 
+ /// bindings a front end moved: a name (made once, kept in settings.toml's key_updates) and
+@@ -157,6 +172,9 @@ pub struct FrontendOption {
+     /// kept and handed over like the others, but not shown in the settings: the front end has a
+     /// place of its own for it
+     pub hidden: bool,
++    /// set from outside for this run (the command line, say): handed over in place of the saved
++    /// one, which stays
++    pub forced: Option<bool>,
+ }
+ 
+ /// one of a front end's options as saved in its folder's settings.toml, none while it isn't there,
+@@ -188,7 +206,7 @@ fn app_name() -> &'static str {
+ fn export_frontend_options(settings: &Settings) {
+     let Some(frontend) = frontend() else { return };
+     for option in &frontend.options {
+-        let on = settings.frontend.get(&option.key).copied().unwrap_or(option.default);
++        let on = option.forced.unwrap_or_else(|| settings.frontend.get(&option.key).copied().unwrap_or(option.default));
+         std::env::set_var(&option.key, if on { "1" } else { "0" });
+     }
+ }
+@@ -209,12 +227,15 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+             std::process::exit(2);
+         }
+     };
++    // a background run's full screen, which it only pretends (see toggle_fullscreen)
++    let mut background_full = false;
+     if let Some(frontend) = frontend() {
+         if options.rom.is_none() {
+             options.rom = frontend.rom.as_ref().map(|rom| rom.display().to_string());
+         }
+         options.fullscreen |= frontend.fullscreen;
+         if frontend.background {
++            background_full = options.fullscreen;
+             options.fullscreen = false;
+             options.mute = true;
+             options.at = Some((-32000, -32000));
+@@ -313,6 +334,8 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         wireless_reboot: None,
+         maximized_before_full_screen: false,
+         resize_after_full_screen: false,
++        monitor_height: 1080,
++        background_full,
+     };
+ 
+     if let Some(frames) = app.options.headless {
+@@ -664,6 +687,10 @@ struct App {
+     /// the layout or the scale changed while the window was full screen, which kept its size,
+     /// so leaving full screen fits the window to them
+     resize_after_full_screen: bool,
++    /// the height of the screen the window is on, in pixels, for the resolution's Auto
++    monitor_height: u32,
++    /// a background run is full screen only in name: the window stays off the screens
++    background_full: bool,
+ }
+ 
+ /// how long each step of the loop took, its mean and its longest
+@@ -764,6 +791,7 @@ impl ApplicationHandler for App {
+                 self.gui = Some(Gui::new(&window));
+                 self.window = Some(window);
+                 self.backend = Some(backend);
++                self.note_monitor();
+                 if self.options.fullscreen {
+                     self.toggle_fullscreen();
+                 }
+@@ -814,7 +842,9 @@ impl ApplicationHandler for App {
+                 if let Some(backend) = &mut self.backend {
+                     backend.resize(size.width, size.height);
+                 }
++                self.note_monitor();
+             }
++            WindowEvent::Moved(_) => self.note_monitor(),
+             WindowEvent::KeyboardInput { event, .. } => {
+                 if event.state == ElementState::Pressed {
+                     set_input_scheme(Scheme::Keyboard);
+@@ -891,7 +921,7 @@ impl App {
+                 .iter()
+                 .filter_map(|(id, names)| Some((u64::from_str_radix(id, 16).ok()?, names.clone())))
+                 .collect(),
+-            resolution: settings.resolution,
++            resolution: self.start_resolution(settings),
+             device: self.backend.as_ref().and_then(Backend::shared_device),
+             username: self.nickname(),
+             console_id: settings.console_id,
+@@ -1417,9 +1447,102 @@ impl App {
+         self.keyboard.tilt(tilt);
+     }
+ 
++    /// the 3D's resolution a game starts w/: set from outside, else the settings'; Auto (0) fits
++    /// the screen the window is on
++    fn start_resolution(&self, settings: &Settings) -> u32 {
++        let chosen = frontend().and_then(|frontend| frontend.resolution).unwrap_or(settings.resolution);
++        let resolution = if chosen == 0 { auto_resolution(self.monitor_height) } else { chosen.clamp(1, 8) };
++        STARTED_RESOLUTION.store(resolution, std::sync::atomic::Ordering::Relaxed);
++        resolution
++    }
++
++    /// the screen the window is on, for Auto
++    fn note_monitor(&mut self) {
++        let Some(window) = &self.window else { return };
++        if let Some(monitor) = window.current_monitor().or_else(|| window.primary_monitor()) {
++            self.monitor_height = monitor.size().height.max(1);
++        }
++    }
++
++    /// what a front end's own settings page shows (front_settings)
++    fn publish_front_settings(&self) {
++        let resolution = self
++            .program_id()
++            .and_then(|id| self.settings.per_game.get(&settings::game_key(id)))
++            .and_then(|own| own.resolution)
++            .unwrap_or(self.settings.resolution);
++        let view = FrontSettings {
++            full_screen: self.full_screen(),
++            resolution,
++            started_resolution: STARTED_RESOLUTION.load(std::sync::atomic::Ordering::Relaxed),
++            auto_resolution: auto_resolution(self.monitor_height),
++            volume: self.settings.volume,
++            options: self.settings.frontend.clone(),
++            save_failed: settings::save_failed(),
++        };
++        *FRONT_SETTINGS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(view);
++    }
++
++    /// makes the changes a front end's own page asked for (change_setting), saved at once
++    fn take_front_changes(&mut self) {
++        let changes = std::mem::take(&mut *FRONT_CHANGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
++        if changes.is_empty() {
++            return;
++        }
++        let mut save = false;
++        for change in changes {
++            match change {
++                Change::FullScreen(full) => {
++                    if self.window.is_some() && self.full_screen() != full {
++                        self.toggle_fullscreen();
++                    }
++                }
++                Change::Resolution(resolution) => {
++                    self.settings.resolution = resolution.min(8);
++                    // one value for the game: a resolution of its own would win over it unseen
++                    if let Some(own) = self.program_id().and_then(|id| self.settings.per_game.get_mut(&settings::game_key(id))) {
++                        own.resolution = None;
++                    }
++                    save = true;
++                }
++                Change::Volume(volume) => {
++                    self.settings.volume = volume.clamp(0.0, 1.0);
++                    save = true;
++                }
++                Change::Option(key, on) => {
++                    self.settings.frontend.insert(key, on);
++                    save = true;
++                }
++            }
++        }
++        if save {
++            self.apply_settings();
++        }
++    }
++
++    /// full screen now (a background run's pretended one)
++    fn full_screen(&self) -> bool {
++        if frontend().is_some_and(|frontend| frontend.background) {
++            return self.background_full;
++        }
++        self.window.as_ref().is_some_and(|window| window.fullscreen().is_some())
++    }
++
+     fn toggle_fullscreen(&mut self) {
++        let full = self.full_screen();
++        // kept for the front end's next start
++        if let Some(key) = frontend().and_then(|frontend| frontend.window_key.clone()) {
++            self.settings.frontend.insert(key, !full);
++            self.settings.save();
++        }
++        // a background run's window never comes on a screen: it switches in name only, so a
++        // test can follow the switch and what's kept
++        if frontend().is_some_and(|frontend| frontend.background) {
++            self.background_full = !full;
++            log::info!("full screen {} (a background run's, in name only)", if full { "off" } else { "on" });
++            return;
++        }
+         if let Some(window) = &self.window {
+-            let full = window.fullscreen().is_some();
+             if !full {
+                 self.maximized_before_full_screen = window.is_maximized();
+                 self.resize_after_full_screen = false;
+@@ -1435,7 +1558,9 @@ impl App {
+ 
+     fn apply_volume(&self) {
+         if let Some(audio) = &self.audio {
+-            audio.set_volume(if self.settings.mute { 0.0 } else { self.settings.volume });
++            // one set from outside wins, for this run
++            let volume = frontend().and_then(|frontend| frontend.volume).unwrap_or(self.settings.volume);
++            audio.set_volume(if self.settings.mute { 0.0 } else { volume });
+         }
+     }
+ 
+@@ -1824,6 +1949,8 @@ impl App {
+         self.library.poll();
+         self.poll_jobs();
+         self.poll_gamepads();
++        self.take_front_changes();
++        self.publish_front_settings();
+         // a room that went away takes the game's local wireless w/ it
+         if self.room.as_ref().is_some_and(|room| !room.open()) {
+             self.leave_room();
+@@ -1955,6 +2082,11 @@ impl App {
+                 if self.help_key(key, pressed, false) {
+                     continue;
+                 }
++                // full screen, as a real F11 (a background run's in name only)
++                if key == KeyCode::F11 {
++                    self.toggle_fullscreen();
++                    continue;
++                }
+             }
+             self.keyboard.key(winit::keyboard::PhysicalKey::Code(key), pressed);
+             if pressed {
+@@ -2075,6 +2207,7 @@ impl App {
+             let pressed = held & !self.held_before;
+             self.held_before = held;
+             MENU_PRESSES.fetch_or(pressed.bits(), std::sync::atomic::Ordering::Relaxed);
++            MENU_HELD.store(held.bits(), std::sync::atomic::Ordering::Relaxed);
+         }
+         game.frame += 1;
+         if let Some(recorder) = &mut game.recorder {
+@@ -2751,6 +2884,57 @@ pub extern "C" fn zakuro_extras(on: i32) -> u32 {
+ 
+ static QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+ 
++/// the settings a front end's own page shows (Frontend::own_settings), as they are now
++#[derive(Debug, Clone, PartialEq, Default)]
++pub struct FrontSettings {
++    /// the window is full screen now
++    pub full_screen: bool,
++    /// the 3D's resolution chosen for the game, 0 Auto; the one it started w/, Auto worked out;
++    /// what Auto is on the screen the window is on now
++    pub resolution: u32,
++    pub started_resolution: u32,
++    pub auto_resolution: u32,
++    /// 0 to 1
++    pub volume: f32,
++    /// the front end's options as saved (Frontend::options, window_key)
++    pub options: std::collections::BTreeMap<String, bool>,
++    /// the last time the settings were saved, they couldn't be
++    pub save_failed: bool,
++}
++
++/// a change a front end's own page makes, saved at once (the window's only w/ a window_key)
++#[derive(Debug, Clone, PartialEq)]
++pub enum Change {
++    /// full screen now, or a window
++    FullScreen(bool),
++    /// the 3D's resolution from the next start, 0 Auto
++    Resolution(u32),
++    /// 0 to 1, at once
++    Volume(f32),
++    /// one of the front end's options (Frontend::options), from the next start
++    Option(String, bool),
++}
++
++static FRONT_SETTINGS: std::sync::Mutex<Option<FrontSettings>> = std::sync::Mutex::new(None);
++static FRONT_CHANGES: std::sync::Mutex<Vec<Change>> = std::sync::Mutex::new(Vec::new());
++static STARTED_RESOLUTION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
++/// the settings as the last frame had them, none before the first
++pub fn front_settings() -> Option<FrontSettings> {
++    FRONT_SETTINGS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
++}
++
++/// asks for a change, made at the next frame
++pub fn change_setting(change: Change) {
++    FRONT_CHANGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(change);
++}
++
++/// the resolution Auto picks for a screen this many pixels high: the console's 240 lines
++/// scaled to at least its height, at most 8 times
++pub fn auto_resolution(height: u32) -> u32 {
++    height.div_ceil(240).clamp(1, 8)
++}
++
+ /// quits as zakuro's own Quit does, at the next frame
+ pub fn quit() {
+     QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
+@@ -2781,8 +2965,20 @@ pub struct MenuPresses {
+ 
+ /// the console's buttons pressed since the last call, for a front end's own dialog
+ pub fn take_menu_presses() -> MenuPresses {
++    menu_buttons(MENU_PRESSES.swap(0, std::sync::atomic::Ordering::Relaxed))
++}
++
++/// the console's buttons held at the last frame, as MENU_PRESSES counts them
++static MENU_HELD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
++/// the console's buttons held now, as take_menu_presses has them (for a front end's held repeats)
++pub fn menu_held() -> MenuPresses {
++    menu_buttons(MENU_HELD.load(std::sync::atomic::Ordering::Relaxed))
++}
++
++fn menu_buttons(bits: u32) -> MenuPresses {
+     use zakuro_core::services::hid::PadState;
+-    let bits = PadState::from_bits_truncate(MENU_PRESSES.swap(0, std::sync::atomic::Ordering::Relaxed));
++    let bits = PadState::from_bits_truncate(bits);
+     MenuPresses {
+         a: bits.contains(PadState::A),
+         b: bits.contains(PadState::B),
+@@ -3091,6 +3287,7 @@ fn script_key(name: &str) -> Option<winit::keyboard::KeyCode> {
+         "left" => KeyCode::ArrowLeft,
+         "right" => KeyCode::ArrowRight,
+         "f2" => KeyCode::F2,
++        "f11" => KeyCode::F11,
+         letter if letter.len() == 1 => match letter.as_bytes()[0] {
+             b'a' => KeyCode::KeyA, b'b' => KeyCode::KeyB, b'c' => KeyCode::KeyC, b'd' => KeyCode::KeyD,
+             b'e' => KeyCode::KeyE, b'f' => KeyCode::KeyF, b'g' => KeyCode::KeyG, b'h' => KeyCode::KeyH,
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index a869102..b5a98e1 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -729,10 +729,13 @@ impl Menus {
+                         ui.selectable_value(&mut settings.renderer, Renderer::OpenGl, "OpenGL");
+                     });
+                 rasterizer(ui, &mut settings.hardware_rasterizer);
+-                ui.add_enabled_ui(settings.hardware_rasterizer, |ui| {
+-                    resolution(ui, &mut settings.resolution);
+-                    texture_packs(ui, &mut settings.texture_packs);
+-                });
++                // a front end w/ a page of its own has these there
++                if !own_settings() {
++                    ui.add_enabled_ui(settings.hardware_rasterizer, |ui| {
++                        resolution(ui, &mut settings.resolution);
++                        texture_packs(ui, &mut settings.texture_packs);
++                    });
++                }
+                 let interpolates = settings.hardware_rasterizer && settings.renderer == Renderer::Vulkan;
+                 ui.add_enabled_ui(interpolates, |ui| interpolation(ui, &mut settings.frame_interpolation));
+                 window_scale(ui, &mut settings.scale);
+@@ -786,7 +789,9 @@ impl Menus {
+ 
+                 ui.separator();
+                 ui.heading("Sound");
+-                ui.add(egui::Slider::new(&mut settings.volume, 0.0..=1.0).text("Volume").show_value(false));
++                if !own_settings() {
++                    ui.add(egui::Slider::new(&mut settings.volume, 0.0..=1.0).text("Volume").show_value(false));
++                }
+                 ui.checkbox(&mut settings.mute, "Mute");
+ 
+                 ui.separator();
+@@ -887,8 +892,10 @@ impl Menus {
+                 ui.separator();
+                 ui.heading("Graphics");
+                 own(ui, &mut game.hardware_rasterizer, &general.hardware_rasterizer, rasterizer);
+-                own(ui, &mut game.resolution, &general.resolution, resolution);
+-                own(ui, &mut game.texture_packs, &general.texture_packs, texture_packs);
++                if !own_settings() {
++                    own(ui, &mut game.resolution, &general.resolution, resolution);
++                    own(ui, &mut game.texture_packs, &general.texture_packs, texture_packs);
++                }
+                 own(ui, &mut game.frame_interpolation, &general.frame_interpolation, interpolation);
+                 own(ui, &mut game.scale, &general.scale, window_scale);
+                 own(ui, &mut game.layout, &general.layout, screens);
+@@ -903,7 +910,12 @@ impl Menus {
+                 own(ui, &mut game.language, &general.language, language);
+                 own(ui, &mut game.recompiled, &general.recompiled, code);
+                 ui.separator();
+-                ui.label(RichText::new("Where the 3D is drawn, its resolution, the texture packs, the language and what runs the code change the next time the game starts, or with Reset.").weak());
++                let later = if own_settings() {
++                    "Where the 3D is drawn, the language and what runs the code change the next time the game starts, or with Reset."
++                } else {
++                    "Where the 3D is drawn, its resolution, the texture packs, the language and what runs the code change the next time the game starts, or with Reset."
++                };
++                ui.label(RichText::new(later).weak());
+                 if ui.add_enabled(game != GameSettings::default(), egui::Button::new("Follow the general settings in everything")).clicked() {
+                     game = GameSettings::default();
+                 }
+@@ -1033,12 +1045,18 @@ fn own<T: Clone>(ui: &mut egui::Ui, own: &mut Option<T>, general: &T, row: impl
+     });
+ }
+ 
++/// the front end has a page of its own for the resolution, the texture packs and the volume
++fn own_settings() -> bool {
++    crate::frontend().is_some_and(|frontend| frontend.own_settings)
++}
++
+ fn rasterizer(ui: &mut egui::Ui, value: &mut bool) {
+     ui.checkbox(value, "Draw the 3D on the GPU");
+ }
+ 
+ fn resolution(ui: &mut egui::Ui, value: &mut u32) {
+-    ui.add(egui::Slider::new(value, 1..=8).text("Resolution").suffix("x"))
++    // 0 is Auto, a front end's (Frontend::own_settings)
++    ui.add(egui::Slider::new(value, 0..=8).text("Resolution").custom_formatter(|value, _| if value < 0.5 { "Auto".to_owned() } else { format!("{value:.0}x") }))
+         .on_hover_text("How many times the console's resolution the 3D is drawn at. Past what the window shows, the extra pixels smooth the edges, at a cost to the GPU that grows fast.");
+ }
+ 
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index b330241..130f09d 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -792,7 +792,21 @@ impl Settings {
+     /// it's still on its old one; whether it did anything
+     fn update_keys(&mut self) -> bool {
+         let updates = crate::frontend().map(|frontend| frontend.key_updates.clone()).unwrap_or_default();
+-        self.apply_key_updates(&updates)
++        let keys = self.apply_key_updates(&updates);
++        let resolution = crate::frontend().and_then(|frontend| frontend.resolution_update.clone());
++        keys | resolution.is_some_and(|(name, old)| self.apply_resolution_update(&name, old))
++    }
++
++    /// a resolution still on the old default becomes Auto (0), once; whether it did anything
++    pub(crate) fn apply_resolution_update(&mut self, name: &str, old: u32) -> bool {
++        if self.key_updates.iter().any(|done| done == name) {
++            return false;
++        }
++        if self.resolution == old {
++            self.resolution = 0;
++        }
++        self.key_updates.push(name.to_owned());
++        true
+     }
+ 
+     pub(crate) fn apply_key_updates(&mut self, updates: &[crate::KeyUpdate]) -> bool {
+@@ -851,12 +865,20 @@ impl Settings {
+         let written = toml::to_string_pretty(self)
+             .map_err(|error| error.to_string())
+             .and_then(|text| write(&path, &text).map_err(|error| error.to_string()));
++        SAVE_FAILED.store(written.is_err(), std::sync::atomic::Ordering::Relaxed);
+         if let Err(error) = written {
+             log::warn!("could not save the settings to {}, {error}", path.display());
+         }
+     }
+ }
+ 
++static SAVE_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// the last save failed
++pub fn save_failed() -> bool {
++    SAVE_FAILED.load(std::sync::atomic::Ordering::Relaxed)
++}
++
+ fn write(path: &Path, text: &str) -> std::io::Result<()> {
+     if let Some(dir) = path.parent() {
+         std::fs::create_dir_all(dir)?;
+@@ -944,6 +966,21 @@ mod tests {
+         assert_eq!((swapped.keys.c_up, swapped.keys.x), (Bind::Key(KeyCode::KeyY), Bind::Key(KeyCode::KeyT)));
+     }
+ 
++    #[test]
++    fn the_resolution_moves_to_auto_once_and_only_from_the_old_default() {
++        let mut settings = Settings { resolution: 3, ..Settings::default() };
++        assert!(settings.apply_resolution_update("auto", 3));
++        assert_eq!(settings.resolution, 0);
++        // chosen again later, it stays
++        settings.resolution = 3;
++        assert!(!settings.apply_resolution_update("auto", 3));
++        assert_eq!(settings.resolution, 3);
++        let mut chosen = Settings { resolution: 5, ..Settings::default() };
++        assert!(chosen.apply_resolution_update("auto", 3));
++        assert_eq!(chosen.resolution, 5);
++        assert_eq!([480, 720, 1080, 1200, 1440, 2160, 4320].map(crate::auto_resolution), [2, 3, 5, 5, 6, 8, 8]);
++    }
++
+     #[test]
+     fn a_value_this_build_does_not_know_keeps_the_others() {
+         let settings: Settings = toml::from_str("show_fps = true\nlayout = \"three_screens\"\nfilter = \"crt\"\n").unwrap();
+-- 
+2.35.1.windows.2
+

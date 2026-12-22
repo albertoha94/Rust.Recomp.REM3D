@@ -326,7 +326,7 @@ enum { SLOT_MOUSE_ROW = 8, SLOT_MOUSE_PRESS = 9 };
 /* B asked to quit (bumped), and the launcher's quit dialog is open (nonzero) */
 enum { SLOT_QUIT_ASK = 4, SLOT_DIALOG_OPEN = 10 };
 enum { SLOT_DIALOG_SOUND = 11 };
-enum { DIALOG_MOVE = 1, DIALOG_DECIDE = 2, DIALOG_CANCEL = 4, HELP_OPENS = 8, HELP_CLOSES = 16, INV_NO = 32 }; /* the last three: help_sound */
+enum { DIALOG_MOVE = 1, DIALOG_DECIDE = 2, DIALOG_CANCEL = 4, HELP_OPENS = 8, HELP_CLOSES = 16, INV_NO = 32, OPT_MOVE = 64 }; /* the last four: help_sound */
 #define SOUND_PTR 0x008D58ACu  /* -> what the title plays its menu sounds through */
 #define PLAY_SOUND 0x005AC1D8u /* (that, sound id, owner) */
 #define ATTRACT_HOLD 300.0f /* frames of PRESS START's 600 before the attract movie */
@@ -644,10 +644,10 @@ int help_sound_back(Context *ctx, uint32_t at) {
 }
 
 uint32_t help_sound(Context *ctx, uint32_t at) {
-    uint32_t asked = zakuro_frontend_get(SLOT_DIALOG_SOUND), ours = asked & (HELP_OPENS | HELP_CLOSES | INV_NO);
+    uint32_t asked = zakuro_frontend_get(SLOT_DIALOG_SOUND), ours = asked & (HELP_OPENS | HELP_CLOSES | INV_NO | OPT_MOVE);
     if (!ours || sound_call.at || !mem_read32(ctx, SOUND_PTR)) return 0;
     /* one a frame: the rest the next */
-    uint32_t one = ours & INV_NO ? INV_NO : ours & HELP_OPENS ? HELP_OPENS : HELP_CLOSES;
+    uint32_t one = ours & INV_NO ? INV_NO : ours & OPT_MOVE ? OPT_MOVE : ours & HELP_OPENS ? HELP_OPENS : HELP_CLOSES;
     zakuro_frontend_set(SLOT_DIALOG_SOUND, asked & ~one);
     if (one == INV_NO) {
         /* the inventory's refused pick (inventory.c): the game's sound for a refused weapon change,
@@ -655,7 +655,8 @@ uint32_t help_sound(Context *ctx, uint32_t at) {
         uint32_t owner = mem_read32(ctx, 0x008D586Cu);
         return unit_sound(ctx, at, owner ? mem_read32(ctx, owner + 0x28) : ctx->r[0], 4);
     }
-    return unit_sound(ctx, at, ctx->r[0], one == HELP_OPENS ? 8 : 3);
+    /* the options' (and RECOMP SETTINGS') move and change, the help's (and their) decide and back */
+    return unit_sound(ctx, at, ctx->r[0], one == OPT_MOVE ? 5 : one == HELP_OPENS ? 8 : 3);
 }
 
 RECOMP_OVERRIDE(0x004AD8A4) { /* uTitleMerce::vf8, its update */
@@ -711,6 +712,17 @@ enum {
     SLOT_OPT_ROW, SLOT_OPT_PRESS, SLOT_OPT_VOLUME,
 };
 enum { OPT_NONE, OPT_A, OPT_B, OPT_X, OPT_LEFT, OPT_RIGHT };
+/* RECOMP SETTINGS (approved mock 15), a fifth row of ours under DEFAULT, its page drawn and run by
+ * the launcher (launcher/src/menus/recomp.rs). The game's list has four rows and wraps (+0x2B8
+ * stepped (c +- 1) & 3, sound 5), so here a down on DEFAULT or an up on CONTROL SETTINGS goes to
+ * our row instead, and from it up to DEFAULT, down to CONTROL SETTINGS, w/ the game's move sound.
+ * While the box is on it the game takes no press but B (which leaves the options as from any
+ * row); A asks the launcher for the page (SLOT_OPT_RECOMP counts the asks up), and while the
+ * page is open (SLOT_OPT_RECOMP_OPEN, the launcher's) the game takes nothing at all.
+ * SLOT_OPT_RECOMP: the box on our row | asks << 8. A mouse's row 5 (SLOT_OPT_ROW) is our row. */
+enum { SLOT_OPT_RECOMP = 81, SLOT_OPT_RECOMP_OPEN = 82 };
+static int recomp_row;
+static uint32_t recomp_asks, recomp_unit;
 enum { PAGE_NONE, PAGE_LIST, PAGE_CONTROL, PAGE_GAME, PAGE_AUDIO, PAGE_DIALOG };
 #define PAD_X 0x1000u
 #define PAD_RIGHT_REPEAT 0x20000000u
@@ -800,6 +812,7 @@ static uint32_t option_values2(Context *ctx, uint32_t unit) {
 
 static void option_drawn(Context *ctx, uint32_t unit) {
     if (!option_hides_touch(ctx, unit) || !(mem_read8(ctx, unit + 0x2B4) & 1)) return;
+    zakuro_frontend_set(SLOT_OPT_RECOMP, (uint32_t)recomp_row | (recomp_asks & 0xFFFFFFu) << 8);
     zakuro_frontend_set(SLOT_OPT_STATE, option_state(ctx, unit));
     zakuro_frontend_set(SLOT_OPT_CURSOR, option_cursor(ctx, unit));
     zakuro_frontend_set(SLOT_OPT_VALUES, mem_read32(ctx, unit + 0x2C4));
@@ -857,6 +870,22 @@ static void option_mouse(Context *ctx, uint32_t unit) {
     uint32_t page = option_page(state);
     uint32_t cursor_at = page == PAGE_LIST ? 0x2B8u : 0x2BCu;
     uint32_t cursor = mem_read32(ctx, unit + cursor_at);
+    /* our row: the box goes there, a click opens the page */
+    if (page == PAGE_LIST && option_ask.page == PAGE_LIST && option_ask.row == 5) {
+        if (!recomp_row) zakuro_frontend_set(SLOT_DIALOG_SOUND, zakuro_frontend_get(SLOT_DIALOG_SOUND) | OPT_MOVE);
+        recomp_row = 1;
+        if (option_ask.press == OPT_A) {
+            recomp_asks++;
+            zakuro_frontend_set(SLOT_DIALOG_SOUND, zakuro_frontend_get(SLOT_DIALOG_SOUND) | HELP_OPENS);
+        }
+        option_ask.page = 0;
+        return;
+    }
+    if (page == PAGE_LIST && option_ask.page == PAGE_LIST && option_ask.row && recomp_row) {
+        /* off it: to a row the game's box is on already, w/ the sound the game would make */
+        recomp_row = 0;
+        if (cursor == option_ask.row - 1) zakuro_frontend_set(SLOT_DIALOG_SOUND, zakuro_frontend_get(SLOT_DIALOG_SOUND) | OPT_MOVE);
+    }
     /* the volume: on its row first */
     if (option_ask.volume >= 0) {
         if (page != PAGE_AUDIO) { option_ask.volume = -1; return; }
@@ -912,8 +941,55 @@ static void option_mouse(Context *ctx, uint32_t unit) {
     }
 }
 
+/* the player's presses on the list w/ our row (see SLOT_OPT_RECOMP); 1 while our page is open */
+static int option_recomp(Context *ctx, uint32_t unit) {
+    uint8_t state = mem_read8(ctx, unit + 0x2B5);
+    if (unit != recomp_unit || (state != 1 && state != 2 && state != 0x10)) {
+        /* a new options, or a page of the game's: the box is the game's */
+        recomp_unit = unit;
+        recomp_row = 0;
+    }
+    uint32_t pad = mem_read32(ctx, PAD_PTR);
+    if (state != 2 || !pad) return 0;
+    uint32_t pressed = mem_read32(ctx, pad + 0x94), repeat = mem_read32(ctx, pad + 0xA0);
+    uint32_t cursor = mem_read32(ctx, unit + 0x2B8);
+    int open = recomp_row && zakuro_frontend_get(SLOT_OPT_RECOMP_OPEN);
+    if (!recomp_row) {
+        int down = (repeat & PAD_DOWN_REPEAT) && cursor == 3, up = (repeat & PAD_UP_REPEAT) && cursor == 0;
+        if (!down && !up) return 0;
+        mem_write32(ctx, pad + 0xA0, repeat & ~(PAD_DOWN_REPEAT | PAD_UP_REPEAT));
+        mem_write32(ctx, pad + 0x94, pressed & ~(PAD_A | PAD_B));
+        recomp_row = 1;
+        zakuro_frontend_set(SLOT_DIALOG_SOUND, zakuro_frontend_get(SLOT_DIALOG_SOUND) | OPT_MOVE);
+        return 0;
+    }
+    if (!open) {
+        /* B leaves the options as from any row */
+        if (pressed & PAD_B) {
+            mem_write32(ctx, pad + 0x94, PAD_B);
+            mem_write32(ctx, pad + 0xA0, 0);
+            return 0;
+        }
+        if (repeat & PAD_UP_REPEAT) {
+            recomp_row = 0; /* the game's box is on DEFAULT still */
+            zakuro_frontend_set(SLOT_DIALOG_SOUND, zakuro_frontend_get(SLOT_DIALOG_SOUND) | OPT_MOVE);
+        } else if (repeat & PAD_DOWN_REPEAT) {
+            recomp_row = 0;
+            mem_write32(ctx, unit + 0x2B8, 0);
+            zakuro_frontend_set(SLOT_DIALOG_SOUND, zakuro_frontend_get(SLOT_DIALOG_SOUND) | OPT_MOVE);
+        } else if (pressed & PAD_A) {
+            recomp_asks++;
+            zakuro_frontend_set(SLOT_DIALOG_SOUND, zakuro_frontend_get(SLOT_DIALOG_SOUND) | HELP_OPENS);
+        }
+    }
+    /* (held, +0x8C, stays: the pad finds its presses from it, cleared they'd come again) */
+    mem_write32(ctx, pad + 0x94, 0);
+    mem_write32(ctx, pad + 0xA0, 0);
+    return open;
+}
+
 RECOMP_OVERRIDE(0x004B3A1C) { /* uOptionSubMerce::vf8, its update */
-    if (option_hides_touch(ctx, ctx->r[0])) option_mouse(ctx, ctx->r[0]);
+    if (option_hides_touch(ctx, ctx->r[0]) && !option_recomp(ctx, ctx->r[0])) option_mouse(ctx, ctx->r[0]);
     TAIL_CALL(RECOMP_ORIGINAL(0x004B3A1C));
 }
 

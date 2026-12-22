@@ -34,6 +34,7 @@ use crate::assets::{self, Font, Image};
 mod help;
 mod hub;
 mod options;
+mod recomp;
 mod screens;
 
 use screens::Screens;

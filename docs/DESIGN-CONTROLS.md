@@ -289,6 +289,7 @@ Only the changes; every other key stays.
 | MEDAL | Z / C, LB / RB page | Q / E, LB / RB page |
 | Title, hub main menu | F1 freezes | F1 / View help |
 | MISSION SELECT, CHARACTER SELECT, OPTIONS | | no change |
+| RECOMP SETTINGS (2026-12-21, OPTIONS' fifth row) | | W/S / arrows / D-pad move, A/D / Left/Right / click / wheel change, Enter / Space / A only on RESET TO DEFAULTS, Esc / B back; no pages, no wrap; F11 still switches the window |
 
 When built, update README's controls table and the roadmap (F1, Esc, MEDAL's keys) in the same change.
 

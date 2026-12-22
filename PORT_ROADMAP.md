@@ -663,6 +663,19 @@ per mock 1; the game's own logic still runs them.
   out the game goes back to the slot held before (+0x38). Grenade names follow the item sheet's
   order (green hand, blue flash), as the touch panel draws slots 4 and 5.
   Open: controller (Y, conflict to settle), "Tab Inventory" in the prompt (mock 11 a6).
+- RECOMP SETTINGS (2026-12-21, mock 15): OPTIONS' fifth row, from the title and the pause.
+  WINDOW (at once, remembered as REM3D_FULL_SCREEN; F11 and F2 Fullscreen move it too),
+  GRAPHICS (REM3D_UPSCALED), RESOLUTION (0 = Auto = ceil(screen height / 240), 1-8; players'
+  old default 3 moves to Auto once), FRAME RATE (REM3D_60FPS), OVERALL VOLUME (5 % steps), RESET.
+  Restart rows note "After a restart"; values from outside (`--window`, `--fullscreen`,
+  REM3D_WINDOWED, `--graphics`, `--resolution`, `--frame-rate`, REM3D_60FPS, `--volume`, also
+  `--name=value`) show "Set at start" and can't change there. F2 loses those copies (60 fps,
+  resolution, texture packs, Volume; Mute stays) unless REM3D_OWN_MENUS=0.
+  `overrides/menus.c` (option_recomp) adds the row past DEFAULT: the game's list (+0x2B8) wraps
+  `(c±1)&3`, so ours sits in that wrap (up from CONTROL and down from DEFAULT reach it); slots 81
+  (row, opens) and 82 (page open), sound bit 64 = sound 5. `launcher/src/menus/recomp.rs` draws
+  and runs the page; zakuro (patch 0019) gives front_settings()/change_setting(), menu_held(),
+  `--name=value`, and a background run's full screen "in name only" so hidden tests cover WINDOW.
 
 ## Releases
 
