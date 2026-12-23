@@ -1,0 +1,361 @@
+From abeca6e465fa5094d2e78aca61dc77c2e3e48e1e Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Wed, 23 Dec 2026 10:50:33 -0600
+Subject: [PATCH 23/24] Front end watched texture: where a game's picture goes,
+ left out if asked
+
+texture_watch::watch(): a texture (its size and its first bytes'
+fingerprint) and cells of it by texture coordinates. Each draw of a
+watched cell on the top screen is shaded on the CPU for where it goes
+(the upright screen, 400 x 240), its coordinates and its alpha, and
+is left out of the picture when the front end asks: all of them
+(hide), or those of single cells (hide_also, a picture in the texture
+swapped for another of it). shown(): the watched draws of the top
+screen's picture shown now (handed over at each new top picture), so a
+front end can draw its own in their place with no frame of both or
+neither. pixels(): the texture's texels, read once per copy, for a
+front end that draws parts of it itself. ZAKURO_WATCH_LOG=<file> logs
+them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro-core/src/lib.rs   |   8 ++
+ crates/zakuro-gpu/src/lib.rs    |   1 +
+ crates/zakuro-gpu/src/raster.rs |  92 ++++++++++++++++++
+ crates/zakuro-gpu/src/watch.rs  | 163 ++++++++++++++++++++++++++++++++
+ crates/zakuro/src/lib.rs        |   1 +
+ 5 files changed, 265 insertions(+)
+ create mode 100644 crates/zakuro-gpu/src/watch.rs
+
+diff --git a/crates/zakuro-core/src/lib.rs b/crates/zakuro-core/src/lib.rs
+index 1a9352e..436c646 100644
+--- a/crates/zakuro-core/src/lib.rs
++++ b/crates/zakuro-core/src/lib.rs
+@@ -140,6 +140,8 @@ struct Pacing {
+     matches: Option<zakuro_gpu::Matches>,
+     /// the screens show the in between pictures this refresh, the title's own next refresh
+     between: bool,
++    /// the top screen's picture a front end's watched draws (zakuro_gpu::watch) were last handed over at
++    watched: Option<zakuro_gpu::ScreenRef>,
+     /// refreshes that showed in between pictures so far
+     shown: u64,
+ }
+@@ -961,6 +963,12 @@ impl System {
+         if self.gpu.interpolates() {
+             self.pace();
+         }
++        // a new top screen picture: the watched draws are its own
++        let top = self.screen_ref(zakuro_common::Screen::Top, false);
++        if top.is_some() && top != self.pacing.watched {
++            self.pacing.watched = top;
++            zakuro_gpu::watch::frame_done();
++        }
+ 
+         // both LCDs finish scanning out, in that order
+         services::gsp::signal_interrupt(self, services::gsp::InterruptId::Pdc0);
+diff --git a/crates/zakuro-gpu/src/lib.rs b/crates/zakuro-gpu/src/lib.rs
+index 2b4a1e9..dab4484 100644
+--- a/crates/zakuro-gpu/src/lib.rs
++++ b/crates/zakuro-gpu/src/lib.rs
+@@ -20,6 +20,7 @@ pub mod shader;
+ pub mod state;
+ pub mod tev;
+ pub mod texture;
++pub mod watch;
+ 
+ use format::ColorFormat;
+ pub use interpolation::Matches;
+diff --git a/crates/zakuro-gpu/src/raster.rs b/crates/zakuro-gpu/src/raster.rs
+index 89ea304..47e10f5 100644
+--- a/crates/zakuro-gpu/src/raster.rs
++++ b/crates/zakuro-gpu/src/raster.rs
+@@ -2729,6 +2729,16 @@ pub fn draw<M: GpuMemory>(
+         return 0;
+     }
+ 
++    // a front end's watched texture: where it goes, and maybe nothing drawn (crate::watch)
++    if let Some(watched) = crate::watch::watched().filter(|watched| watched_texture(registers, memory, watched)) {
++        if let Some(seen) = watched_draw(registers, vertex_shader, geometry_shader, fixed_attributes, memory, resources, indexed, &watched) {
++            crate::watch::saw(seen);
++            if seen.hidden {
++                return vertex_count;
++            }
++        }
++    }
++
+     // the vertex work another thread did, when the walk ahead saw the draw as it is
+     if let Some(handed) = handed.filter(|handed| handed.holds(registers, vertex_shader, geometry_shader, fixed_attributes, memory.writes())) {
+         match handed.take() {
+@@ -2796,6 +2806,88 @@ pub fn draw<M: GpuMemory>(
+     vertex_count
+ }
+ 
++/// the first bytes of a watched texture that count for its fingerprint, enough to tell it apart
++const WATCHED_BYTES: usize = 0x4000;
++
++/// whether texture unit 0 holds a front end's watched texture (crate::watch): its size, then its
++/// first bytes' fingerprint
++fn watched_texture<M: GpuMemory>(registers: &[u32], memory: &mut M, watched: &crate::watch::Watched) -> bool {
++    if registers[REG_TEXTURE_CONFIG] & 1 == 0 {
++        return false;
++    }
++    let base = TEXTURE_UNIT_BASES[0];
++    let dimensions = registers[base + 1];
++    let (height, width) = (dimensions & 0x7FF, (dimensions >> 16) & 0x7FF);
++    if (width, height) != (watched.width, watched.height) {
++        return false;
++    }
++    let format = crate::texture::TextureFormat::from_raw(registers[base + 13]);
++    let address = memory.translate(loc_register(registers, base + 4));
++    let size = texture_bytes(format, width, height, 1).min(WATCHED_BYTES);
++    let print = match memory.slice(address, size) {
++        Some(slice) => fingerprint(slice),
++        None => {
++            let mut bytes = vec![0; size];
++            memory.read(address, &mut bytes);
++            fingerprint(&bytes)
++        }
++    };
++    crate::watch::log(|| format!("texture {width}x{height} {format:?} at {address:08X} fingerprint {print:016X}"));
++    if print != watched.fingerprint {
++        return false;
++    }
++    // its texels, for a front end that draws parts of it itself
++    if crate::watch::wants_pixels(address) {
++        let mut bytes = vec![0; texture_bytes(format, width, height, 1)];
++        memory.read(address, &mut bytes);
++        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
++        for y in 0..height {
++            for x in 0..width {
++                rgba.extend_from_slice(&crate::texture::sample_texel(&bytes, format, width, x, y));
++            }
++        }
++        crate::watch::set_pixels(address, crate::watch::Pixels { width, height, rgba });
++    }
++    true
++}
++
++/// a draw of a watched texture: shaded on the CPU, where it goes on the upright top screen, if it
++/// draws a watched cell there
++#[allow(clippy::too_many_arguments)]
++fn watched_draw<M: GpuMemory>(
++    registers: &[u32],
++    vertex_shader: &ShaderUnit,
++    geometry_shader: &ShaderUnit,
++    fixed_attributes: &[Vec4; 16],
++    memory: &mut M,
++    resources: &mut Resources,
++    indexed: bool,
++    watched: &crate::watch::Watched,
++) -> Option<crate::watch::Seen> {
++    // the top screen's buffer is 240 x 400, the upright screen's top left at its bottom right
++    let viewport = viewport(registers).filter(|&(_, _, width, height)| width.round() == 240.0 && height.round() == 400.0)?;
++    let mut scratch = resources.scratch.take().unwrap_or_default();
++    read_indices(registers, memory, &mut scratch, indexed);
++    scratch.plans.update(registers, fixed_attributes);
++    fetch(registers, memory, &mut scratch, indexed);
++    let order = indexed.then_some(&scratch.order[..]);
++    let (shaded, _) = process_vertices(registers, vertex_shader, geometry_shader, &scratch.inputs, order);
++    resources.scratch = Some(scratch);
++    let low_high = |mut range: [f32; 4], x: f32, y: f32| {
++        range = [range[0].min(x), range[1].min(y), range[2].max(x), range[3].max(y)];
++        range
++    };
++    let empty = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
++    let rect = shaded.iter().filter_map(|vertex| to_screen(vertex, viewport)).fold(empty, |rect, point| low_high(rect, 400.0 - point.y, 240.0 - point.x));
++    let uv = shaded.iter().fold(empty, |uv, vertex| low_high(uv, vertex.texcoords[0][0], vertex.texcoords[0][1]));
++    if rect[0] > rect[2] || !watched.holds(uv) {
++        return None;
++    }
++    let alpha = shaded.iter().map(|vertex| vertex.color[3]).fold(0.0, f32::max);
++    crate::watch::log(|| format!("draw {} vertices at {rect:?} uv {uv:?} alpha {alpha}{}", shaded.len(), if watched.hides(uv) { " left out" } else { "" }));
++    Some(crate::watch::Seen { rect, uv, alpha, hidden: watched.hides(uv) })
++}
++
+ /// a draw's index buffer into scratch.bytes, all of it at once, a read per index costs way more
+ fn read_indices<M: GpuMemory>(registers: &[u32], memory: &mut M, scratch: &mut Scratch, indexed: bool) {
+     if !indexed {
+diff --git a/crates/zakuro-gpu/src/watch.rs b/crates/zakuro-gpu/src/watch.rs
+new file mode 100644
+index 0000000..218b73b
+--- /dev/null
++++ b/crates/zakuro-gpu/src/watch.rs
+@@ -0,0 +1,163 @@
++//! A front end's watched texture: where the title drew parts of it on the top screen each frame
++//! and, when asked, those draws left out, so the front end can draw something of its own there (a
++//! game's button picture swapped for a key). A draw counts when texture unit 0 holds a texture of
++//! the watched size whose bytes have the watched fingerprint, and the draw's texture coordinates
++//! lie in one of the watched cells. ZAKURO_WATCH_LOG=<file> logs the textures of the watched size
++//! and the watched draws.
++
++use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
++use std::sync::{Arc, Mutex};
++
++/// one watched draw on the top screen
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Seen {
++    /// the draw's corners on the upright top screen as the title draws it, 400 x 240 (left, top,
++    /// right, bottom)
++    pub rect: [f32; 4],
++    /// its texture coordinates' range, set 0 (u, v low, u, v high)
++    pub uv: [f32; 4],
++    /// the vertices' colour alpha, the highest, 0-1
++    pub alpha: f32,
++    /// left out of the picture
++    pub hidden: bool,
++}
++
++#[derive(Clone, Debug, PartialEq)]
++pub struct Watched {
++    pub width: u32,
++    pub height: u32,
++    pub fingerprint: u64,
++    /// the parts watched, by texture coordinates (u, v low, u, v high)
++    pub cells: Vec<[f32; 4]>,
++    /// leave their draws out of the picture
++    pub hide: bool,
++    /// cells whose draws are left out even without hide (a single picture in the texture swapped
++    /// for another of it)
++    pub hide_also: Vec<[f32; 4]>,
++}
++
++impl Watched {
++    /// whether a draw's texture coordinates lie in a watched cell
++    pub fn holds(&self, uv: [f32; 4]) -> bool {
++        self.cells.iter().any(|&cell| inside(uv, cell))
++    }
++
++    /// whether a draw of a watched cell is left out
++    pub fn hides(&self, uv: [f32; 4]) -> bool {
++        self.hide || self.hide_also.iter().any(|&cell| inside(uv, cell))
++    }
++}
++
++fn inside(uv: [f32; 4], cell: [f32; 4]) -> bool {
++    const SLACK: f32 = 0.002;
++    uv[0] >= cell[0] - SLACK && uv[1] >= cell[1] - SLACK && uv[2] <= cell[2] + SLACK && uv[3] <= cell[3] + SLACK
++}
++
++/// the watched texture's texels, as RGBA rows from the top (texture coordinate v 1), its width and
++/// height
++#[derive(Debug)]
++pub struct Pixels {
++    pub width: u32,
++    pub height: u32,
++    pub rgba: Vec<u8>,
++}
++
++impl Watched {
++}
++
++struct State {
++    watched: Option<Arc<Watched>>,
++    /// the draws of the picture being drawn, and of the one shown last
++    drawing: Vec<Seen>,
++    shown: Vec<Seen>,
++    /// pictures done since the start
++    frames: u64,
++    log: Option<std::fs::File>,
++    /// the watched texture's texels, read when a draw first used it at an address
++    pixels: Option<(u32, Arc<Pixels>)>,
++}
++
++static STATE: Mutex<State> = Mutex::new(State { watched: None, drawing: Vec::new(), shown: Vec::new(), frames: 0, log: None, pixels: None });
++/// something is watched: each draw checks this first
++static ON: AtomicBool = AtomicBool::new(false);
++static LOG_OPENED: std::sync::Once = std::sync::Once::new();
++
++fn state() -> std::sync::MutexGuard<'static, State> {
++    STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
++}
++
++/// watch a texture's cells (or nothing); their draws are hidden from the next picture drawn
++pub fn watch(watched: Option<Watched>) {
++    LOG_OPENED.call_once(|| {
++        if let Some(path) = std::env::var_os("ZAKURO_WATCH_LOG").filter(|path| !path.is_empty()) {
++            state().log = std::fs::File::create(path).ok();
++        }
++    });
++    let mut state = state();
++    if state.watched.as_deref() != watched.as_ref() {
++        state.watched = watched.map(Arc::new);
++    }
++    ON.store(state.watched.is_some(), Relaxed);
++}
++
++/// the watched draws of the picture shown last, plus how many pictures were done by then
++pub fn shown() -> (Vec<Seen>, u64) {
++    let state = state();
++    (state.shown.clone(), state.frames)
++}
++
++pub(crate) fn watched() -> Option<Arc<Watched>> {
++    if !ON.load(Relaxed) {
++        return None;
++    }
++    state().watched.clone()
++}
++
++/// the watched texture's texels, once a draw used it
++pub fn pixels() -> Option<Arc<Pixels>> {
++    state().pixels.as_ref().map(|(_, pixels)| pixels.clone())
++}
++
++/// whether the texels of the texture at an address are still to be read
++pub(crate) fn wants_pixels(address: u32) -> bool {
++    state().pixels.as_ref().is_none_or(|&(at, _)| at != address)
++}
++
++pub(crate) fn set_pixels(address: u32, pixels: Pixels) {
++    state().pixels = Some((address, Arc::new(pixels)));
++}
++
++pub(crate) fn saw(seen: Seen) {
++    state().drawing.push(seen);
++}
++
++pub(crate) fn log(line: impl FnOnce() -> String) {
++    let mut state = state();
++    let frames = state.frames;
++    if let Some(file) = state.log.as_mut() {
++        let _ = std::io::Write::write_all(file, format!("{frames} {}\n", line()).as_bytes());
++    }
++}
++
++/// a new top screen picture: the draws since the last are its own
++pub fn frame_done() {
++    let mut state = state();
++    state.shown = std::mem::take(&mut state.drawing);
++    state.frames += 1;
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_draw_counts_inside_a_cell_only() {
++        let watched = Watched { width: 512, height: 256, fingerprint: 1, cells: vec![[0.5, 0.5, 0.6, 0.6]], hide: false, hide_also: vec![[0.5, 0.5, 0.55, 0.6]] };
++        assert!(watched.holds([0.5, 0.5, 0.6, 0.6]));
++        assert!(watched.holds([0.52, 0.51, 0.55, 0.58]));
++        assert!(!watched.holds([0.4, 0.5, 0.6, 0.6]));
++        assert!(!watched.holds([0.5, 0.5, 0.7, 0.6]));
++        assert!(watched.hides([0.51, 0.5, 0.54, 0.6]));
++        assert!(!watched.hides([0.56, 0.5, 0.6, 0.6]));
++    }
++}
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 7c4f6cd..82bffd5 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -33,6 +33,7 @@ pub use settings::Bind;
+ /// for a front end's extra controls on a controller
+ pub use gilrs::Button as PadButton;
+ pub use extras::{Extra, ExtraInput};
++pub use zakuro_gpu::watch as texture_watch;
+ use winit::keyboard::PhysicalKey;
+ use winit::window::{Fullscreen, Window, WindowId};
+ 
+-- 
+2.35.1.windows.2
+

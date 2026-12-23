@@ -50,7 +50,8 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | Help screen (F1 / View): the controls of your control type, with your own keys, for the device you last used | ✅ Tested |
 | Esc opens and closes the pause in a mission | ✅ Tested |
 | A mission pauses by itself when the window loses focus (Alt+Tab, minimise, another window) or the controller in use is unplugged; the controller does nothing while the window is in the background | ⚠️ Not tested yet |
-| The game's prompts show the controller button that answers them, with your bindings: A for the action in TYPE A, the swapped Xbox letter in TYPE B and D and after an F2 rebind, L / R and the D-pad in TYPE C (keyboard keys: not yet) | ⚠️ Not tested yet |
+| The game's prompts show the controller button that answers them, with your bindings: A for the action in TYPE A, the swapped Xbox letter in TYPE B and D and after an F2 rebind, L / R and the D-pad in TYPE C | ⚠️ Not tested yet |
+| On the keyboard the game's prompts show the key instead, drawn in the game's disc style in the disc's place: E for the action (pick up, time bonus, jump down, the item panel) and for a grab's Y, the bound key or mouse button for other grab letters (Q, R, T), Shift and 1-4 in TYPE C; on the controller the item panel's fixed Y shows the button that picks up (A in TYPE A) | ⚠️ Not tested yet |
 | Signal wheel in TYPE A: hold B (keyboard: T) a moment in a mission to see which D-pad direction (1 2 3 4) sends which signal | ⚠️ Not tested yet |
 | "Control scheme changed." and "Control disconnected" in the top corners in missions too, over everything; any controller unplugged shows it (only the one in use pauses), and with none left the prompts switch to the keyboard | ⚠️ Not tested yet |
 | Inventory grid on Tab in a mission: weapons, herb, grenades and skills; equip or use with E or a click (keyboard and mouse for now) | ⚠️ Not tested yet |

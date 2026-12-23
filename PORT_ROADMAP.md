@@ -767,6 +767,28 @@ per mock 1; the game's own logic still runs them.
   0xF = keep). TYPE A with its layout's bindings: the action shows A, grab letters stay. The action
   icon asks every frame, a grab's once. The disc measured at 1080p (16:9): 90 x 90, x 916-1005,
   y 729-818 for a grab. REM3D_KEYS_LOG logs "prompt icon <mButton>: the game's <bit>, shown <bit>".
+- The game's prompts show the key to press, the keyboard part (2026-12-22, mock 19 look B; the
+  user: "Approve look B"). The prompt icon is three draws from the game's 512 x 256 HUD sheet (its
+  first 16 KB's fingerprint 841608CDCF3C5896 in every mission seen): a glow and a body (disc
+  0.7275-0.8506 / 0.5957-0.7168 in texture coordinates, square for L / R, cross for the D-pad) and
+  the letter (A B X Y in a row at v 0.5332, L R and the arrows above). zakuro patch 0023
+  (texture_watch) shades those draws on the CPU for where they go and leaves them out while the
+  keyboard was used last; menus/prompt_keys.rs draws a key in the game's disc style in their place,
+  at their size (the disc is 20 of the body's 32 units: 90 px at 1080p), only over a picture whose
+  icon was left out, so a device change never shows both or neither. keyboard.c slot 93: the letter
+  prompt's icon asked last (the game's button, the one shown >> 4 << 16, bit 31 set), cleared 30
+  frames after the prompt stops waiting; slot 94: the plain action's, never written over the grab's
+  (one slot for both made a grab's R turn into Q when the action icon asked in between). E holds the
+  action button (Y; R in TYPE C) and answers a grab asking for it too, so those show E.
+- The item panel (uGUI_CockpitItemWin, bottom left: "Herb (Green) / Y Pick Up", the time bonus)
+  draws a fixed Y from the same sheet and never asks the getter: on the keyboard it shows E, on the
+  controller zakuro leaves just that letter out (hide_also) and the launcher draws the action's
+  letter (A in TYPE A) from the sheet's own texels (texture_watch::pixels), dark like the game's.
+  A Y claimed by a letter prompt's icon stays. Found with a temporary test hook that moved the
+  player onto a herb plant (items: vtables holding uItem::vf9 0x406F4C / 0x562F24, position +0x40;
+  hourglasses 0x892A8C need breaking first).
+- Test runs: a scripted E skipped zakuro's action key path (zakuro patch 0024), so earlier E tests
+  did nothing; E does answer a grab's Y (and R in TYPE C), and jumps down.
 
 ## Releases
 

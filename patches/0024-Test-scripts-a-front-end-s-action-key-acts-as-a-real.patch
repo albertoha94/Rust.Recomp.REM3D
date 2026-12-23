@@ -1,0 +1,32 @@
+From 78cfcb01b3488b0842e1600c6b9eeb5cf201918c Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Wed, 23 Dec 2026 10:50:33 -0600
+Subject: [PATCH 24/24] Test scripts: a front end's action key acts as a real
+ press
+
+A scripted key went straight to the keyboard and skipped the front
+end's action key (RE:M3D's E), so a test run's E did nothing.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/zakuro/src/lib.rs | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 82bffd5..067cb2b 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -2127,6 +2127,10 @@ impl App {
+                 }
+             }
+             self.keyboard.key(winit::keyboard::PhysicalKey::Code(key), pressed);
++            // a front end's action key, as a real press (see key)
++            if frontend().is_some_and(|frontend| frontend.action_keys.contains(&key)) && extras::free(ExtraInput::Key(key), &self.settings.keys, &self.settings.pad) {
++                self.action_held = pressed && ACTION_BUTTONS.load(std::sync::atomic::Ordering::Relaxed) & 0xFFFF != 0;
++            }
+             if pressed {
+                 with_extras(|extras| extras.key(key, &self.settings.keys, &self.settings.pad));
+             }
+-- 
+2.35.1.windows.2
+

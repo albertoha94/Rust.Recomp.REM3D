@@ -34,6 +34,7 @@ use crate::assets::{self, Font, Image};
 mod help;
 mod hub;
 mod options;
+mod prompt_keys;
 mod recomp;
 mod screens;
 mod wheel;
@@ -377,6 +378,7 @@ impl TitleMenu {
             self.last_used.mouse(now, mouse, None);
             zakuro::take_menu_presses();
         }
+        prompt_keys::paint(ctx, Self::textures(&mut self.textures, &self.assets, ctx), scheme);
         self.paint_menus(ctx, now, if self.helped { Mouse { at: None, ..Mouse::default() } } else { mouse });
         let textures = Self::textures(&mut self.textures, &self.assets, ctx);
         self.hub.inventory_paint(&Canvas::new(ctx), textures, now);

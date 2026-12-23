@@ -195,6 +195,16 @@ static void note_prompt(Context *ctx) {
 #define SLOT_PROMPT_DPAD 92
 #define PROMPT_SET 0x80000000u
 #define PROMPT_LAYOUT 0x40000000u
+/* to the launcher's keys over the icon (menus/prompt_keys.rs): the letter prompt's icon asked
+ * last and the plain action's, each the button the game asked for, the one shown (>> 4, << 16) and
+ * ICON_SET. The letter prompt's is cleared a moment after it stops waiting, so a later action
+ * icon showing the same letter isn't taken for it; the action never overwrites it (a grab's key
+ * then changed to the action's letter's, R to Q). */
+#define SLOT_PROMPT_ICON 93
+#define SLOT_PROMPT_ACTION 94
+#define ICON_SET 0x80000000u
+#define ICON_CLEAR_FRAMES 30
+static int icon_clear_in; /* frames till the letter prompt's icon is cleared, 0 none due */
 static const uint32_t letter_bits[10] = {0x2000u, 0x4000u, 0x1000u, 0x8000u, 0x100u, 0x200u, 0x10u, 0x20u, 0x40u, 0x80u};
 static uint32_t prompt_letter(Context *ctx, uint32_t button, uint32_t got) {
     uint32_t letters = zakuro_frontend_get(SLOT_PROMPT_LETTERS), dpad = zakuro_frontend_get(SLOT_PROMPT_DPAD);
@@ -209,6 +219,12 @@ static uint32_t prompt_letter(Context *ctx, uint32_t button, uint32_t got) {
                 if (to < 10) shows = letter_bits[to];
             }
         }
+    }
+    if (button == 0x80008200u) {
+        zakuro_frontend_set(SLOT_PROMPT_ACTION, ICON_SET | got | (shows >> 4) << 16);
+    } else {
+        zakuro_frontend_set(SLOT_PROMPT_ICON, ICON_SET | got | (shows >> 4) << 16);
+        icon_clear_in = 0;
     }
     static uint32_t logged[3];
     if (keys_log && (logged[0] != button || logged[1] != got || logged[2] != shows)) {
@@ -252,6 +268,8 @@ static void prompt_frame(void) {
     uint32_t asks = prompt_asks & 0xF000u;
     prompt_asks = 0;
     zakuro_frontend_set(SLOT_PAD_PROMPT, asks);
+    if (last && !asks) icon_clear_in = ICON_CLEAR_FRAMES;
+    else if (icon_clear_in && !--icon_clear_in) zakuro_frontend_set(SLOT_PROMPT_ICON, 0);
     if (keys_log && asks != last) {
         fprintf(keys_log, "%7.2f s prompt waits for %04X\n", now_s() - log_since, asks);
         fflush(keys_log);
