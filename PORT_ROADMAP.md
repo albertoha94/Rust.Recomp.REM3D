@@ -789,6 +789,20 @@ per mock 1; the game's own logic still runs them.
   hourglasses 0x892A8C need breaking first).
 - Test runs: a scripted E skipped zakuro's action key path (zakuro patch 0024), so earlier E tests
   did nothing; E does answer a grab's Y (and R in TYPE C), and jumps down.
+- Resuscitate (2026-12-23, mission 3-4): the dying player's prompt asks the plain action (Y, R in
+  TYPE C) every frame (param type 3, from 0x49CDB8 / 0x49CDC4; Jump Down does too) and revives on
+  presses of it, but the player "doesn't act" then (sGamePad +0x2A9 = 0), so the TYPE A layout went
+  off (Xbox A gave B, X the Y) and E named no button, while the icon showed A / E. keyboard.c now
+  keeps the action named and the layout on while the action is asked: E and Xbox A revive, X reloads.
+- Two keys in one grab (3-4, an unarmed enemy's front grab): the game's own two-stage prompt. The
+  same param asks X, then, the moment X is pressed, Y; a wrong press goes back to the first stage.
+  We show T then E on the keyboard, X then Y on the controller, both right.
+- Q on Jump Down / Resuscitate on the keyboard after a grab asking A (user, 2026-12-23): when a grab
+  ends, the game reuses its icon for the next action icon and asks it once more with the grab's old
+  letter first, so the letter prompt's icon (slot 93) kept "A" with nothing to clear it, and the
+  action's A was read as that grab's A (Q). keyboard.c now drops it at once when the same icon is
+  asked for the action, keeps it only while its prompt waits (2 s before, 0.5 s after), and fills
+  the action's slot from Jump Down's / Resuscitate's own asks, so E shows from the first prompt.
 
 ## Releases
 

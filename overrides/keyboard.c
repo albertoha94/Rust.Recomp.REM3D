@@ -161,6 +161,12 @@ static void quick_turn_frame(Context *ctx, int on) {
  * Tests: REM3D_PROMPT_BUTTON=<hex> makes every prompt but the action ask that mButton (80001010 X). */
 #define SLOT_PAD_PROMPT 87 /* to the launcher: the face buttons a prompt waits for now, 0 none */
 static uint32_t prompt_asks;
+/* The action asked for by a prompt's update, not its icon (measured 2026-12-23, mission 3-4): "Jump
+ * Down" and the dying player's "Resuscitate" (param type 3: presses of the action, Y in TYPE A, B
+ * and D, R in TYPE C, revive) ask it every frame from 0x49CDB8 / 0x49CDC4. While dying the player
+ * doesn't act (sGamePad +0x2A9 is 0), so without this the controller's layout was off (Xbox A gave
+ * B, X the Y) and E named no button, while the icon showed A / E. */
+static int action_asked, action_waits;
 static uint32_t prompt_mask(uint32_t b) {
     if (b == 0x80008200u) return 0x8000u;
     if (!(b & 0x80000000u)) return b;
@@ -179,7 +185,10 @@ static void note_prompt(Context *ctx) {
     uint32_t lr = ctx->r[14], button = ctx->r[0] + 0x18, b = mem_read32(ctx, button);
     if (forced && b != 0x80008200u && (b & 0x80000000u) && b != forced) mem_write32(ctx, button, b = forced);
     if (lr == 0x003BC1ACu || lr == 0x003BC49Cu || lr == 0x0049AEA8u || lr == 0x0049B184u) return; /* the icon */
-    if (b == 0x80008200u) return; /* the plain action (pick up...): A's Y already, not a letter prompt */
+    if (b == 0x80008200u) { /* the plain action (pick up...): A's Y already, not a letter prompt */
+        action_asked = 1;
+        return;
+    }
     prompt_asks |= prompt_mask(b);
 }
 
@@ -197,16 +206,21 @@ static void note_prompt(Context *ctx) {
 #define PROMPT_LAYOUT 0x40000000u
 /* to the launcher's keys over the icon (menus/prompt_keys.rs): the letter prompt's icon asked
  * last and the plain action's, each the button the game asked for, the one shown (>> 4, << 16) and
- * ICON_SET. The letter prompt's is cleared a moment after it stops waiting, so a later action
- * icon showing the same letter isn't taken for it; the action never overwrites it (a grab's key
- * then changed to the action's letter's, R to Q). */
+ * ICON_SET. The letter prompt's counts only while its prompt waits: it is cleared a moment after
+ * the waiting stops, or if none starts soon after the icon appears, and at once when the same
+ * icon is asked for the action: a grab's icon is reused for the next action icon (Jump Down,
+ * Resuscitate) and asked once more with the grab's old letter first (measured 2026-12-23), which
+ * left an A grab's icon in place, so the action's A then showed the grab's key, Q. The action never
+ * overwrites it (a grab's key then changed to the action's letter's, R to Q). */
 #define SLOT_PROMPT_ICON 93
 #define SLOT_PROMPT_ACTION 94
 #define ICON_SET 0x80000000u
 #define ICON_CLEAR_FRAMES 30
+#define ICON_PENDING_FRAMES 120 /* an icon appears about 0.5-0.8 s before its prompt waits */
 static int icon_clear_in; /* frames till the letter prompt's icon is cleared, 0 none due */
+static uint32_t icon_param; /* the param whose icon the letter prompt's is */
 static const uint32_t letter_bits[10] = {0x2000u, 0x4000u, 0x1000u, 0x8000u, 0x100u, 0x200u, 0x10u, 0x20u, 0x40u, 0x80u};
-static uint32_t prompt_letter(Context *ctx, uint32_t button, uint32_t got) {
+static uint32_t prompt_letter(Context *ctx, uint32_t param, uint32_t button, uint32_t got) {
     uint32_t letters = zakuro_frontend_get(SLOT_PROMPT_LETTERS), dpad = zakuro_frontend_get(SLOT_PROMPT_DPAD);
     uint32_t pad = mem_read32(ctx, GAMEPAD_PTR), shows = got;
     if (letters & PROMPT_SET) {
@@ -222,9 +236,16 @@ static uint32_t prompt_letter(Context *ctx, uint32_t button, uint32_t got) {
     }
     if (button == 0x80008200u) {
         zakuro_frontend_set(SLOT_PROMPT_ACTION, ICON_SET | got | (shows >> 4) << 16);
+        if (param && param == icon_param) {
+            if (keys_log) fprintf(keys_log, "%7.2f s the letter prompt's icon is the action's now\n", now_s() - log_since), fflush(keys_log);
+            zakuro_frontend_set(SLOT_PROMPT_ICON, 0);
+            icon_param = 0;
+            icon_clear_in = 0;
+        }
     } else {
         zakuro_frontend_set(SLOT_PROMPT_ICON, ICON_SET | got | (shows >> 4) << 16);
-        icon_clear_in = 0;
+        icon_param = param;
+        icon_clear_in = ICON_PENDING_FRAMES;
     }
     static uint32_t logged[3];
     if (keys_log && (logged[0] != button || logged[1] != got || logged[2] != shows)) {
@@ -236,11 +257,11 @@ static uint32_t prompt_letter(Context *ctx, uint32_t button, uint32_t got) {
 }
 /* the icon's call of a getter: it comes back to the getter's own address, also after the host
  * took over in between (see framerate.c's gun) */
-struct icon_call { uint32_t lr, sp, button; };
+struct icon_call { uint32_t lr, sp, param, button; };
 static uint32_t icon_back(Context *ctx, struct icon_call *call) {
     uint32_t lr = call->lr;
     call->lr = 0;
-    ctx->r[0] = prompt_letter(ctx, call->button, ctx->r[0]);
+    ctx->r[0] = prompt_letter(ctx, call->param, call->button, ctx->r[0]);
     RETURN_TO(lr);
 }
 static uint32_t prompt_getter(Context *ctx, uint32_t self, struct icon_call *call, uint32_t (*original)(Context *)) {
@@ -250,6 +271,7 @@ static uint32_t prompt_getter(Context *ctx, uint32_t self, struct icon_call *cal
     if (!(lr == 0x003BC1ACu || lr == 0x003BC49Cu || lr == 0x0049AEA8u || lr == 0x0049B184u)) return original(ctx);
     call->lr = lr;
     call->sp = ctx->r[13];
+    call->param = ctx->r[0];
     call->button = mem_read32(ctx, ctx->r[0] + 0x18);
     ctx->r[14] = self;
     uint32_t back = original(ctx);
@@ -267,9 +289,16 @@ static void prompt_frame(void) {
     static uint32_t last;
     uint32_t asks = prompt_asks & 0xF000u;
     prompt_asks = 0;
+    if (keys_log && action_asked != action_waits) {
+        fprintf(keys_log, "%7.2f s the action %s\n", now_s() - log_since, action_asked ? "waits (Jump Down, Resuscitate)" : "stops waiting");
+        fflush(keys_log);
+    }
+    action_waits = action_asked;
+    action_asked = 0;
     zakuro_frontend_set(SLOT_PAD_PROMPT, asks);
-    if (last && !asks) icon_clear_in = ICON_CLEAR_FRAMES;
-    else if (icon_clear_in && !--icon_clear_in) zakuro_frontend_set(SLOT_PROMPT_ICON, 0);
+    if (asks) icon_clear_in = 0;
+    else if (last) icon_clear_in = ICON_CLEAR_FRAMES;
+    else if (icon_clear_in && !--icon_clear_in) zakuro_frontend_set(SLOT_PROMPT_ICON, 0), icon_param = 0;
     if (keys_log && asks != last) {
         fprintf(keys_log, "%7.2f s prompt waits for %04X\n", now_s() - log_since, asks);
         fflush(keys_log);
@@ -283,14 +312,18 @@ void keyboard_frame(Context *ctx, int in_play) {
     log_set_up();
     prompt_frame();
     uint32_t pad = mem_read32(ctx, GAMEPAD_PTR), buttons = 0, blocked = 0, walk = 0, type_a = 0;
-    if (in_play && pad && !hub_is_up() && mem_read8(ctx, pad + 0x2A8) && mem_read8(ctx, pad + 0x2A9)) {
+    if (in_play && pad && !hub_is_up() && mem_read8(ctx, pad + 0x2A8) && (mem_read8(ctx, pad + 0x2A9) || action_waits)) {
         uint8_t type = mem_read8(ctx, pad + 0x145);
         int c = type == TYPE_C;
         buttons = c ? HID_R : HID_Y;
         blocked = c ? HID_L : HID_R;
         type_a = type == TYPE_A;
-        if (type_a && ((zakuro_frontend_get(SLOT_INV_FLAGS) & INV_KEYBOARD) || pad_layer_on())) walk = HID_L;
+        if (type_a && mem_read8(ctx, pad + 0x2A9) && ((zakuro_frontend_get(SLOT_INV_FLAGS) & INV_KEYBOARD) || pad_layer_on())) walk = HID_L;
     }
+    /* the action's key for the launcher, also before any action icon was asked (a loaded state):
+     * Jump Down's and Resuscitate's updates ask the action every frame */
+    if (action_waits && pad && !zakuro_frontend_get(SLOT_PROMPT_ACTION))
+        prompt_letter(ctx, 0, 0x80008200u, mem_read8(ctx, pad + 0x145) == TYPE_C ? 0x200u : 0x8000u);
     zakuro_frontend_set(SLOT_PAD_PLAY, type_a);
     quick_turn_frame(ctx, walk != 0 && !(zakuro_frontend_get(SLOT_INV_FLAGS) & INV_HELP_UP));
     zakuro_action_button(buttons, blocked);
