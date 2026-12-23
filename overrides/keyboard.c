@@ -182,13 +182,70 @@ static void note_prompt(Context *ctx) {
     if (b == 0x80008200u) return; /* the plain action (pick up...): A's Y already, not a letter prompt */
     prompt_asks |= prompt_mask(b);
 }
-RECOMP_OVERRIDE(0x0049CC10) {
+
+/* The prompt icon's letter (the user, 2026-12-22: the game's prompts show the button to press).
+ * The icon asks the getter once, as it appears, and draws the button it gets from its table
+ * (0x3BC1AC: A 0x2000, B 0x4000, X 0x1000, Y 0x8000, L 0x100, R 0x200, the D-pad 0x10 up 0x20
+ * right 0x40 down 0x80 left; two at once, L+R, as they are). Only that answer is changed, so what
+ * answers the prompt never does. The launcher's table (pad.rs prompt_letters): for each 3DS button
+ * the letter of the Xbox button bound to it; with TYPE A's controller layout the plain action shows
+ * Xbox A, which does it there, and grab letters stay (answered by their own letter). The icon is
+ * asked once, so the pad's letter stays while the keyboard is in use. */
+#define SLOT_PROMPT_LETTERS 91
+#define SLOT_PROMPT_DPAD 92
+#define PROMPT_SET 0x80000000u
+#define PROMPT_LAYOUT 0x40000000u
+static const uint32_t letter_bits[10] = {0x2000u, 0x4000u, 0x1000u, 0x8000u, 0x100u, 0x200u, 0x10u, 0x20u, 0x40u, 0x80u};
+static uint32_t prompt_letter(Context *ctx, uint32_t button, uint32_t got) {
+    uint32_t letters = zakuro_frontend_get(SLOT_PROMPT_LETTERS), dpad = zakuro_frontend_get(SLOT_PROMPT_DPAD);
+    uint32_t pad = mem_read32(ctx, GAMEPAD_PTR), shows = got;
+    if (letters & PROMPT_SET) {
+        if (pad && mem_read8(ctx, pad + 0x145) == TYPE_A && (letters & PROMPT_LAYOUT)) {
+            if (button == 0x80008200u) shows = 0x2000u;
+        } else {
+            for (int i = 0; i < 10; i++) {
+                if (got != letter_bits[i]) continue;
+                uint32_t to = i < 6 ? letters >> (4 * i) & 0xF : dpad >> (4 * (i - 6)) & 0xF;
+                if (to < 10) shows = letter_bits[to];
+            }
+        }
+    }
+    static uint32_t logged[3];
+    if (keys_log && (logged[0] != button || logged[1] != got || logged[2] != shows)) {
+        fprintf(keys_log, "%7.2f s prompt icon %08X: the game's %04X, shown %04X\n", now_s() - log_since, button, got, shows);
+        fflush(keys_log);
+    }
+    logged[0] = button, logged[1] = got, logged[2] = shows;
+    return shows;
+}
+/* the icon's call of a getter: it comes back to the getter's own address, also after the host
+ * took over in between (see framerate.c's gun) */
+struct icon_call { uint32_t lr, sp, button; };
+static uint32_t icon_back(Context *ctx, struct icon_call *call) {
+    uint32_t lr = call->lr;
+    call->lr = 0;
+    ctx->r[0] = prompt_letter(ctx, call->button, ctx->r[0]);
+    RETURN_TO(lr);
+}
+static uint32_t prompt_getter(Context *ctx, uint32_t self, struct icon_call *call, uint32_t (*original)(Context *)) {
+    if (call->lr && ctx->r[13] == call->sp) return icon_back(ctx, call);
     note_prompt(ctx);
-    TAIL_CALL(RECOMP_ORIGINAL(0x0049CC10));
+    uint32_t lr = ctx->r[14];
+    if (!(lr == 0x003BC1ACu || lr == 0x003BC49Cu || lr == 0x0049AEA8u || lr == 0x0049B184u)) return original(ctx);
+    call->lr = lr;
+    call->sp = ctx->r[13];
+    call->button = mem_read32(ctx, ctx->r[0] + 0x18);
+    ctx->r[14] = self;
+    uint32_t back = original(ctx);
+    return back == self ? icon_back(ctx, call) : back;
+}
+RECOMP_OVERRIDE(0x0049CC10) {
+    static struct icon_call call;
+    return prompt_getter(ctx, 0x0049CC10u, &call, RECOMP_ORIGINAL(0x0049CC10));
 }
 RECOMP_OVERRIDE(0x003BDF34) {
-    note_prompt(ctx);
-    TAIL_CALL(RECOMP_ORIGINAL(0x003BDF34));
+    static struct icon_call call;
+    return prompt_getter(ctx, 0x003BDF34u, &call, RECOMP_ORIGINAL(0x003BDF34));
 }
 static void prompt_frame(void) {
     static uint32_t last;

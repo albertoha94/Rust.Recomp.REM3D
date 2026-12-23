@@ -757,6 +757,16 @@ per mock 1; the game's own logic still runs them.
   with none left switches the scheme to the keyboard. Script "unplug_other" = a pad not in use.
   A mouse moved while the pointer is held never changed the scheme (CursorMoved checks the hold;
   raw motion only aims).
+- The game's prompts show the button to press, the pad part (2026-12-22, docs/DESIGN-CONTROLS.md
+  "The game's prompts show the button to press", Q1-Q3). The prompt icon (uActionIcon) asks the
+  button getter (0x49CC10 / 0x3BDF34) from 0x3BC1AC, 0x3BC49C, 0x49AEA8 and 0x49B184 and draws the
+  answer from its table (A 0x2000 B 0x4000 X 0x1000 Y 0x8000 L 0x100 R 0x200, D-pad 0x10 up 0x20
+  right 0x40 down 0x80 left; L+R 0x300 and 0xC000 left as they are). keyboard.c changes only those
+  calls' answer (the call comes back to the getter's address, also after the host took over), from
+  pad.rs prompt_letters (slots 91 / 92: per 3DS button the letter of the Xbox button bound in F2,
+  0xF = keep). TYPE A with its layout's bindings: the action shows A, grab letters stay. The action
+  icon asks every frame, a grab's once. The disc measured at 1080p (16:9): 90 x 90, x 916-1005,
+  y 729-818 for a grab. REM3D_KEYS_LOG logs "prompt icon <mButton>: the game's <bit>, shown <bit>".
 
 ## Releases
 

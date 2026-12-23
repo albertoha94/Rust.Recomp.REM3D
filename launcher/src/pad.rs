@@ -49,6 +49,10 @@ pub const LAYER_ON: u32 = 1;
 /// overrides/keyboard.c, each game frame: the face buttons (the game's sGamePad bits) a button
 /// prompt of the game's waits for now ("X Break Free"), 0 none
 pub const SLOT_PROMPT: usize = 87;
+/// to the game's frames: which letter the game's prompt icon draws for each 3DS button, from the
+/// player's bindings (`prompt_letters`); overrides/keyboard.c changes only the icon's letter
+pub const SLOT_PROMPT_LETTERS: usize = 91;
+pub const SLOT_PROMPT_DPAD: usize = 92;
 
 // the console's buttons, zakuro's PadState bits
 const HID_A: u32 = 1;
@@ -399,6 +403,43 @@ fn bindings_ours_of(bound: impl Fn(&str) -> Option<String>) -> bool {
         && ["Start", "Select"].iter().all(|name| bound(name).is_none_or(|on| !taken.contains(&on.as_str())))
 }
 
+/// the game's prompt icon (the user, 2026-12-22: "The button that answers it"): its letter table
+/// is A B X Y L R and the D-pad's up right down left (0-9); for each 3DS button in that order, the
+/// letter of the Xbox button bound to it in F2 (zakuro draws Xbox A as the 3DS A...: South is A,
+/// East B, West X, North Y, LB L, RB R), PROMPT_KEEP where the table can't draw it (a trigger, a
+/// stick, nothing bound). Nibbles from the low end: A..R in the first value, the D-pad in the second.
+/// PROMPT_SET marks it filled in; PROMPT_LAYOUT that TYPE A's controller layout has its bindings
+/// (then the plain action is Xbox A and grab letters are answered by their own letter)
+pub const PROMPT_SET: u32 = 1 << 31;
+pub const PROMPT_LAYOUT: u32 = 1 << 30;
+pub const PROMPT_KEEP: u32 = 0xF;
+
+pub fn prompt_letters(bound: impl Fn(&str) -> Option<String>, layout: bool) -> (u32, u32) {
+    const CONSOLE: [&str; 10] = ["A", "B", "X", "Y", "L", "R", "D-pad up", "D-pad right", "D-pad down", "D-pad left"];
+    const DEFAULTS: [&str; 10] = ["East", "South", "North", "West", "LeftTrigger", "RightTrigger", "DPadUp", "DPadRight", "DPadDown", "DPadLeft"];
+    // w/o zakuro's bindings yet (tests, the first frames) they're its defaults
+    let none_yet = bound("A").is_none();
+    let letter = |i: usize| -> u32 {
+        let on = if none_yet { Some(DEFAULTS[i].to_owned()) } else { bound(CONSOLE[i]) };
+        match on.as_deref() {
+            Some("South") => 0,
+            Some("East") => 1,
+            Some("West") => 2,
+            Some("North") => 3,
+            Some("LeftTrigger") => 4,
+            Some("RightTrigger") => 5,
+            Some("DPadUp") => 6,
+            Some("DPadRight") => 7,
+            Some("DPadDown") => 8,
+            Some("DPadLeft") => 9,
+            _ => PROMPT_KEEP,
+        }
+    };
+    let faces = (0..6).fold(0, |all, i| all | letter(i) << (4 * i));
+    let dpad = (6..10).fold(0, |all, i| all | letter(i) << (4 * (i - 6)));
+    (PROMPT_SET | if layout { PROMPT_LAYOUT } else { 0 } | faces, dpad)
+}
+
 static LAYOUT: Mutex<Option<TypeA>> = Mutex::new(None);
 static ASKS: Mutex<Asks> = Mutex::new(Asks { grid_toggle: false, grenade: false, grid: GridPad { fresh: None, held: None, choose: false, close: false } });
 static HOLD: Mutex<PadHold> = Mutex::new(PadHold { serial: 0, held: false, dpad: false, spoiled: false, aiming: false });
@@ -434,7 +475,11 @@ pub fn signal_hold() -> PadHold {
 
 /// zakuro's call each frame of the game
 pub fn layer(view: &PadView) -> PadLayered {
-    let state = State { on: zakuro::frontend_value(SLOT_PLAY) == 1 && bindings_ours(), grid: GRID_UP.load(std::sync::atomic::Ordering::Relaxed), prompt: zakuro::frontend_value(SLOT_PROMPT) };
+    let ours = bindings_ours();
+    let (letters, dpad) = prompt_letters(|name| zakuro::console_pad_button(name), ours);
+    zakuro::set_frontend_value(SLOT_PROMPT_LETTERS, letters);
+    zakuro::set_frontend_value(SLOT_PROMPT_DPAD, dpad);
+    let state = State { on: zakuro::frontend_value(SLOT_PLAY) == 1 && ours, grid: GRID_UP.load(std::sync::atomic::Ordering::Relaxed), prompt: zakuro::frontend_value(SLOT_PROMPT) };
     let mut layout = LAYOUT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let layout = layout.get_or_insert_with(TypeA::default);
     let (layered, asks) = layout.frame(view, state);
@@ -698,5 +743,40 @@ mod tests {
         assert!(!bindings_ours_of(|name| if name == "R" { Some("LeftTrigger2".into()) } else { defaults(name) }));
         assert!(!bindings_ours_of(|name| if name == "Select" { Some("RightThumb".into()) } else { defaults(name) }));
         assert!(!bindings_ours_of(|name| if name == "X" { Some("West".into()) } else { defaults(name) }));
+    }
+
+    #[test]
+    fn the_prompt_shows_the_xbox_button_bound() {
+        let defaults = |name: &str| -> Option<String> {
+            Some(match name {
+                "A" => "East",
+                "B" => "South",
+                "X" => "North",
+                "Y" => "West",
+                "L" => "LeftTrigger",
+                "R" => "RightTrigger",
+                "D-pad up" => "DPadUp",
+                "D-pad down" => "DPadDown",
+                "D-pad left" => "DPadLeft",
+                "D-pad right" => "DPadRight",
+                _ => return None,
+            }
+            .to_owned())
+        };
+        // the game's A shows B, B shows A, X shows Y, Y shows X; L, R and the D-pad as they are
+        let (faces, dpad) = prompt_letters(defaults, false);
+        assert_eq!(faces, PROMPT_SET | 0x54_2301);
+        assert_eq!(dpad, 0x9876);
+        assert_eq!(prompt_letters(defaults, true).0, PROMPT_SET | PROMPT_LAYOUT | 0x54_2301);
+        assert_eq!(prompt_letters(|_| None, false), (PROMPT_SET | 0x54_2301, 0x9876), "zakuro's defaults before its bindings");
+        // the 3DS Y on LT: the table has no LT, the game's letter stays; R on Xbox A shows A
+        let moved = |name: &str| match name {
+            "Y" => Some("LeftTrigger2".to_owned()),
+            "R" => Some("South".to_owned()),
+            _ => defaults(name),
+        };
+        assert_eq!(prompt_letters(moved, false).0, PROMPT_SET | 0x04_F301);
+        let unbound = |name: &str| if name == "D-pad left" { None } else { defaults(name) };
+        assert_eq!(prompt_letters(unbound, false).1, 0xF876);
     }
 }

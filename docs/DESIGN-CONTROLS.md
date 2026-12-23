@@ -58,6 +58,8 @@ Older decisions and how they were built: `PORT_ROADMAP.md`, M7.
 | 2026-12-22 | Pause when the window loses focus (see its section): "Always on", sound "Like the game's pause", the pad while away "Ignored", unplugging the pad in use pauses: "Yes". No mock |
 | 2026-12-22 | Controller, TYPE A, the game's button prompts ("Break Free"): "Follow the letter shown". While a prompt waits, the Xbox A / B / X / Y give the 3DS A / B / X / Y, so you press what you see; outside prompts the layout is unchanged (replaces the B-only trial) |
 | 2026-12-22 | The control scheme notice in missions (see its section): "Always on top, if its necessary it should overlap." (the same top corners, over the HUD); a pad not in use unplugged "Show it, no pause"; plugging in "Nothing"; icon at mission start "No". Mock 18 approved: "Approve as drawn" |
+| 2026-12-22 | The game's prompts show the button to press (see its section): how "Pad now, keyboard keys after a mock"; TYPE B, C, D on the pad "The button that answers it"; TYPE C's shoulders "Game's own "L" / "R"" (no LB / RB pill); the keyboard's grab "Y" "Show what answers it" (E if E answers it, else the left mouse button). Mock 19 for the keyboard first |
+| 2026-12-22 | Mock 19 approved: "Approve look B": the keyboard's key drawn in the game's own disc style (orange, the game's dark rim, a white letter), not the port's keycap. The plain white letter departs on purpose from the game's dark-outlined letters, as drawn. Built after the pad part |
 
 ## Waiting for the user
 
@@ -69,6 +71,8 @@ TYPE B, C, D are not planned yet.
 Nothing on "Signal wheel" or "Pause when the window loses focus" (all answered 2026-12-22).
 
 Nothing on "The control scheme notice in missions" (answered and mock 18 approved, "Approve as drawn", 2026-12-22).
+
+Nothing on "The game's prompts show the button to press" (answered 2026-12-22; mock 19 approved, "Approve look B").
 
 ## TYPE C's weapons and herb
 
@@ -886,6 +890,149 @@ measured. From real captures: `screenshots/pad-type-a/` (play, grab prompt), `sc
   black band), with the icon plate reaching the minimap's corner as mock 18 draws it.
 - New test-script press: `unplug_other` (a pad other than the one in use unplugged), beside `unplug`.
 - **Still untested:** a real 16:10 window, MISSION OVER, the results screen and the time-bonus numbers.
+
+## The game's prompts show the button to press (decided 2026-12-22)
+
+**Decided 2026-12-22, all four answers as recommended (see "Answers" under the questions); both parts built 2026-12-22
+(see "Built" below). Q3 (b) and mock 19's LB / RB pill frame are dropped. Mock 19 approved 2026-12-22, "Approve
+look B": the key in the game's own disc style (orange, the game's dark rim, a white letter), not the port's keycap; the
+white letter departs on purpose from the game's dark-outlined letters, as drawn.** Set aside on 2026-12-21 ("Later,
+own step"); the user, 2026-12-22: "Go for the the game's own "Y" button prompts, which you set aside as a separate step
+then we start a release". A release comes next, so the scope is only the letter in the game's prompt icon: no control
+changes, no new keys, nothing else drawn.
+
+**Today.** The game's prompt icon (uActionIcon, an orange disc with a white 3DS letter, "B Break Free" in
+`screenshots/pad-type-a/prompt_b_natural.png`) asks the button getter (0x49CC10, twin 0x3BDF34) **once, as it appears**,
+and draws that letter from its table (A0 B1 X2 Y3 L4 R5, D-pad up6 right7 down8 left9, L+R 0x24). It always shows the
+3DS button, never the one the player presses on PC.
+
+### Which prompts there are
+| Prompt | mButton | The letter the game draws |
+|---|---|---|
+| **Action** over a pickup, a time bonus, a jump down | 0x80008200 | Y (R in TYPE C) |
+| **Grab / QTE** ("Break Free") | 0x8000 \| face \| D-pad arm or L / R | the face letter A, B, X or Y; in TYPE C the second part (a D-pad arm, L or R: dev-recomp logs which the data uses) |
+| **L+R** (icon 0x24) | | unchecked whether any prompt uses it; dev-recomp searches the data and the icon's callers |
+| **Stick prompts** (roll, direction) | | not in the letter table: the game draws its own arrows / circle pad. Left as they are: the left stick and W A S D both move, so they are not wrong. dev-recomp checks whether one draws a "circle pad" picture; if it does, that is noted, not changed in this step |
+
+### What each one shows
+**The rule:** the icon shows the button or key that answers it on PC, for the device used last, with the player's own
+bindings (zakuro F2), as help and Details do (`details_rows`'s source).
+
+**Controller (Xbox), the game's own icon with a different letter:**
+| | Action (pickup) | Grab letter A / B / X / Y | L / R / D-pad / L+R (TYPE C) |
+|---|---|---|---|
+| TYPE A, the layer on (default bindings) | **A** | the same letter (already right: "Follow the letter shown") | n/a |
+| TYPE A with F2 rebinds (layer off), TYPE B, TYPE D | the Xbox button bound to the 3DS Y: **X** by default | the Xbox button bound to that 3DS button. By default (zakuro's layout by position) A shows **B**, B shows **A**, X shows **Y**, Y shows **X** | n/a |
+| TYPE C | the button bound to the 3DS R: **RB**, drawn as the game's "R" | as the row above (if TYPE C has any) | L **LB** ("L"), R **RB** ("R"), D-pad arms as they are, L+R "L+R" |
+
+- The table has A, B, X, Y, L, R and the D-pad, so every default can be drawn with the game's own art. LB and RB use the
+  game's "L" and "R" (Xbox prints LB / RB: accepted for now, see Q3).
+- A 3DS button bound in F2 to something the table can't draw (LT, RT, a stick click, a stick direction): the icon keeps
+  the game's letter. Rare; flagged, not designed now.
+
+**Keyboard and mouse, our keycap over the game's icon** (the game has no key pictures):
+| | Default key |
+|---|---|
+| Action (pickup, time bonus, jump down) | **E** (TYPE A, B, D); TYPE C: the key bound to the 3DS R, the **right mouse button** (E acts there too, so **E**; dev-recomp confirms E answers it in TYPE C) |
+| Grab A / B / X / Y | the key bound to that 3DS button: A **Q**, B **R**, X **T**, Y **E** if E answers a grab "Y" (dev-recomp checks: E gives Y only "with the player acting"), otherwise the **left mouse button** |
+| L / R / D-pad / L+R (TYPE C) | **Left Shift**, **right mouse**, **1 2 3 4** (as bound), **Shift + right mouse** |
+
+- Several keys on one 3DS button: the first in F2's order. None bound: the game's letter, no keycap.
+- The keycap replaces the game's disc in place: same centre, same height as the disc (wider for "Shift" or a mouse), follows
+  its position, size and alpha each frame (it pops in and fades with the game's), and **no part of the game's letter shows
+  under it** (the disc hidden, or covered fully). "Break Free" and the game's other words stay.
+- Its look is mock 19's question: the port's keycap (`actions.rs` `keycap`, as help's rows) or a key in the game's own disc
+  style (orange, white letter, the same outline), and the mouse buttons as help's small mouse with one button lit.
+
+### When the device changes while a prompt is up
+- **The game's icon always holds the controller's letter** (it is set once, as the icon appears, and the controller's
+  mapping doesn't depend on the device in use). The keycap is drawn over it only while the keyboard is the device used
+  last. So switching either way changes the prompt **the next frame**, with no fade (as the actions bar and the scheme
+  notice, which announces the change), and the game's icon is never asked again.
+- F2 opened during a prompt with a binding changed: the game's letter stays what it was until the next prompt; the keycap
+  follows the new binding at once. Accepted (F2 stops the game; very rare).
+- Pause, help, the grid, focus loss, an unplug: whatever the game does with its icon, the keycap does the same (hidden
+  when the game hides it). The scheme notice and the signal wheel are drawn over the keycap (it goes under every port
+  layer, right after the game's picture).
+
+### How: change the game's letter on the pad, draw a keycap only for the keyboard (recommended)
+1. **Pad: the game's own table.** At the icon's call of the getter (its return addresses 0x3BC1AC, 0x3BC49C, 0x49AEA8,
+   0x49B184, as dev-recomp's note), answer the 3DS button whose **letter** matches the Xbox button bound to the asked one.
+   The param's own calls (the press check every frame) are untouched, so what answers the prompt never changes.
+   No art, no mock, the game's look and animation, small: fit for the release.
+2. **Keyboard: our keycap over the icon.** Needs the icon's on-screen rectangle and alpha each frame (dev-recomp finds
+   them in uActionIcon). Visual: mock 19 first.
+- Rejected for now: redrawing every prompt with the port's own glyphs, pad included (consistent with help and the bars,
+  but more to build and test, and loses the game's look); a keycap beside the game's letter (as RE:VS's handoff section 4):
+  "Y" next to "E" reads as two buttons.
+- If step 2 is not ready when the release is due: release with step 1 only and say in the notes that keyboard prompts still
+  show the 3DS letters (Q1 option b).
+
+### Rules
+1 (pointer untouched), 3 (n/a: not a menu; the icon fades as the game's), 5 (no bar), 7, 9, 11 (not a menu), 12 (nothing
+changes the window), 13 (no motion), **14: no key is added, moved or removed**, so the controls picture and help don't
+change; the prompts are "the on-screen hints" of rule 14 and now match it. Nothing breaks a rule.
+
+### Questions for the user
+- **Q1 How.** (a) **Recommended:** the game's own letters on the pad now (no mock), our keycap over the icon on the keyboard
+  (mock 19); if the keycap isn't ready by the release, the release has the pad part only. (b) Pad only for this release,
+  keyboard later. (c) Our own glyphs for both, pad included (one mock, more work, after the release).
+- **Q2 TYPE B, C, D on the pad.** (a) **Recommended:** show the Xbox button that answers it today (letters swapped by
+  position: the game's "Y" shows X, "A" shows B...): it is only the binding look-up step 1 already does. (b) Leave them
+  showing the 3DS letters until each type is laid out ("one controller type at a time").
+- **Q3 LB / RB in TYPE C.** (a) **Recommended:** the game's "L" / "R" for now (its own art; TYPE C isn't laid out). (b) Our
+  "LB" / "RB" pill over the icon, as the keyboard's keycap (mock 19 frame).
+- **Q4 The keyboard's "Y" in a grab.** (a) **Recommended:** show E if E answers it, else the left mouse button (what works
+  today, no control change). (b) Make E answer every "Y" prompt and show E (a small control change, its own test).
+
+### Built (2026-12-22), by dev-recomp (wins over the design text where they differ)
+- **Both parts built:** the pad (the game's own letters) and the keyboard in look B.
+- **The action icon asks the getter every frame**; a grab's icon asks once, as it appears.
+- **E does not answer a grab's "Y"** (tested), so the left mouse button shows there (Q4, "Show what answers it").
+- **L+R:** no prompt using it was found, so it is left as the game draws it.
+- **Keyboard:** the game's icon is hidden at the GPU and our key is drawn in its place. The icon's three pieces (glow, disc,
+  letter) come from its 512x256 HUD sheet; zakuro patch 0023 is the texture watch.
+- **Untested so far:** a real pickup, time-bonus or jump-down prompt (only seen in the log); TYPE C on a real grab (tested
+  only with the letter forced).
+
+### Answers (the user, 2026-12-22)
+- Q1: "Pad now, keyboard keys after a mock" (a).
+- Q2: "The button that answers it" (a).
+- Q3: "Game's own "L" / "R"" (a): no LB / RB pill.
+- Q4: "Show what answers it" (a): E if E answers a grab "Y", else the left mouse button; no control change.
+
+### What mock 19 must show (`screenshots/mock/m7/19_prompt_keys.html`, designer-ui-ux; the user approves first)
+From the real grab captures in `screenshots/pad-type-a/` (`prompt_b_natural.png`, `prompt_x_shown_forced.png`,
+`prompt_letters_XABY_freed.png`) and a capture of a pickup's "Y" (to take: none exists yet).
+1. **Keyboard, grab:** "Break Free" with the keycap in the game's disc place, for **Q**, **R**, **T** and **E**, in two looks
+   side by side: (A) the port's keycap as help's rows, (B) a key in the game's own disc style. Same height as the disc.
+2. **Keyboard, a mouse button** (left mouse, for Q4's fallback, and right mouse for TYPE C) in the same two looks.
+3. **Keyboard, Action over a pickup:** E in place of the "Y".
+4. **Pad, for reference (no new art):** the same pickup with the game's "A" (TYPE A), and a TYPE B grab showing "X" for
+   the game's "Y", so the user sees what Q2 (a) gives.
+5. TYPE C (Q3): "Left Shift", "1"-"4" and Shift + right mouse (L+R, the widest) in the chosen look; and Q3 (b)'s LB / RB
+   pill over the game's disc.
+6. Notes: the disc's size in 1080p pixels, how much wider "Shift" and the mouse are, and that the keycap sits under the
+   scheme notice and the signal wheel.
+
+States with no real screenshot, to check in the build: a pickup's, time bonus's and jump down's prompt with the keycap;
+TYPE C's L / R / D-pad prompts and any L+R; two prompts at once (if the game ever shows two); a prompt over MISSION START,
+under the scheme notice, under the signal wheel; 16:10 and 21:9.
+
+### Tests (after dev-recomp's checks; testers, hidden and muted, on a copy of `%APPDATA%\REM3D`, never commit)
+1. **TYPE A pad, layer on:** a pickup, a time bonus and a jump down show the game's "A"; Xbox A answers. Grabs forced to each
+   letter (`REM3D_PROMPT_BUTTON` 80001010, 80002020, 80004040, 80008080) show that letter and are answered by it, as now.
+2. **TYPE A with one F2 rebind, TYPE B, TYPE D:** the action shows "X"; grabs show the swapped letter, and the button shown
+   frees the player (the one under the 3DS letter would fail).
+3. **TYPE C:** the action shows "R" (RB answers); its grab prompts' L / R / D-pad shown as bound and answered by them.
+4. **Keyboard, each type:** every prompt above shows the bound key (E, Q, R, T, mouse, Shift, 1-4), the key shown answers
+   it; with keys rebound in F2 the new key shows; with none bound, the game's letter. No part of the game's letter peeks
+   out (frame grabs, zoomed), at 16:9, 16:10, 21:9, 30 and 60 fps; it pops in and fades with the game's.
+5. **Switching device with a prompt up** (key, then pad button, then key): the next frame shows the other one; no flicker,
+   nothing answered or failed by the switch itself. F2 rebind during a prompt: keycap follows.
+6. **Nothing else moved:** the press checks are unchanged (a wrong button still fails, the shown one frees), the controls
+   picture and help unchanged, the scheme notice and the wheel over the keycap.
+7. For the user's hands: a real pickup, time bonus, jump down and grab on the keyboard and on the pad.
 
 ## Help prompt in a mission
 
