@@ -910,6 +910,18 @@ per mock 1; the game's own logic still runs them.
     `wrong-input game <reason>`, never opens a dialog nor waits; `rem3d.exe --data` with no set-up game exits 1
     instead of asking. No `settings` in 0.1.0 (they came with RECOMP SETTINGS, see above). Checked against the schema with a small draft-07 checker (no jsonschema here).
   - Notes to publish with it: only TYPE A on keyboard and mouse was tested by hand; controllers and TYPE B/C/D not.
+- **0.2.0, Windows x64 (prepared 2026-12-23).** `package.ps1 -Out build\release-0.2.0` makes
+  `Rust.Recomp.REM3D-v0.2.0-windows-x64.zip` (90.9 MB, 375 files): 0.1.0's files plus `link\pieces.txt`,
+  `overrides\focus_pause.c` and `signal_wheel.c`, and Real-ESRGAN in `realesrgan\` (4 files and its licence). Nothing
+  of the game.
+  - Fresh unzip in a folder with spaces, PATH only Windows' folders, APPDATA and LOCALAPPDATA empty: 14:52 on the
+    i9-10850K (code 8:19 for 359 files, textures 6:07 for 617), `game\` 3.2 GB; every file in RecompLauncher's
+    `done` list made. Hidden runs on a copied data folder reached the title on an empty save and played mission states.
+  - Update: 0.1.0 set up from its zip (8:17), 0.2.0 unzipped over it, its setup with no argument took the game from
+    `game\`, kept the copy and data files and compiled everything once more (13:11 with the textures); run again it
+    says "set up already". The updated folder started and loaded the texture pack.
+  - Notes to publish with it: TYPE A tested by hand on keyboard and mouse and an Xbox controller; TYPE B/C/D on a
+    controller, other controllers, 16:10 and RecompLauncher's own settings page not.
 
 ## What stays 3DS-shaped, and why
 
