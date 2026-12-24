@@ -694,6 +694,12 @@ per mock 1; the game's own logic still runs them.
     and DLL, from a cold start (a saved state holds the rate). The other three off, each in a mission.
   - A new option for an override has to go through a FrontendOption or `zakuro::set_env`, never `std::env::set_var`.
 - The skill name "Thunderbolt" was a little wider than its room in CHARACTER SELECT: a word too long is drawn smaller (`skill_lines`, `person.rs`).
+- OPTIONS froze the title (2026-12-24, the user; the game's own fault, in 0.2.0 too, w/ its own menus as well): pressed while the
+  title still fades in after the hub, for about 1.5 s, it never opened, and the title took no press any more, its music on.
+  - aMerceTitle::vf8 (0x4DC098, state +0x4C) opens the options on seeing the title's animation 0x24, one frame long, and looks only
+    from state 9 on, after the fade; the title (state +0x17C 19) takes presses before (its +0x194 has 0x10 till then).
+  - `title_options_wait` (`menus.c`) keeps the press till the flow looks: OPTIONS is up about 2 s after such a press.
+  - Neither the frame rate nor RECOMP SETTINGS had a part in it.
 - Inventory grid on Tab and the mission's "F1 Help" prompt (2026-12-20, mocks 12 v2 and 11,
   keyboard and mouse only; docs/DESIGN-CONTROLS.md has the rules). `overrides/inventory.c` hands
   the player's cBioItemPack (uPlayer +0xDDC: slots 0-2 weapons, 3 herb, 4-5 grenades, counts at

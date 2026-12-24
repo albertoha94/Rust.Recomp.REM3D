@@ -678,6 +678,32 @@ uint32_t help_sound(Context *ctx, uint32_t at) {
     return unit_sound(ctx, at, ctx->r[0], one == OPT_MOVE ? 5 : one == HELP_OPENS ? 8 : 3);
 }
 
+/* OPTIONS picked while the title still fades in after the hub. The flow above it (aMerceTitle::vf8
+ * 0x4DC098, its state +0x4C: 8 waits for the fade, 9 for a pick) opens the options on seeing the
+ * title play one animation, 0x24, at the end of its way out, for a single frame. But the title takes
+ * presses in 8 already (its +0x194 has 0x10 until 9), for about 1.5 s: played then, nobody saw it,
+ * and the title waited in state 24 for good, no press doing anything. The game's own fault, w/ its
+ * own menus too. So the press waits here for the flow; moving off OPTIONS or going back drops it. */
+#define TITLE_FADES_IN 0x10u /* title +0x194 */
+#define TITLE_LIST 19        /* title +0x17C: the list takes presses */
+#define TITLE_OPTIONS 1      /* title +0x184: the box on OPTIONS */
+static void title_options_wait(Context *ctx, uint32_t unit) {
+    static int waits;
+    uint32_t pad = mem_read32(ctx, PAD_PTR);
+    if (!pad || mem_read8(ctx, unit + 0x17C) != TITLE_LIST || mem_read32(ctx, unit + 0x184) != TITLE_OPTIONS) {
+        waits = 0;
+        return;
+    }
+    uint32_t pressed = mem_read32(ctx, pad + 0x94);
+    if (mem_read32(ctx, unit + 0x194) & TITLE_FADES_IN) {
+        if (pressed & PAD_A) waits = 1;
+        mem_write32(ctx, pad + 0x94, pressed & ~PAD_A);
+    } else if (waits) {
+        waits = 0;
+        mem_write32(ctx, pad + 0x94, pressed | PAD_A);
+    }
+}
+
 RECOMP_OVERRIDE(0x004AD8A4) { /* uTitleMerce::vf8, its update */
     if (sound_call.at == 0x004AD8A4u) {
         /* a sound's call the host carried on came back: vf8 as it was */
@@ -693,6 +719,7 @@ RECOMP_OVERRIDE(0x004AD8A4) { /* uTitleMerce::vf8, its update */
         title_mouse(ctx, ctx->r[0]);
         title_quit(ctx, ctx->r[0]);
     }
+    title_options_wait(ctx, ctx->r[0]);
     TAIL_CALL(RECOMP_ORIGINAL(0x004AD8A4));
 }
 
