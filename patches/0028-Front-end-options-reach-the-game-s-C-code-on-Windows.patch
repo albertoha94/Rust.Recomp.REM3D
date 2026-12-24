@@ -1,0 +1,73 @@
+From 250b0cfa648225480ebfc36499164071ae6f8b52 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Thu, 24 Dec 2026 16:39:20 -0600
+Subject: [PATCH 28/30] Front end: options reach the game's C code on Windows
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/zakuro/src/lib.rs | 44 +++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 43 insertions(+), 1 deletion(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 4615779..3d76b80 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -218,12 +218,54 @@ fn app_name() -> &'static str {
+     frontend().map_or("Zakuro", |frontend| frontend.name.as_str())
+ }
+ 
++/// sets an environment variable for the game's patches too, which are C and read it w/ getenv. On
++/// Windows getenv looks in the C runtime's own copy, made as the program starts, and std's set_var
++/// changes only the system's, so the runtime is told as well (a code library shares it, ucrtbase)
++pub fn set_env(name: &str, value: &str) {
++    std::env::set_var(name, value);
++    #[cfg(windows)]
++    {
++        extern "C" {
++            fn _putenv_s(name: *const std::ffi::c_char, value: *const std::ffi::c_char) -> i32;
++        }
++        let (Ok(name), Ok(value)) = (std::ffi::CString::new(name), std::ffi::CString::new(value)) else { return };
++        // SAFETY: two strings that end in 0, which the runtime copies
++        unsafe { _putenv_s(name.as_ptr(), value.as_ptr()) };
++    }
++}
++
++#[cfg(test)]
++mod set_env_tests {
++    /// what the game's patches get, which are C
++    fn from_c(name: &std::ffi::CStr) -> Option<String> {
++        extern "C" {
++            fn getenv(name: *const std::ffi::c_char) -> *const std::ffi::c_char;
++        }
++        // SAFETY: a string that ends in 0 or null, copied before anything changes it
++        unsafe {
++            let value = getenv(name.as_ptr());
++            (!value.is_null()).then(|| std::ffi::CStr::from_ptr(value).to_string_lossy().into_owned())
++        }
++    }
++
++    #[test]
++    fn the_games_c_code_sees_an_option() {
++        let name = "ZAKURO_TEST_SET_ENV";
++        assert_eq!(from_c(c"ZAKURO_TEST_SET_ENV"), None);
++        for value in ["0", "1"] {
++            super::set_env(name, value);
++            assert_eq!(from_c(c"ZAKURO_TEST_SET_ENV").as_deref(), Some(value));
++            assert_eq!(std::env::var(name).as_deref(), Ok(value));
++        }
++    }
++}
++
+ /// the front end's options as environment variables, for the game's own patches to read
+ fn export_frontend_options(settings: &Settings) {
+     let Some(frontend) = frontend() else { return };
+     for option in &frontend.options {
+         let on = option.forced.unwrap_or_else(|| settings.frontend.get(&option.key).copied().unwrap_or(option.default));
+-        std::env::set_var(&option.key, if on { "1" } else { "0" });
++        set_env(&option.key, if on { "1" } else { "0" });
+     }
+ }
+ 
+-- 
+2.35.1.windows.2
+

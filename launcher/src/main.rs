@@ -259,7 +259,7 @@ fn main() {
             }
             Err(error) => {
                 eprintln!("[rem3d] the game's own menus stay: {error}");
-                std::env::set_var("REM3D_OWN_MENUS", "0");
+                zakuro::set_env("REM3D_OWN_MENUS", "0");
             }
         }
     }

@@ -680,12 +680,19 @@ per mock 1; the game's own logic still runs them.
     called it corrupted and offered to delete it. It is waited for now, up to 5 s.
   - Focus lost while a mission loads: the pause's ask was dropped, now it waits and pauses once in play
     (`rem3d_mission_loads`, `focus_pause.c`).
-  - Open, older than this: on Windows FRAME RATE 30 (RECOMP SETTINGS) and `--frame-rate 30` do nothing, the game stays at
-    60; only REM3D_60FPS=0 in the environment works. Likely cause: `export_frontend_options` (zakuro) sets the variable
-    with Rust's `set_var`, which the C code's `getenv` doesn't see there.
+  - FRAME RATE 30 did nothing on Windows (0.2.0 has the bug): fixed, see "Options the game's C code reads" below.
   - `REM3D_LOAD_LOG=<file>` logs loads and messages with the game frame.
   - Test states keep the absolute folder of the shared extra data (Play Coins) they were made with: a purchase from an old
     state is written there, not into the run's copy. Make states from a cold start in the test's own folder.
+- Options the game's C code reads (2026-12-23; 0.2.0 has the bug). On Windows Rust's `set_var` changes the system's environment
+  only; the C runtime keeps the copy it made at the start, which is what `getenv` reads. So an option from settings.toml or the command
+  line never reached the overrides; only one set outside did.
+  - zakuro `set_env` now sets both (`_putenv_s`). The dev build and the release's DLL use the same runtime (ucrtbase).
+  - It hit FRAME RATE, Widescreen 16:9, HUD at the screen edges and Map on the top screen when they were off (their defaults are on),
+    and REM3D_OWN_MENUS=0 when our menus can't load, which left the title with no menu at all.
+  - Checked by the frames counted (REM3D_FPS_LOG): 30 and 60 from the saved setting, `--frame-rate` and REM3D_60FPS, dev build
+    and DLL, from a cold start (a saved state holds the rate). The other three off, each in a mission.
+  - A new option for an override has to go through a FrontendOption or `zakuro::set_env`, never `std::env::set_var`.
 - Inventory grid on Tab and the mission's "F1 Help" prompt (2026-12-20, mocks 12 v2 and 11,
   keyboard and mouse only; docs/DESIGN-CONTROLS.md has the rules). `overrides/inventory.c` hands
   the player's cBioItemPack (uPlayer +0xDDC: slots 0-2 weapons, 3 herb, 4-5 grenades, counts at
