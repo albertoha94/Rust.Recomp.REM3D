@@ -693,6 +693,9 @@ per mock 1; the game's own logic still runs them.
   - Checked by the frames counted (REM3D_FPS_LOG): 30 and 60 from the saved setting, `--frame-rate` and REM3D_60FPS, dev build
     and DLL, from a cold start (a saved state holds the rate). The other three off, each in a mission.
   - A new option for an override has to go through a FrontendOption or `zakuro::set_env`, never `std::env::set_var`.
+- Mission results, facts for our own screen (2026-12-24, looked at only, nothing built): docs/DESIGN-RESULTS.md. Time up gives results on 2-1, 3-4,
+  4-1 to 4-5, 5-1 to 5-4 and LV.EX, "Continue?" on the others; medal notices are what holds OK back; the first clear of 5-5 runs the
+  credits and saves only at their end.
 - The skill name "Thunderbolt" was a little wider than its room in CHARACTER SELECT: a word too long is drawn smaller (`skill_lines`, `person.rs`).
 - OPTIONS froze the title (2026-12-24, the user; the game's own fault, in 0.2.0 too, w/ its own menus as well): pressed while the
   title still fades in after the hub, for about 1.5 s, it never opened, and the title took no press any more, its music on.
