@@ -386,6 +386,7 @@ name = "rem3d-setup"
 version = "0.2.0"
 dependencies = [
  "flate2",
+ "libc",
  "png",
  "rayon",
  "recomp3ds",

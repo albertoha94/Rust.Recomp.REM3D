@@ -18,6 +18,10 @@
 //! The compiler reads that same text, so a declaration missed here is a compile error, never a
 //! wrong object. How this was checked: PORT_ROADMAP.md, Releases.
 //!
+//! Mac and Linux: the same into librem3d_game.dylib or .so (pieces.rs), with the package's or the
+//! system's compiler (system/unix.rs), which its --version tells apart. There the library is linked
+//! without the program: rem3d gives it its functions when it loads it.
+//!
 //! This file's text is part of the code's id (pieces.rs): changing it, comments too, makes the next
 //! release run a (short) setup.
 
@@ -31,13 +35,26 @@ use std::time::Instant;
 use recomp3ds::build::{self, Event};
 use sha2::{Digest, Sha256};
 
-use crate::pieces::{self, hex, part};
+use crate::pieces::{self, hex, part, LIBRARY};
+use crate::system::{low_priority, HINTS_IN};
 use crate::{log, say, step, Progress, Step};
 
 /// 3dsrecomp's own flags (its compile.rs): floats must round as the console's do
-const FLAGS: [&str; 4] = ["-O2", "-ffp-contract=off", "-fno-math-errno", "-w"];
+const FLAGS: &[&str] = if cfg!(windows) {
+    &["-O2", "-ffp-contract=off", "-fno-math-errno", "-w"]
+} else {
+    &["-O2", "-ffp-contract=off", "-fno-math-errno", "-w", "-fPIC", "-fvisibility=hidden"]
+};
 /// no time in the DLL: the same input makes the same file
-const LINK: [&str; 4] = ["-shared", "-static", "-s", "-Wl,--no-insert-timestamp"];
+const LINK: &[&str] = if cfg!(windows) {
+    &["-shared", "-static", "-s", "-Wl,--no-insert-timestamp"]
+} else if cfg!(target_os = "macos") {
+    &["-dynamiclib", "-Wl,-x", "-Wl,-install_name,@rpath/librem3d_game.dylib"]
+} else {
+    &["-shared", "-s"]
+};
+/// what C puts before a name: names in __asm__ need it too
+const UNDERSCORE: &str = if cfg!(target_os = "macos") { "_" } else { "" };
 /// what clang and lld would also take their options and folders from
 const CLANG_VARIABLES: [&str; 10] = [
     "CCC_OVERRIDE_OPTIONS",
@@ -68,16 +85,23 @@ fn clang(program: &Path, work: &Path) -> Command {
     for name in CLANG_VARIABLES {
         command.env_remove(name);
     }
+    if cfg!(not(windows)) {
+        // Zig's scratch (about 240 MB) goes with the work folder
+        for name in ["ZIG_GLOBAL_CACHE_DIR", "ZIG_LOCAL_CACHE_DIR"] {
+            command.env(name, work.join("zig-cache"));
+        }
+    }
     command
 }
 
-/// makes game\rem3d_game.dll and its marker, code.version
-pub fn make(game: &Path, root: &Path, pieces: &pieces::Pieces, out: &Path) -> Result<(), String> {
-    let program = root.join("clang").join("bin").join("clang.exe");
+/// makes game\rem3d_game.dll and its marker, code.version, with the C compiler program, jobs of it at
+/// once at most
+pub fn make(game: &Path, root: &Path, program: &Path, jobs: Option<usize>, pieces: &pieces::Pieces, out: &Path) -> Result<(), String> {
     let work = out.join("build");
     let _ = std::fs::remove_dir_all(&work);
     // 3dsrecomp also takes in %APPDATA%\3dsrecomp\*.hints, which Zakuro leaves on a PC that played
-    // the game in it; an empty folder instead, so every PC builds the same code (as build.ps1 does)
+    // the game in it; an empty folder instead, so every PC builds the same code (as build.ps1 does).
+    // system.rs has the variable that leads there on each system
     let empty = work.join("empty-appdata");
     // only this release's overrides: an unzip over an older one leaves its files there
     let overrides = work.join("overrides");
@@ -88,8 +112,8 @@ pub fn make(game: &Path, root: &Path, pieces: &pieces::Pieces, out: &Path) -> Re
         std::fs::copy(root.join("overrides").join(name), overrides.join(name)).map_err(|e| format!("could not copy overrides\\{name}: {e}"))?;
     }
 
-    let appdata = std::env::var_os("APPDATA");
-    std::env::set_var("APPDATA", &empty);
+    let appdata = std::env::var_os(HINTS_IN);
+    std::env::set_var(HINTS_IN, &empty);
     step(Step::Code, 0.0, "Writing the game's code as C (3dsrecomp)");
     let generated = build::generate(game, |_| work.clone(), Some(&overrides), recomp3ds::Mods::default(), &|event| match event {
         Event::Note(note) => log(&format!("3dsrecomp: {note}")),
@@ -97,23 +121,23 @@ pub fn make(game: &Path, root: &Path, pieces: &pieces::Pieces, out: &Path) -> Re
         _ => {}
     });
     match appdata {
-        Some(appdata) => std::env::set_var("APPDATA", appdata),
-        None => std::env::remove_var("APPDATA"),
+        Some(appdata) => std::env::set_var(HINTS_IN, appdata),
+        None => std::env::remove_var(HINTS_IN),
     }
     let sources = regroup(&work, generated?.sources)?;
 
     step(Step::Code, 0.03, "Looking for what changed");
-    if !clang(&program, &work).arg("--version").output().is_ok_and(|output| output.status.success()) {
+    if !clang(program, &work).arg("--version").output().is_ok_and(|output| output.status.success()) {
         return Err(format!("the bundled compiler ({}) doesn't run. Unzip the whole release again.", program.display()));
     }
-    let units = units(&program, &work, &sources)?;
+    let units = units(program, &work, &sources, jobs)?;
     let objects = out.join("objects");
     std::fs::create_dir_all(&objects).map_err(|e| format!("could not create {}: {e}", objects.display()))?;
-    let mut names = kept(&objects, &units)?;
+    let mut names = kept(&objects, &units, jobs)?;
     let missing: Vec<&Unit> = units.iter().filter(|unit| !names.contains_key(&unit.key)).collect();
     say(&format!("  {} of {} files to compile", missing.len(), units.len()));
     if !missing.is_empty() {
-        names.extend(compile(&program, &work, &objects, &missing)?);
+        names.extend(compile(program, &work, &objects, &missing, jobs)?);
     }
 
     step(Step::Code, 0.97, "Linking rem3d_game.dll");
@@ -121,10 +145,20 @@ pub fn make(game: &Path, root: &Path, pieces: &pieces::Pieces, out: &Path) -> Re
     // line ends at 32,767 characters)
     let list: String = units.iter().map(|unit| format!("\"../objects/{}\"\n", names[&unit.key])).collect();
     std::fs::write(work.join("objects.rsp"), list).map_err(|e| format!("could not write the object list: {e}"))?;
-    std::fs::copy(root.join("link").join("librem3d.a"), work.join("librem3d.a")).map_err(|e| format!("could not copy link\\librem3d.a: {e}"))?;
-    let output = clang(&program, &work)
-        .args(LINK)
-        .args(["-o", "rem3d_game.dll", "@objects.rsp", "librem3d.a"])
+    let mut command = clang(program, &work);
+    command.args(LINK).args(["-o", LIBRARY, "@objects.rsp"]);
+    if cfg!(windows) {
+        std::fs::copy(root.join("link").join("librem3d.a"), work.join("librem3d.a")).map_err(|e| format!("could not copy link\\librem3d.a: {e}"))?;
+        command.arg("librem3d.a");
+    } else {
+        command.arg("-lm");
+    }
+    if cfg!(target_os = "macos") {
+        // only the program's own functions may be missing: any other is an error now, not when it's loaded
+        let exports = std::fs::read_to_string(root.join("link").join("exports.txt")).map_err(|e| format!("could not read link\\exports.txt: {e}"))?;
+        command.args(exports.lines().map(str::trim).filter(|name| !name.is_empty()).map(|name| format!("-Wl,-U,_{name}")));
+    }
+    let output = command
         .output()
         .map_err(|e| format!("linking failed: {e}"))?;
     let messages = String::from_utf8_lossy(&output.stderr);
@@ -135,11 +169,11 @@ pub fn make(game: &Path, root: &Path, pieces: &pieces::Pieces, out: &Path) -> Re
         return Err(format!("linking failed ({}): {}", output.status, messages.lines().take(5).collect::<Vec<_>>().join(" / ")));
     }
 
-    let made = std::fs::read(work.join("rem3d_game.dll")).map_err(|e| format!("could not read the linked rem3d_game.dll: {e}"))?;
-    let (dll, marker) = (out.join("rem3d_game.dll"), out.join("code.version"));
+    let made = std::fs::read(work.join(LIBRARY)).map_err(|e| format!("could not read the linked rem3d_game.dll: {e}"))?;
+    let (dll, marker) = (out.join(LIBRARY), out.join("code.version"));
     let _ = std::fs::remove_file(&marker);
     let _ = std::fs::remove_file(&dll);
-    std::fs::rename(work.join("rem3d_game.dll"), &dll).map_err(|e| format!("could not replace game\\rem3d_game.dll (close the game if it's running): {e}"))?;
+    std::fs::rename(work.join(LIBRARY), &dll).map_err(|e| format!("could not replace game\\rem3d_game.dll (close the game if it's running): {e}"))?;
     std::fs::write(&marker, pieces::code_marker(&pieces.id, &made)).map_err(|e| format!("could not write game\\code.version: {e}"))?;
     say(&format!("  game\\rem3d_game.dll: {} MB", made.len() >> 20));
 
@@ -154,12 +188,12 @@ pub fn make(game: &Path, root: &Path, pieces: &pieces::Pieces, out: &Path) -> Re
     Ok(())
 }
 
-/// runs work for 0..count on every core, and gives its results in order
-fn each<T: Send>(count: usize, work: impl Fn(usize) -> Result<T, String> + Sync) -> Result<Vec<T>, String> {
+/// runs work for 0..count on every core, or as many as jobs says, and gives its results in order
+fn each<T: Send>(count: usize, jobs: Option<usize>, work: impl Fn(usize) -> Result<T, String> + Sync) -> Result<Vec<T>, String> {
     let next = AtomicUsize::new(0);
     let done = Mutex::new(BTreeMap::new());
     std::thread::scope(|scope| {
-        for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
+        for _ in 0..jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get())) {
             scope.spawn(|| loop {
                 let index = next.fetch_add(1, Ordering::Relaxed);
                 if index >= count {
@@ -222,19 +256,29 @@ fn regroup(work: &Path, sources: Vec<String>) -> Result<Vec<String>, String> {
 }
 
 /// the files to compile with their keys, 3dsrecomp's own changed as the top of this file says
-fn units(program: &Path, work: &Path, sources: &[String]) -> Result<Vec<Unit>, String> {
+fn units(program: &Path, work: &Path, sources: &[String], jobs: Option<usize>) -> Result<Vec<Unit>, String> {
     let read = |name: &str| std::fs::read_to_string(work.join(name)).map_err(|e| format!("could not read {name}: {e}"));
     let write = |name: &str, text: &str| std::fs::write(work.join(name), text).map_err(|e| format!("could not write {name}: {e}"));
 
     // the compiler and its flags, in every key
-    let bin = program.parent().ok_or("the bundled compiler's folder is unknown")?;
-    let mut files: Vec<PathBuf> = std::fs::read_dir(bin).map_err(|e| format!("could not read {}: {e}", bin.display()))?.flatten().map(|entry| entry.path()).collect();
-    files.sort();
-    let sums = each(files.len(), |i| std::fs::read(&files[i]).map(Sha256::digest).map_err(|e| format!("could not read {}: {e}", files[i].display())))?;
     let mut base = Sha256::new();
-    for (file, sum) in files.iter().zip(&sums) {
-        part(&mut base, file.file_name().unwrap_or_default().to_string_lossy().as_bytes());
-        part(&mut base, sum);
+    if cfg!(windows) {
+        let bin = program.parent().ok_or("the bundled compiler's folder is unknown")?;
+        let mut files: Vec<PathBuf> = std::fs::read_dir(bin).map_err(|e| format!("could not read {}: {e}", bin.display()))?.flatten().map(|entry| entry.path()).collect();
+        files.sort();
+        let sums = each(files.len(), jobs, |i| std::fs::read(&files[i]).map(Sha256::digest).map_err(|e| format!("could not read {}: {e}", files[i].display())))?;
+        for (file, sum) in files.iter().zip(&sums) {
+            part(&mut base, file.file_name().unwrap_or_default().to_string_lossy().as_bytes());
+            part(&mut base, sum);
+        }
+    } else {
+        // the system's compiler has no folder of its own; its headers are in the text it reads
+        for question in ["--version", "-dumpmachine"] {
+            let output = clang(program, work).arg(question).output().map_err(|e| format!("the C compiler didn't start: {e}"))?;
+            // but where it is: an AppImage is in another folder each time
+            let said = String::from_utf8_lossy(&output.stdout);
+            part(&mut base, said.lines().filter(|line| !line.starts_with("InstalledDir:")).collect::<Vec<_>>().join("\n").as_bytes());
+        }
     }
     for flag in FLAGS {
         part(&mut base, flag.as_bytes());
@@ -250,7 +294,7 @@ fn units(program: &Path, work: &Path, sources: &[String]) -> Result<Vec<Unit>, S
     let recomp = read("recomp.h")?;
     let always: HashSet<&str> = identifiers(&recomp).collect();
 
-    let changed = each(sources.len(), |i| {
+    let changed = each(sources.len(), jobs, |i| {
         let source = &sources[i];
         if source == "entries.c" || source == "natives.c" || source.contains('/') {
             return Ok(None);
@@ -269,13 +313,13 @@ fn units(program: &Path, work: &Path, sources: &[String]) -> Result<Vec<Unit>, S
     entries.push_str("\n_Static_assert(sizeof recomp_stale[0] == 1 && sizeof recomp_starts[0] == 4, \"the places below\");\n");
     for (name, first) in changed.iter().flatten().filter_map(|(_, _, place)| place.as_ref()) {
         entries.push_str(&format!(
-            "__asm__(\".globl stale_{name}\\n.set stale_{name}, recomp_stale+{first}\\n.globl starts_{name}\\n.set starts_{name}, recomp_starts+{}\\n\");\n",
+            "__asm__(\".globl {UNDERSCORE}stale_{name}\\n.set {UNDERSCORE}stale_{name}, {UNDERSCORE}recomp_stale+{first}\\n.globl {UNDERSCORE}starts_{name}\\n.set {UNDERSCORE}starts_{name}, {UNDERSCORE}recomp_starts+{}\\n\");\n",
             first * 4
         ));
     }
     write("entries.c", &entries)?;
 
-    each(sources.len(), |i| {
+    each(sources.len(), jobs, |i| {
         let source = sources[i].clone();
         if let Some((key, size, _)) = &changed[i] {
             return Ok(Unit { source, key: key.clone(), size: *size });
@@ -375,7 +419,7 @@ fn unit(source: &str, declared: &[(&str, &str)], always: &HashSet<&str>) -> Opti
 }
 
 /// the objects there already for these files, by key; damaged ones are deleted
-fn kept(objects: &Path, units: &[Unit]) -> Result<HashMap<String, String>, String> {
+fn kept(objects: &Path, units: &[Unit], jobs: Option<usize>) -> Result<HashMap<String, String>, String> {
     let keys: HashSet<&str> = units.iter().map(|unit| unit.key.as_str()).collect();
     let mut names: Vec<String> = Vec::new();
     for entry in std::fs::read_dir(objects).map_err(|e| format!("could not read {}: {e}", objects.display()))?.flatten() {
@@ -384,7 +428,7 @@ fn kept(objects: &Path, units: &[Unit]) -> Result<HashMap<String, String>, Strin
             names.push(name);
         }
     }
-    let whole = each(names.len(), |i| {
+    let whole = each(names.len(), jobs, |i| {
         let path = objects.join(&names[i]);
         let sum = std::fs::read(&path).map(|object| hex(&Sha256::digest(object)[..16])).unwrap_or_default();
         let whole = names[i].ends_with(&format!("-{sum}.o"));
@@ -398,14 +442,12 @@ fn kept(objects: &Path, units: &[Unit]) -> Result<HashMap<String, String>, Strin
 }
 
 /// compiles units into objects, one compiler per core but one, as far as the memory goes (as
-/// 3dsrecomp's compile.rs does), below normal priority; gives the objects' names by key
-fn compile(program: &Path, work: &Path, objects: &Path, units: &[&Unit]) -> Result<HashMap<String, String>, String> {
-    use std::os::windows::process::CommandExt;
-    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
+/// 3dsrecomp's compile.rs does), jobs at most if it's given, below normal priority; gives the objects' names by key
+fn compile(program: &Path, work: &Path, objects: &Path, units: &[&Unit], jobs: Option<usize>) -> Result<HashMap<String, String>, String> {
     // biggest first, so none of them starts last and holds the others up
     let mut order: Vec<&Unit> = units.to_vec();
     order.sort_by_key(|unit| std::cmp::Reverse(unit.size));
-    let jobs = std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(1).max(1);
+    let jobs = jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(1).max(1));
     let budget = crate::free_memory().map(|free| free.saturating_sub(MEMORY_LEFT));
 
     // the next to start, the memory and the number of those running
@@ -437,8 +479,7 @@ fn compile(program: &Path, work: &Path, objects: &Path, units: &[&Unit]) -> Resu
                 // another name until it's complete, and this run's own: a compiler that outlived a
                 // setup cut short may still be writing its file
                 let partial = format!("{}.{}.tmp", unit.key, std::process::id());
-                let result = clang(program, work)
-                    .creation_flags(BELOW_NORMAL_PRIORITY_CLASS)
+                let result = low_priority(&mut clang(program, work))
                     .args(FLAGS)
                     .args(["-I", ".", "-c", &unit.source, "-o", &format!("../objects/{partial}")])
                     .output()

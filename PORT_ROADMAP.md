@@ -852,6 +852,26 @@ per mock 1; the game's own logic still runs them.
 
 ## Releases
 
+- **Mac and Linux / Steam Deck: the setup and the packages' scripts (2026-12-23, for the next release).** Not run on a Mac or a
+  Deck yet, and no package made: the parts that are downloaded aren't here.
+  - `setup/src/system.rs` with `system/windows.rs` and `system/unix.rs`: lock, free memory and space, priority, the upscaler ending
+    with the setup, the compiler. Windows' DLL, objects and output stayed the same (before and after, on copies).
+  - Options: `--out <folder>` (off Windows the default is `game/` in the folder with the saves), `--jobs <n>`, `--cc <compiler>` (not
+    on Windows), and for the start script `--ready` (0: nothing to do, 3: setup needed) and `--can-compile`.
+  - The compiler: Linux `zig/zig-cc` in the package (SteamOS has none), the Mac's own (Command Line Tools). The objects' keys
+    take its `--version` without the `InstalledDir` line: an AppImage is in another folder each time.
+  - The Mac's library may lack only the functions in `link/exports.txt` (`-U`), so a missing name is an error in the setup. C names in
+    `__asm__` need a `_` there. Checked with LLVM's Mac target and linker on Windows, stand-in headers.
+  - `tools/release/package-unix.sh` (`--bare`: the layout without the downloads) makes the dmg and zip, or the AppImage;
+    `tools/release/unix/launcher.sh` starts both, asks for the game file, shows the setup's progress and passes on
+    RecompLauncher's calls. `RECOMPLAUNCHER` with `--out=` is its setup step, with other arguments Play, which links
+    `{install}/game` into the data folder. The icon (`unix/icon.svg`) is a draft of our own: the user hasn't seen it.
+  - `recomplauncher.json` names the AppImage with its version: change it with every version (package-unix.sh checks it).
+  - Checked in WSL: the layout of `--bare`, a full setup from the .cci (360 files, clang, 3 jobs at low priority: 28 min; the
+    library 221 MB), an update (1 file, 17 s) in a moved folder, a setup cut short, two at once, a wrong file, no compiler, the texture
+    steps with a stand-in for Real-ESRGAN (its end when the setup is killed too), RecompLauncher's setup and Play, and 900 frames of
+    the game without a window (0.02% interpreted). The dialogs, Zig, the real upscaler and a window were not.
+  - Next: the downloads and the user's yes, then the Mac's package on the Mac and the AppImage on the Deck.
 - **Mac and Linux / Steam Deck: what every system shares (2026-12-23, for the next release).** Not a package yet: the setup is
   still Windows only.
   - The Mac's graphics work (M1 Air, macOS, zakuro on MoltenVK 1.4.2; hidden runs of the dev build): title, hub and six missions look

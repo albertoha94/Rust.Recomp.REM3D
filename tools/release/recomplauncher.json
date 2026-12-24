@@ -22,14 +22,16 @@
   ],
   "prepare": {
     "program": [
-      "rem3d-setup.exe"
+      "rem3d-setup.exe",
+      "RE The Mercenaries 3D.app",
+      "Rust.Recomp.REM3D-v0.2.0-linux-x86_64.AppImage"
     ],
     "args": [
-      "{input:game}"
+      "{input:game}",
+      "--out={install}/game"
     ],
     "label": "Setting up the game from your copy (about 15 minutes the first time)",
     "done": [
-      "{install}/game/rem3d_game.dll",
       "{install}/game/code.version",
       "{install}/game/romfs/.extracted",
       "{install}/game/setup.version",
@@ -39,7 +41,9 @@
   },
   "start": {
     "program": [
-      "rem3d.exe"
+      "rem3d.exe",
+      "RE The Mercenaries 3D.app",
+      "Rust.Recomp.REM3D-v0.2.0-linux-x86_64.AppImage"
     ],
     "args": [
       "--data",
@@ -186,7 +190,7 @@
   "exit_codes": {
     "0": "ok",
     "1": "The game isn't set up yet, or this version needs its setup to run again.",
-    "2": "rem3d.exe didn't understand its command line."
+    "2": "The game didn't understand its command line."
   },
   "system": {
     "windows": {
@@ -195,6 +199,15 @@
         "vulkan": "1.3"
       }
     },
-    "notes": "Without Vulkan 1.3 the game falls back to OpenGL or to drawing in software, which is slower and hasn't been tested. Setup needs about 4.5 GB of free disk space and takes about 15 minutes the first time, about half of it upscaling the game's textures on the graphics card (longer on a slow one); without Vulkan the game keeps its original textures. After an update it makes only what changed."
+    "linux": {
+      "glibc": "2.39",
+      "graphics": {
+        "vulkan": "1.3"
+      }
+    },
+    "macos": {
+      "version": "11"
+    },
+    "notes": "Without Vulkan 1.3 the game falls back to OpenGL or to drawing in software, which is slower and hasn't been tested. Setup needs about 4.5 GB of free disk space and takes about 15 minutes the first time, about half of it upscaling the game's textures on the graphics card (longer on a slow one); without Vulkan the game keeps its original textures. On a Mac, setup needs Apple's Command Line Tools (xcode-select --install in Terminal). After an update it makes only what changed."
   }
 }

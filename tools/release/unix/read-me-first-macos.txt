@@ -1,0 +1,34 @@
+RE: The Mercenaries 3D (Rust.Recomp.REM3D) for macOS (Apple Silicon)
+====================================================================
+
+No game files are included. The first time you open the app it asks for your
+own copy of the 3DS game: Resident Evil: The Mercenaries 3D, USA, Rev 1, as a
+decrypted .cci or .3ds file. It then makes the game from it on your Mac. That
+takes a while; the game starts by itself when it is done. From then on the app
+starts the game straight away.
+
+1. Drag "RE The Mercenaries 3D" into Applications.
+
+2. The setup needs Apple's Command Line Tools (the C compiler) and about 5 GB
+   of free disk space. If you don't have the tools, open Terminal and run:
+
+       xcode-select --install
+
+3. The app isn't signed by an Apple developer account, so macOS blocks it the
+   first time. Open it once, click Done, then go to System Settings > Privacy
+   & Security, scroll down and click "Open Anyway" next to "RE The Mercenaries
+   3D", and confirm. (On macOS 14 and older you can also right-click the app,
+   choose Open, then Open again.)
+
+The game made from your copy, your saves and your settings are in
+~/Library/Application Support/REM3D (the setup's log: game/setup.log). Delete
+its game folder to start over with another copy; keep the rest, it has your
+saves.
+
+If the images stay as on the 3DS because they couldn't be upscaled, this tries
+again:
+
+    "/Applications/RE The Mercenaries 3D.app/Contents/MacOS/rem3d-launcher" --setup
+
+The controls and all options are in README.md (in the app:
+Contents/Resources/rem3d). Licences: LICENSE and THIRD-PARTY.txt beside it.

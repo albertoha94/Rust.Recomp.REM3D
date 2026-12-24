@@ -1,7 +1,7 @@
 //! rem3d-setup: the setup step of a release. It makes the game on the player's PC from their own
 //! copy of it; the release itself holds nothing of the game (no code, no data, no icon).
 //!
-//!   rem3d-setup.exe [<game file>] [--force] [--no-textures]
+//!   rem3d-setup.exe [<game file>] [--force] [--no-textures] [--out <game\'s folder>] [--jobs <n>]
 //!
 //! The game file is a decrypted dump of RE: The Mercenaries 3D, USA, Rev 1 (.cci or .3ds): the one
 //! given, else one beside this program or kept in game\ from an earlier setup, else picked in a
@@ -30,11 +30,18 @@
 //! how the data files were taken out, code.version which code the DLL is (pieces.rs). rem3d.exe
 //! checks the same marks. --force redoes them all.
 //!
+//! Mac and Linux: the same, made into game/ in the folder with the settings and saves (the program's
+//! own can't be written to), or where --out says. The compiler is the one --cc names, else the one
+//! in zig/ beside this program, else the system's (system/unix.rs). It never asks: the script that
+//! starts the package does (tools/release/unix/launcher.sh), which also uses
+//!   --ready         ends with 0 when there is nothing to do, with 3 when the setup has to run
+//!   --can-compile   ends with 0 when there is a compiler, else says what to do
+//!
 //! RecompLauncher runs it without a console (tools/release/recomplauncher.json): then it prints
 //! `progress <0..1> <text>` lines, a wrong game file ends with `wrong-input game <reason>`, and it
 //! never opens a dialog nor waits for Enter.
 
-use std::io::{BufRead, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -42,9 +49,12 @@ use std::time::Instant;
 use recomp3ds::rom::Title;
 use sha2::Digest;
 
+use system::{free_memory, free_space, only_one, pause_if_own_window, stdout_is_console, words};
+
 mod code;
 mod pictures;
 mod pieces;
+mod system;
 mod texture_set;
 mod textures;
 
@@ -87,18 +97,22 @@ fn step(step: Step, part: f64, text: &str) {
     }
 }
 
+/// marks an end that is neither well nor an error: --ready's no
+const NOT_READY: &str = "\u{1}not-ready";
 /// marks an error about the game file the player gave (RecompLauncher asks for it again)
 const WRONG: &str = "\u{1}wrong-input ";
 
 static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
 
 fn log(text: &str) {
+    let text = words(text);
     if let Some(file) = LOG.lock().unwrap().as_mut() {
         let _ = writeln!(file, "{text}");
     }
 }
 
 fn say(text: &str) {
+    let text = &words(text);
     println!("{text}");
     let _ = std::io::stdout().flush();
     log(text);
@@ -107,6 +121,9 @@ fn say(text: &str) {
 fn main() {
     let started = Instant::now();
     let result = run(started);
+    if result.as_ref().is_err_and(|error| error == NOT_READY) {
+        std::process::exit(3);
+    }
     if let Err(error) = &result {
         println!();
         match error.strip_prefix(WRONG) {
@@ -130,19 +147,42 @@ struct Args {
     /// a developer's build: the folder to make only the textures in, and the upscaler's
     only_textures: Option<PathBuf>,
     upscaler: Option<PathBuf>,
+    /// the folder to make the game in
+    out: Option<PathBuf>,
+    /// a C compiler (not on Windows, where the release has its own)
+    compiler: Option<PathBuf>,
+    /// compilers running at once, at most; none: as many as the PC takes
+    jobs: Option<usize>,
+    /// only the answer
+    ready: bool,
+    can_compile: bool,
 }
 
 fn args() -> Result<Args, String> {
-    let mut args = Args { game: None, force: false, textures: true, only_textures: None, upscaler: None };
+    let mut args = Args { game: None, force: false, textures: true, only_textures: None, upscaler: None, out: None, compiler: None, jobs: None, ready: false, can_compile: false };
     let mut given = std::env::args_os().skip(1);
     while let Some(arg) = given.next() {
-        match arg.to_str() {
+        // --name=value too
+        let (name, joined) = match arg.to_str().filter(|arg| arg.starts_with("--")).and_then(|arg| arg.split_once('=')) {
+            Some((name, value)) => (Some(name), Some(std::ffi::OsString::from(value))),
+            None => (arg.to_str(), None),
+        };
+        let mut value = |what: &str| joined.clone().or_else(|| given.next()).filter(|value| !value.is_empty()).ok_or(what.to_owned());
+        match name {
+            Some("--out") => args.out = Some(value("--out needs a folder")?.into()),
+            Some("--jobs") => {
+                let count = value("--jobs needs a number")?;
+                args.jobs = Some(count.to_str().and_then(|count| count.parse().ok()).filter(|count| *count > 0).ok_or("--jobs needs a number from 1 up")?);
+            }
+            Some("--cc") if cfg!(not(windows)) => args.compiler = Some(value("--cc needs a C compiler")?.into()),
+            Some("--ready") => args.ready = true,
+            Some("--can-compile") => args.can_compile = true,
             Some("--force") => args.force = true,
             Some("--no-textures") => args.textures = false,
-            Some("--only-textures") => args.only_textures = Some(given.next().ok_or("--only-textures needs a folder")?.into()),
-            Some("--upscaler") => args.upscaler = Some(given.next().ok_or("--upscaler needs a folder")?.into()),
+            Some("--only-textures") => args.only_textures = Some(value("--only-textures needs a folder")?.into()),
+            Some("--upscaler") => args.upscaler = Some(value("--upscaler needs a folder")?.into()),
             Some("--help" | "-h" | "/?") => {
-                println!("{NAME} setup\n\n  rem3d-setup.exe [<game file>] [--force] [--no-textures]\n\n{WANTED}\nWithout a file it looks beside this program, then asks.\nAfter an update only what changed is made again. --force makes everything again.\n--no-textures leaves the textures as the game has them; run it again without to upscale them.");
+                say(&format!("{NAME} setup\n\n  rem3d-setup.exe [<game file>] [--force] [--no-textures] [--out <folder>] [--jobs <n>]\n\n{WANTED}\nWithout a file it looks beside this program, then asks.\nAfter an update only what changed is made again. --force makes everything again.\n--no-textures leaves the textures as the game has them; run it again without to upscale them.\n--out is the folder to make the game in, --jobs how many compilers may run at once."));
                 std::process::exit(0);
             }
             Some(other) if other.starts_with("--") => return Err(format!("unknown option {other} (see --help)")),
@@ -157,21 +197,34 @@ fn run(started: Instant) -> Result<(), String> {
     let args = args()?;
     let exe = std::env::current_exe().map_err(|e| format!("this program's folder is unknown: {e}"))?;
     let root = exe.parent().ok_or("this program's folder is unknown")?.to_path_buf();
-    let out = root.join("game");
+    let out = match &args.out {
+        Some(out) => std::path::absolute(out).map_err(|e| format!("{}: {e}", out.display()))?,
+        None => made_in(&root)?,
+    };
+    if let Some(jobs) = args.jobs {
+        // the textures' part of it (code.rs starts the compilers)
+        let _ = rayon::ThreadPoolBuilder::new().num_threads(jobs).build_global();
+    }
     let upscaler = args.upscaler.clone().unwrap_or_else(|| root.join("realesrgan"));
     if let Some(dir) = &args.only_textures {
         return only_textures(dir, &upscaler, args.force);
+    }
+
+    if args.can_compile {
+        return system::compiler(&root, args.compiler.as_deref()).map(|_| ());
+    }
+    if args.ready {
+        return if ready(&root, &out, &upscaler) { Ok(()) } else { Err(NOT_READY.to_owned()) };
     }
 
     say(&format!("{NAME} setup ({SETUP})"));
     say("It recompiles the game on this PC from your own copy of it. Nothing is downloaded.\n");
 
     // the release's own pieces
-    let clang = root.join("clang").join("bin").join("clang.exe");
-    for (piece, what) in [(&clang, "clang\\bin\\clang.exe"), (&root.join("rem3d.exe"), "rem3d.exe")] {
-        if !piece.exists() {
-            return Err(format!("{what} is missing from {}. Unzip the whole release again, into a folder of its own.", root.display()));
-        }
+    let compiler = system::compiler(&root, args.compiler.as_deref())?;
+    let program = if cfg!(windows) { "rem3d.exe" } else { "rem3d" };
+    if !root.join(program).exists() {
+        return Err(format!("{program} is missing from {}. Unzip the whole release again, into a folder of its own.", root.display()));
     }
 
     let pieces = pieces::read(&root)?;
@@ -199,13 +252,10 @@ fn run(started: Instant) -> Result<(), String> {
     };
     let game = match game {
         Some(game) => game,
-        None if !stdout_is_console() => return Err(format!("{WRONG}no game file was given. {WANTED}")),
+        None if cfg!(not(windows)) || !stdout_is_console() => return Err(format!("{WRONG}no game file was given. {WANTED}")),
         None => {
             say("Pick your game file in the window that opened (a decrypted .cci or .3ds).");
-            rfd::FileDialog::new()
-                .set_title("Where is RE: The Mercenaries 3D (USA, Rev 1)?")
-                .add_filter("3DS game", &["cci", "3ds"])
-                .pick_file()
+            system::pick_game()
                 .ok_or(format!("{WRONG}no game file was picked. {WANTED}"))?
         }
     };
@@ -243,7 +293,7 @@ fn run(started: Instant) -> Result<(), String> {
         if free < needed {
             return Err(format!(
                 "there isn't enough free space on the drive of {}: it needs about {:.1} GB, there are {:.1} GB.",
-                root.display(),
+                out.parent().unwrap_or(&out).display(),
                 needed as f64 / 1e9,
                 free as f64 / 1e9
             ));
@@ -289,7 +339,7 @@ fn run(started: Instant) -> Result<(), String> {
     if pieces::code_made(&out, &pieces.id, true) {
         say("The game's code: there already.");
     } else {
-        code::make(&copy, &root, &pieces, &out)?;
+        code::make(&copy, &root, &compiler, args.jobs, &pieces, &out)?;
     }
 
     std::fs::write(out.join("setup.version"), SETUP).map_err(|e| format!("could not write game\\setup.version: {e}"))?;
@@ -328,29 +378,36 @@ fn finished(started: Instant) {
     let took = started.elapsed().as_secs();
     say(&format!("\nDone in {}:{:02}. Start rem3d.exe to play.", took / 60, took % 60));
     // (RecompLauncher, which runs it without a console, gives rem3d.exe a folder of its own)
-    let saves = std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("REM3D")).filter(|_| stdout_is_console());
+    let saves = system::data_home().map(|dir| dir.join("REM3D")).filter(|_| stdout_is_console());
     if let Some(saves) = saves {
         say(&format!("Your saves and settings will be in {}.", saves.display()));
     }
 }
 
+/// where the game is made when nothing says otherwise: beside this program, or off Windows in the
+/// folder with the settings and saves, as rem3d looks for it (launcher/src/places.rs)
+fn made_in(root: &Path) -> Result<PathBuf, String> {
+    if cfg!(windows) {
+        return Ok(root.join("game"));
+    }
+    let home = system::data_home().ok_or("the folder for programs' data is unknown (is HOME set?); name one with --out")?;
+    Ok(home.join("REM3D").join("game"))
+}
+
+/// --ready: can the game start as it is, by what rem3d checks. Textures that couldn't be made are no
+/// reason to try at every start
+fn ready(root: &Path, out: &Path, upscaler: &Path) -> bool {
+    let Ok(pieces) = pieces::read(root) else { return false };
+    out.join("setup.version").is_file()
+        && pieces::romfs_made(out)
+        && !games_in(out).is_empty()
+        && pieces::code_made(out, &pieces.id, false)
+        && textures::settled(out, upscaler)
+}
+
 /// does game\ have all this release needs, from a setup that finished
 fn set_up(out: &Path, pieces: &pieces::Pieces) -> bool {
     out.join("setup.version").is_file() && pieces::romfs_made(out) && !games_in(out).is_empty() && pieces::code_made(out, &pieces.id, true)
-}
-
-/// keeps a second setup out of the same game\ while this one runs (Windows frees it, however it ends)
-fn only_one(out: &Path) -> Result<std::fs::File, String> {
-    use std::os::windows::fs::OpenOptionsExt;
-    const DELETE_ON_CLOSE: u32 = 0x0400_0000;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .share_mode(0)
-        .custom_flags(DELETE_ON_CLOSE)
-        .open(out.join("setup.lock"))
-        .map_err(|e| format!("another setup is running in {}, or it can't be written to ({e}).", out.display()))
 }
 
 fn games_in(dir: &Path) -> Vec<PathBuf> {
@@ -461,7 +518,7 @@ impl Progress {
     /// from and to are parts (0 to 1) of the step
     fn new(what: &str, step: Step, from: f64, to: f64) -> Progress {
         log(what);
-        Progress { what: what.to_owned(), console: stdout_is_console(), shown: None, from: whole(step, from), to: whole(step, to) }
+        Progress { what: words(what), console: stdout_is_console(), shown: None, from: whole(step, from), to: whole(step, to) }
     }
 
     fn show(&mut self, done: u64, total: u64, detail: &str) {
@@ -587,57 +644,4 @@ fn icon(game: &Path) -> Option<Vec<u8>> {
         }
     }
     Some(rgba)
-}
-
-#[link(name = "kernel32")]
-extern "system" {
-    fn GetDiskFreeSpaceExW(dir: *const u16, free: *mut u64, total: *mut u64, total_free: *mut u64) -> i32;
-    fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32;
-    fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
-    fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
-    fn GetConsoleMode(handle: *mut std::ffi::c_void, mode: *mut u32) -> i32;
-}
-
-/// Windows' MEMORYSTATUSEX
-#[repr(C)]
-#[derive(Default)]
-struct MemoryStatus {
-    length: u32,
-    load: u32,
-    total: u64,
-    free: u64,
-    others: [u64; 5],
-}
-
-/// the memory nothing uses now
-fn free_memory() -> Option<u64> {
-    let mut status = MemoryStatus { length: std::mem::size_of::<MemoryStatus>() as u32, ..Default::default() };
-    // SAFETY: the structure Windows expects, its length filled in
-    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.free)
-}
-
-fn free_space(dir: &Path) -> Option<u64> {
-    use std::os::windows::ffi::OsStrExt;
-    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
-    let mut free = 0u64;
-    // SAFETY: a NUL-ended path and a u64 to fill in
-    (unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) } != 0).then_some(free)
-}
-
-fn stdout_is_console() -> bool {
-    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
-    let mut mode = 0;
-    // SAFETY: the standard handle and a u32 to fill in
-    unsafe { GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mut mode) != 0 }
-}
-
-/// started from Explorer, the console window would close before anyone read it
-fn pause_if_own_window() {
-    let mut list = [0u32; 2];
-    // SAFETY: room for two ids
-    let count = unsafe { GetConsoleProcessList(list.as_mut_ptr(), 2) };
-    if count == 1 && stdout_is_console() {
-        println!("\nPress Enter to close this window.");
-        let _ = std::io::stdin().lock().read_line(&mut String::new());
-    }
 }

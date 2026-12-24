@@ -18,7 +18,13 @@ zakuro-gpu = { path = "../zakuro/crates/zakuro-gpu", default-features = false }
 flate2 = "1"
 png = "0.18.1"
 rayon = "1"
+
+# only Windows' setup asks for the file itself; elsewhere the start script does
+[target.'cfg(windows)'.dependencies]
 rfd = { version = "0.17.2", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # a project of its own, whatever directory it sits in
 [workspace]

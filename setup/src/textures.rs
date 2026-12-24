@@ -19,7 +19,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -32,12 +31,12 @@ use zakuro_gpu::texture::{sample_texel, TextureFormat};
 use crate::pictures::{self, Kind, Picture, TIMES};
 use crate::pieces::{hex, part};
 use crate::texture_set::{self, Set, FOLDER, FORMAT, MARKER};
-use crate::{free_space, log, say, step, Progress, Step};
+use crate::system::{self, free_space, whole_file, EndsWithUs, UPSCALER as PROGRAM};
+use crate::{log, say, step, Progress, Step};
 
 /// goes up when what is made changes, here or in pictures.rs: the next setup then makes all of it
 /// again
 const METHOD: &str = "1";
-const PROGRAM: &str = "realesrgan-ncnn-vulkan.exe";
 const MODEL: &str = "realesrgan-x4plus";
 /// a picture in the pack is at most this wide or high; the few textures it halves are 1024 wide
 const LARGEST: i32 = 2048;
@@ -104,6 +103,13 @@ pub fn made(out: &Path, upscaler: &Path) -> bool {
     // without the upscaler there's nothing to make better ones with
     let current = id(upscaler).map_or(true, |id| id == set.id);
     current && set.missing == 0 && set.pictures.par_iter().all(|picture| sum(&texture_set::place(out, &picture.file)).is_some_and(|sum| sum == picture.sum))
+}
+
+/// whether there's nothing to make at a start: a set of this release's upscaler, or a note that there
+/// can't be one here or is to be none
+pub fn settled(out: &Path, upscaler: &Path) -> bool {
+    let Some(set) = texture_set::read(out) else { return false };
+    set.state != "made" || id(upscaler).map_or(true, |id| id == set.id) && texture_set::whole(out).is_ok()
 }
 
 /// --no-textures: notes it, unless there's a set
@@ -415,14 +421,6 @@ fn write_whole(dir: &Path, file: &str, bytes: &[u8]) -> Result<(String, u64, Str
     Ok((file.to_owned(), bytes.len() as u64, hex(&Sha256::digest(bytes))))
 }
 
-/// a file, once no program has it open to write any more
-fn whole_file(path: &Path) -> Option<Vec<u8>> {
-    use std::os::windows::fs::OpenOptionsExt;
-    let mut bytes = Vec::new();
-    std::fs::OpenOptions::new().read(true).share_mode(0).open(path).ok()?.read_to_end(&mut bytes).ok()?;
-    Some(bytes)
-}
-
 fn sum(path: &Path) -> Option<String> {
     Some(hex(&Sha256::digest(std::fs::read(path).ok()?)))
 }
@@ -509,10 +507,9 @@ struct Run {
 impl Run {
     /// from and to are both files or both folders
     fn start(upscaler: &Path, from: &Path, to: &Path, said: &Path) -> Result<Run, String> {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
         let errors = std::fs::File::create(said).map_err(|e| format!("could not write {}: {e}", said.display()))?;
-        let child = Command::new(upscaler.join(PROGRAM))
+        let mut command = Command::new(upscaler.join(PROGRAM));
+        command
             .arg("-i")
             .arg(from)
             .arg("-o")
@@ -521,8 +518,8 @@ impl Run {
             .current_dir(upscaler)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(errors)
-            .creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
+            .stderr(errors);
+        let child = system::low_priority_unseen(&mut command)
             .spawn()
             .map_err(|e| format!("Real-ESRGAN couldn't start: {e}"))?;
         let ends = EndsWithUs::new(&child);
@@ -568,45 +565,6 @@ impl Run {
 impl Drop for Run {
     fn drop(&mut self) {
         self.stop();
-    }
-}
-
-/// a Windows job object, which ends the programs in it when its last handle goes: with this program
-struct EndsWithUs(*mut std::ffi::c_void);
-
-#[link(name = "kernel32")]
-extern "system" {
-    fn CreateJobObjectW(security: *const u8, name: *const u16) -> *mut std::ffi::c_void;
-    fn SetInformationJobObject(job: *mut std::ffi::c_void, class: i32, information: *const u64, size: u32) -> i32;
-    fn AssignProcessToJobObject(job: *mut std::ffi::c_void, process: *mut std::ffi::c_void) -> i32;
-    fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
-}
-
-impl EndsWithUs {
-    fn new(child: &Child) -> Option<EndsWithUs> {
-        use std::os::windows::io::AsRawHandle;
-        const EXTENDED_LIMIT_INFORMATION: i32 = 9;
-        const KILL_ON_JOB_CLOSE: u64 = 0x2000;
-        // JOBOBJECT_EXTENDED_LIMIT_INFORMATION is 144 bytes, its LimitFlags at 16
-        let mut limits = [0u64; 18];
-        limits[2] = KILL_ON_JOB_CLOSE;
-        // SAFETY: a job of our own, the structure Windows expects (64-bit), and a child we hold
-        unsafe {
-            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if job.is_null() {
-                return None;
-            }
-            let job = EndsWithUs(job);
-            let set = SetInformationJobObject(job.0, EXTENDED_LIMIT_INFORMATION, limits.as_ptr(), 144) != 0;
-            (set && AssignProcessToJobObject(job.0, child.as_raw_handle()) != 0).then_some(job)
-        }
-    }
-}
-
-impl Drop for EndsWithUs {
-    fn drop(&mut self) {
-        // SAFETY: the handle made in new
-        unsafe { CloseHandle(self.0) };
     }
 }
 
