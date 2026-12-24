@@ -43,6 +43,7 @@ void zakuro_menu_buttons(int in_menu);
 void zakuro_escape_starts(int starts);
 uint32_t zakuro_frontend_take(uint32_t slot);
 uint32_t zakuro_frontend_get(uint32_t slot);
+int zakuro_save_lost(void);
 
 static int title_hides_touch(Context *ctx, uint32_t unit);
 static int option_hides_touch(Context *ctx, uint32_t unit);
@@ -244,7 +245,20 @@ static int dialog_busy(Context *ctx, uint32_t dialog) {
     return anim && mem_read32(ctx, anim + 0xF4) && (mem_read32(ctx, anim + 0x58) & 1);
 }
 
+/* The save worker (0x6A982C) checks opening, sizing and writing the save, but neither closing nor committing
+ * it, and zakuro puts the new save in the old one's place when it's closed. If that last step fails, the
+ * worker's result (sSaveData +0x14C, read once its busy byte +0x148 isn't 1) becomes -13, which the manager
+ * shows as "Failed to save game" and not "Saved." */
+#define SAVE_DATA_PTR 0x008B6418u /* -> sSaveData */
+
+static void save_lost_frame(Context *ctx, uint32_t manager) {
+    uint32_t save = mem_read32(ctx, SAVE_DATA_PTR);
+    if (!save || mem_read8(ctx, manager + 0x13E) != 1 || mem_read8(ctx, save + 0x148) == 1) return;
+    if (zakuro_save_lost() && !mem_read32(ctx, save + 0x14C)) mem_write32(ctx, save + 0x14C, (uint32_t)-13);
+}
+
 RECOMP_OVERRIDE(0x004E88E8) { /* uSaveDataManager::vf8 */
+    save_lost_frame(ctx, ctx->r[0]);
     uint32_t self = ctx->r[0];
     uint32_t dialog = mem_read32(ctx, self + 0x144);
     if (mem_read8(ctx, self + 0x13E) == 2 && dialog) {

@@ -650,6 +650,22 @@ per mock 1; the game's own logic still runs them.
   text ("For user safety, please take a break..."). `title_hides_touch` (`overrides/menus.c`) now keeps the
   title's touch screen down in every state, so the MT Framework logo isn't shown. The save dialogs before
   the intro are another unit (uGUI_Save, 0x87DE2C) and still come up.
+- A failed save keeps the old one (2026-12-23; 0.2.0 has the bug). The game empties MER_SAVE.dat (SetSize 0),
+  writes 8400 bytes, closes and commits, and zakuro did each step on the real file: a write that failed left 0
+  bytes ("corrupted" at the next start), and a read-only file hung the game on "Saving data".
+  - zakuro (`save_file.rs`, `fs.rs`; to be patch 0025, not made yet): a save is written to `.zakuro-new-<name>`
+    beside it, synced, and renamed over the old one when the game closes it. One left by a crash is hidden from
+    the game and replaced by the next save. Only save data; other files are written in place as before.
+  - The error code matters: the game gets past fs codes 200-219 (no space) on a save, but stopped dead on 220
+    (write protected) and 44, and on a failed commit. So every failure but a missing path is "no space", and a
+    commit always goes well.
+  - The game ignores what close and commit return: `save_lost_frame` (`overrides/menus.c`) makes the worker's
+    result a failure if the rename didn't work (`zakuro_save_lost`), so it doesn't say "Saved." then.
+  - Checked in game on copies: read-only, no space (made up) at each step, the program killed mid-save, the save
+    folder gone (the game makes it again) or a file in its place, a first start that can't save, AUTO SAVE on and
+    off, a mission's result saved and loaded again. zakuro's tests pass on Linux too (WSL), and there the write
+    path on a really full disk. Not run on a Mac or a Deck.
+  - Open: with AUTO SAVE on, answering "Failed to save game" tries again, without end while it can't be written.
 - Inventory grid on Tab and the mission's "F1 Help" prompt (2026-12-20, mocks 12 v2 and 11,
   keyboard and mouse only; docs/DESIGN-CONTROLS.md has the rules). `overrides/inventory.c` hands
   the player's cBioItemPack (uPlayer +0xDDC: slots 0-2 weapons, 3 herb, 4-5 grenades, counts at

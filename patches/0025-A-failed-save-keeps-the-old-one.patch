@@ -1,0 +1,904 @@
+From 4573082ff58a8309bd7ae8667db40881424809cf Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Thu, 24 Dec 2026 16:39:20 -0600
+Subject: [PATCH 25/30] A failed save keeps the old one
+
+Saves are written beside the old file and swapped in once complete. A
+read-only file or a full disk is reported to the game as a failure instead
+of hanging it or leaving an empty save.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/zakuro-common/src/result.rs            |   4 +
+ crates/zakuro-core/src/services/fs.rs         | 285 ++++++++++++-
+ .../zakuro-core/src/services/host_archive.rs  |  13 +-
+ crates/zakuro-core/src/services/mod.rs        |   1 +
+ crates/zakuro-core/src/services/save_file.rs  | 375 ++++++++++++++++++
+ crates/zakuro/src/lib.rs                      |   7 +
+ 6 files changed, 670 insertions(+), 15 deletions(-)
+ create mode 100644 crates/zakuro-core/src/services/save_file.rs
+
+diff --git a/crates/zakuro-common/src/result.rs b/crates/zakuro-common/src/result.rs
+index f68df9e..198a671 100644
+--- a/crates/zakuro-common/src/result.rs
++++ b/crates/zakuro-common/src/result.rs
+@@ -291,6 +291,9 @@ pub mod errors {
+     /// 0xC82044BE
+     pub const FS_ALREADY_EXISTS: ResultCode =
+         ResultCode::new(Level::Status, Summary::NothingHappened, Module::Fs, 190);
++    /// 0xC86044D2, no room left for a file
++    pub const FS_NOT_ENOUGH_SPACE: ResultCode =
++        ResultCode::new(Level::Status, Summary::OutOfResource, Module::Fs, 210);
+     /// 0xD960442C
+     pub const FS_NOT_IMPLEMENTED: ResultCode =
+         ResultCode::new(Level::Permanent, Summary::Internal, Module::Fs, 44);
+@@ -359,6 +362,7 @@ mod tests {
+             ("FS_UNEXPECTED_FILE_OR_DIRECTORY", FS_UNEXPECTED_FILE_OR_DIRECTORY.0, 0xE0C0_4702),
+             ("FS_INVALID_PATH", FS_INVALID_PATH.0, 0xE0E0_46BE),
+             ("FS_ALREADY_EXISTS", FS_ALREADY_EXISTS.0, 0xC820_44BE),
++            ("FS_NOT_ENOUGH_SPACE", FS_NOT_ENOUGH_SPACE.0, 0xC860_44D2),
+             ("FS_NOT_IMPLEMENTED", FS_NOT_IMPLEMENTED.0, 0xD960_442C),
+             ("UDS_WIRELESS_OFF", UDS_WIRELESS_OFF.0, 0xC941_1002),
+         ] {
+diff --git a/crates/zakuro-core/src/services/fs.rs b/crates/zakuro-core/src/services/fs.rs
+index 0e0f752..ee04c63 100644
+--- a/crates/zakuro-core/src/services/fs.rs
++++ b/crates/zakuro-core/src/services/fs.rs
+@@ -1,13 +1,16 @@
+ //! fs:USER, the filesystem service, plus the file and dir sessions it hands out
+ 
+-use std::collections::HashMap;
+-use std::path::PathBuf;
++use std::collections::hash_map::{Entry, HashMap};
++use std::collections::HashSet;
++use std::path::{Path, PathBuf};
++use std::sync::atomic::{AtomicBool, Ordering};
+ 
+ use zakuro_common::result::{errors, ResultCode};
+ 
+ use crate::kernel::ipc::{CommandBuffer, Descriptor, Header};
+ use crate::kernel::thread::nanos_to_ticks;
+ use crate::services::host_archive::{self, DirectoryEntry, FormatInfo, HostArchive};
++use crate::services::save_file::SaveFile;
+ use crate::kernel::object::{ClientSession, KObject};
+ use crate::services::Target;
+ use crate::System;
+@@ -201,6 +204,18 @@ pub struct FsState {
+     #[serde(skip)]
+     pub files: HashMap<u32, OpenFile>,
+     pub next_file: u32,
++    /// saves being written, by the file each one replaces once it's closed
++    #[serde(skip)]
++    writing: HashMap<PathBuf, SaveFile>,
++    /// open saves that couldn't be written, the rest written to them fails the same way
++    #[serde(skip)]
++    failed: HashMap<PathBuf, ResultCode>,
++    /// saves that couldn't be put in place after the title closed them
++    #[serde(skip)]
++    unsaved: HashSet<PathBuf>,
++    /// open saves that weren't there before, a failed one goes again
++    #[serde(skip)]
++    created: HashSet<PathBuf>,
+     pub directories: HashMap<u32, OpenDirectory>,
+     pub next_directory: u32,
+     pub priority: u32,
+@@ -216,6 +231,10 @@ impl Default for FsState {
+             next_archive: 0,
+             files: HashMap::new(),
+             next_file: 0,
++            writing: HashMap::new(),
++            failed: HashMap::new(),
++            unsaved: HashSet::new(),
++            created: HashSet::new(),
+             directories: HashMap::new(),
+             next_directory: 0,
+             busy_until: [0; 2],
+@@ -224,7 +243,100 @@ impl Default for FsState {
+     }
+ }
+ 
++static SAVE_LOST: AtomicBool = AtomicBool::new(false);
++
++/// a save the title took for written couldn't be put in place since this was last asked
++pub fn save_lost() -> bool {
++    SAVE_LOST.swap(false, Ordering::Relaxed)
++}
++
+ impl FsState {
++    /// is it a title's save data, which gets replaced whole (see save_file)
++    fn is_save(&self, path: &Path) -> bool {
++        path.starts_with(self.user_dir.join("savedata"))
++    }
++
++    /// where a file's bytes are now, a save being written has them beside it
++    fn contents<'a>(&'a self, path: &'a Path) -> &'a Path {
++        self.writing.get(path).map_or(path, SaveFile::contents)
++    }
++
++    /// changes a save being written, the first change starts it
++    fn change_save(&mut self, path: &Path, change: impl FnOnce(&mut SaveFile) -> std::io::Result<()>) -> Result<(), ResultCode> {
++        if let Some(&code) = self.failed.get(path) {
++            return Err(code);
++        }
++        let result = match self.writing.entry(path.to_owned()) {
++            Entry::Occupied(save) => change(save.into_mut()),
++            Entry::Vacant(place) => SaveFile::begin(path).and_then(|save| change(place.insert(save))),
++        };
++        self.unsaved.remove(path);
++        result.map_err(|error| {
++            log::error!("fs: writing the save {path:?} failed, the old one stays: {error}");
++            self.writing.remove(path);
++            let code = host_archive::error_code(error.kind());
++            self.failed.insert(path.to_owned(), code);
++            code
++        })
++    }
++
++    fn set_size(&mut self, path: &Path, size: u64) -> Result<(), ResultCode> {
++        match self.is_save(path) {
++            true => self.change_save(path, |save| save.set_size(size)),
++            false => host_archive::set_size(path, size),
++        }
++    }
++
++    /// how many bytes made it
++    fn write(&mut self, path: &Path, offset: u64, data: &[u8]) -> Result<usize, ResultCode> {
++        match self.is_save(path) {
++            true => self.change_save(path, |save| save.write_at(offset, data)).map(|()| data.len()),
++            false => Ok(host_archive::write_at(path, offset, data)),
++        }
++    }
++
++    /// puts a written save in place
++    fn finish_save(&mut self, path: &Path) {
++        let Some(save) = self.writing.remove(path) else { return };
++        match save.finish() {
++            Ok(()) => log::debug!("fs: the save {path:?} is in place"),
++            Err(error) => {
++                log::error!("fs: replacing the save {path:?} failed, the old one stays: {error}");
++                self.unsaved.insert(path.to_owned());
++                SAVE_LOST.store(true, Ordering::Relaxed);
++            }
++        }
++    }
++
++    /// a file got closed, a save is complete once nobody has it open anymore
++    fn close_file(&mut self, id: u32) {
++        let Some(OpenFile { backing: FileBacking::Host(path), .. }) = self.files.remove(&id) else { return };
++        if self.files.values().any(|file| matches!(&file.backing, FileBacking::Host(other) if *other == path)) {
++            return;
++        }
++        self.finish_save(&path);
++        let failed = self.failed.remove(&path).is_some() || self.unsaved.remove(&path);
++        // an empty file would pass for a broken save next time
++        if self.created.remove(&path) && failed && host_archive::size_of(&path) == 0 {
++            let _ = std::fs::remove_file(&path);
++        }
++    }
++
++    /// what a title wrote to an archive has to be in place now
++    fn commit(&mut self, archive: &HostArchive) {
++        let Ok(root) = archive.resolve("") else { return };
++        let writing: Vec<PathBuf> = self.writing.keys().filter(|path| path.starts_with(&root)).cloned().collect();
++        for path in writing {
++            self.finish_save(&path);
++        }
++    }
++
++    /// saves being written under a path the title deletes or formats
++    fn drop_saves(&mut self, path: &Path) {
++        self.writing.retain(|save, _| !save.starts_with(path));
++        self.unsaved.retain(|save| !save.starts_with(path));
++    }
++
+     fn add_archive(&mut self, archive: OpenArchive) -> u64 {
+         self.next_archive += 1;
+         let handle = self.next_archive;
+@@ -419,7 +531,11 @@ fn user_command(system: &mut System, buffer: &CommandBuffer, header: Header) ->
+             let path_size = buffer.get(&mut system.memory, 5);
+             let path_ptr = buffer.get(&mut system.memory, 7);
+             let path = decode_path(system, path_type, path_size, path_ptr);
+-            let result = archive_of(system, archive).and_then(|host| match command {
++            let result = archive_of(system, archive).and_then(|host| {
++                system.services.fs.drop_saves(&host.resolve(&path)?);
++                Ok(host)
++            });
++            let result = result.and_then(|host| match command {
+                 0x0804 => host.delete_file(&path),
+                 _ => host.delete_directory(&path, command == 0x0807),
+             });
+@@ -442,6 +558,7 @@ fn user_command(system: &mut System, buffer: &CommandBuffer, header: Header) ->
+             let dest = decode_path(system, dest_type, dest_size, dest_ptr);
+             // renames only ever happen inside one archive
+             let result = archive_of(system, source_archive).and_then(|host| {
++                system.services.fs.finish_save(&host.resolve(&source)?);
+                 if command == 0x0805 {
+                     host.rename_file(&source, &dest)
+                 } else {
+@@ -543,8 +660,14 @@ fn user_command(system: &mut System, buffer: &CommandBuffer, header: Header) ->
+         }
+ 
+         // ControlArchive(archive handle, action, input size, output size, <input>, <output>)
+-        // the one action titles use commits save data, host files do that on every write anyway
++        // the one action titles use commits save data, which a closed save already is
++        // always goes well: titles don't expect a commit to fail and stop dead, a save that couldn't be put in
++        // place is in the log and in save_lost
+         0x080D => {
++            let archive = read_u64(system, buffer, 1);
++            if let Ok(host) = archive_of(system, archive) {
++                system.services.fs.commit(&host);
++            }
+             let descriptors: Vec<u32> = (6..10).map(|i| buffer.get(&mut system.memory, i)).collect();
+             buffer.set(&mut system.memory, 0, Header::new(command, 1, 4).0);
+             buffer.set(&mut system.memory, 1, 0);
+@@ -571,6 +694,7 @@ fn user_command(system: &mut System, buffer: &CommandBuffer, header: Header) ->
+                 duplicate_data: buffer.get(&mut system.memory, 6) & 0xFF != 0,
+             };
+             let archive = HostArchive::save_data(&system.services.fs.user_dir, system.kernel.program_id);
++            system.services.fs.drop_saves(&archive.resolve("").unwrap_or_default());
+             let result = archive.format(info);
+             reply_result(system, buffer, command, result);
+             true
+@@ -589,7 +713,10 @@ fn user_command(system: &mut System, buffer: &CommandBuffer, header: Header) ->
+             let path_ptr = buffer.get(&mut system.memory, 11);
+             let path = path_bytes(system, path_size, path_ptr);
+             let result = match host_archive_for(system, archive_id, &path) {
+-                Some(archive) if archive_id == ARCHIVE_SAVEDATA => archive.format(info),
++                Some(archive) if archive_id == ARCHIVE_SAVEDATA => {
++                    system.services.fs.drop_saves(&archive.resolve("").unwrap_or_default());
++                    archive.format(info)
++                }
+                 _ => Err(errors::FS_INVALID_PATH),
+             };
+             log::debug!("fs: format archive 0x{archive_id:08X} with {info:?} -> {result:?}");
+@@ -732,9 +859,13 @@ fn open_host_file(
+     flags: u32,
+ ) -> Result<u32, ResultCode> {
+     let path = decode_path(system, path_type, path_size, path_ptr);
++    let new = host.resolve(&path).is_ok_and(|host_path| !host_path.exists());
+     let result = host.open_file(&path, flags & OPEN_CREATE != 0);
+     log::debug!("fs: open '{path}' (flags {flags:#X}) -> {:?}", result.as_ref().map(|_| ()));
+     let host_path = result?;
++    if new && system.services.fs.is_save(&host_path) {
++        system.services.fs.created.insert(host_path.clone());
++    }
+     Ok(system.services.fs.add_file(OpenFile {
+         path,
+         backing: FileBacking::Host(host_path),
+@@ -807,26 +938,29 @@ fn file_command(
+             let size = buffer.get(&mut system.memory, 3);
+             let source = buffer.get(&mut system.memory, 6);
+ 
+-            let written = match backing {
++            let result = match backing {
+                 Some(FileBacking::Host(path)) => {
+                     let mut data = vec![0u8; size as usize];
+                     system.memory.read_bytes(source, &mut data);
+-                    host_archive::write_at(&path, offset, &data) as u32
++                    system.services.fs.write(&path, offset, &data)
+                 }
+                 // anything else is read only, the ROM image and the generated system archives have nowhere to put writes
+-                _ => 0,
++                _ => Ok(0),
+             };
+ 
+             buffer.set(&mut system.memory, 0, Header::new(command, 2, 2).0);
+-            buffer.set(&mut system.memory, 1, 0);
+-            buffer.set(&mut system.memory, 2, written);
++            buffer.set(&mut system.memory, 1, result.err().map_or(0, |code| code.0));
++            buffer.set(&mut system.memory, 2, result.unwrap_or(0) as u32);
+             buffer.set(&mut system.memory, 3, (size << 4) | 0xA);
+             buffer.set(&mut system.memory, 4, source);
+             true
+         }
+         // GetSize => u64
+         0x0804 => {
+-            let size = backing.map_or(0, |b| b.size());
++            let size = match &backing {
++                Some(FileBacking::Host(path)) => host_archive::size_of(system.services.fs.contents(path)),
++                other => other.as_ref().map_or(0, FileBacking::size),
++            };
+             buffer.reply(
+                 &mut system.memory,
+                 command,
+@@ -838,7 +972,7 @@ fn file_command(
+         0x0805 => {
+             let size = read_u64(system, buffer, 1);
+             let result = match backing {
+-                Some(FileBacking::Host(path)) => host_archive::set_size(&path, size),
++                Some(FileBacking::Host(path)) => system.services.fs.set_size(&path, size),
+                 _ => Ok(()),
+             };
+             reply_result(system, buffer, command, result);
+@@ -851,7 +985,7 @@ fn file_command(
+         }
+         // close
+         0x0808 => {
+-            system.services.fs.files.remove(&file_id);
++            system.services.fs.close_file(file_id);
+             buffer.reply(&mut system.memory, command, &[]);
+             true
+         }
+@@ -1165,7 +1299,7 @@ fn read_file(system: &mut System, file_id: u32, offset: u64, size: u32, dest: u3
+         }
+         FileBacking::Host(path) => {
+             let mut data = vec![0u8; size as usize];
+-            let count = host_archive::read_at(&path, offset, &mut data);
++            let count = host_archive::read_at(system.services.fs.contents(&path), offset, &mut data);
+             system.write_from_service(dest, &data[..count]);
+             count as u32
+         }
+@@ -1212,3 +1346,126 @@ fn decode_path(system: &mut System, path_type: u32, path_size: u32, path_ptr: u3
+ 
+ /// kept so the descriptor helper stays in scope for the mapped buffer replies above, they build their descriptors by hand
+ pub const _MAPPED_BUFFER_RW: u32 = Descriptor::static_buffer(0, 0);
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::services::save_file::fault::{self, Step};
++    use std::io::ErrorKind;
++
++    /// a title's save data w/ one save in it
++    fn console(name: &str) -> (FsState, HostArchive, PathBuf) {
++        let user_dir = std::env::temp_dir().join(format!("zakuro-fs-{name}-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&user_dir);
++        let archive = HostArchive::save_data(&user_dir, 1);
++        archive.format(FormatInfo::default()).unwrap();
++        let path = archive.resolve("/save.dat").unwrap();
++        std::fs::write(&path, b"old save").unwrap();
++        (FsState { user_dir, ..FsState::default() }, archive, path)
++    }
++
++    fn open(fs: &mut FsState, path: &Path) -> u32 {
++        fs.add_file(OpenFile { path: "/save.dat".into(), backing: FileBacking::Host(path.to_owned()) })
++    }
++
++    #[test]
++    fn a_save_is_in_place_once_its_last_file_is_closed() {
++        let (mut fs, archive, path) = console("closed");
++        let (first, second) = (open(&mut fs, &path), open(&mut fs, &path));
++        fs.set_size(&path, 0).unwrap();
++        assert_eq!(fs.write(&path, 0, b"new"), Ok(3));
++        assert_eq!(fs.write(&path, 3, b" save!"), Ok(6));
++        assert_eq!(std::fs::read(fs.contents(&path)).unwrap(), b"new save!");
++        // the title doesn't get to see the file beside it
++        assert_eq!(archive.list("/").unwrap().len(), 1);
++        fs.close_file(first);
++        assert_eq!(std::fs::read(&path).unwrap(), b"old save");
++        fs.close_file(second);
++        assert_eq!(std::fs::read(&path).unwrap(), b"new save!");
++        assert_eq!(fs.contents(&path), path);
++        fs.commit(&archive);
++        let _ = std::fs::remove_dir_all(fs.user_dir);
++    }
++
++    #[test]
++    fn a_commit_puts_an_open_save_in_place() {
++        let (mut fs, archive, path) = console("commit");
++        let id = open(&mut fs, &path);
++        fs.write(&path, 0, b"new").unwrap();
++        fs.commit(&archive);
++        assert_eq!(std::fs::read(&path).unwrap(), b"new save");
++        fs.write(&path, 0, b"two").unwrap();
++        fs.close_file(id);
++        assert_eq!(std::fs::read(&path).unwrap(), b"two save");
++        let _ = std::fs::remove_dir_all(fs.user_dir);
++    }
++
++    #[test]
++    fn a_failed_write_tells_the_title_and_the_next_save_works() {
++        let (mut fs, archive, path) = console("failed");
++        for (step, kind, code) in [
++            (Step::SetSize, ErrorKind::PermissionDenied, errors::FS_NOT_ENOUGH_SPACE),
++            (Step::Write, ErrorKind::StorageFull, errors::FS_NOT_ENOUGH_SPACE),
++            (Step::Sync, ErrorKind::StorageFull, errors::FS_NOT_ENOUGH_SPACE),
++        ] {
++            let id = open(&mut fs, &path);
++            fault::set(Some((step, kind)));
++            let result = fs.set_size(&path, 0).and_then(|()| fs.write(&path, 0, b"new save"));
++            fault::set(None);
++            assert_eq!(result, Err(code));
++            // nothing written after it can pass for a whole save
++            assert_eq!(fs.write(&path, 0, b"new save"), Err(code));
++            fs.close_file(id);
++            assert_eq!(std::fs::read(&path).unwrap(), b"old save");
++            fs.commit(&archive);
++            assert_eq!(std::fs::read(&path).unwrap(), b"old save");
++        }
++        let id = open(&mut fs, &path);
++        fs.set_size(&path, 0).unwrap();
++        fs.write(&path, 0, b"new save").unwrap();
++        fs.close_file(id);
++        assert_eq!(std::fs::read(&path).unwrap(), b"new save");
++        let _ = std::fs::remove_dir_all(fs.user_dir);
++    }
++
++    #[test]
++    fn a_save_that_cannot_be_replaced_is_told() {
++        let (mut fs, archive, path) = console("replace");
++        let id = open(&mut fs, &path);
++        fs.write(&path, 0, b"new save").unwrap();
++        fault::set(Some((Step::Replace, ErrorKind::PermissionDenied)));
++        fs.close_file(id);
++        fault::set(None);
++        assert_eq!(std::fs::read(&path).unwrap(), b"old save");
++        fs.commit(&archive);
++        assert!(save_lost());
++        assert!(!save_lost());
++        let _ = std::fs::remove_dir_all(fs.user_dir);
++    }
++
++    #[test]
++    fn a_first_save_that_fails_leaves_no_empty_file() {
++        let (mut fs, _, path) = console("first");
++        std::fs::write(&path, b"").unwrap();
++        fs.created.insert(path.clone());
++        let id = open(&mut fs, &path);
++        fault::set(Some((Step::Write, ErrorKind::StorageFull)));
++        assert!(fs.write(&path, 0, b"new save").is_err());
++        fault::set(None);
++        fs.close_file(id);
++        assert!(!path.exists());
++        let _ = std::fs::remove_dir_all(fs.user_dir);
++    }
++
++    #[test]
++    fn files_outside_the_save_data_are_written_in_place() {
++        let (mut fs, _, _) = console("others");
++        let path = fs.user_dir.join("sdmc.bin");
++        std::fs::write(&path, b"12345678").unwrap();
++        let id = open(&mut fs, &path);
++        assert_eq!(fs.write(&path, 2, b"ab"), Ok(2));
++        assert_eq!(std::fs::read(&path).unwrap(), b"12ab5678");
++        fs.close_file(id);
++        let _ = std::fs::remove_dir_all(fs.user_dir);
++    }
++}
+diff --git a/crates/zakuro-core/src/services/host_archive.rs b/crates/zakuro-core/src/services/host_archive.rs
+index a1214cb..78c03b3 100644
+--- a/crates/zakuro-core/src/services/host_archive.rs
++++ b/crates/zakuro-core/src/services/host_archive.rs
+@@ -225,6 +225,7 @@ impl HostArchive {
+         let mut entries: Vec<DirectoryEntry> = std::fs::read_dir(host)
+             .map_err(io_error)?
+             .flatten()
++            .filter(|entry| !super::save_file::is_unfinished(&entry.file_name().to_string_lossy()))
+             .filter_map(|entry| {
+                 let metadata = entry.metadata().ok()?;
+                 Some(DirectoryEntry {
+@@ -287,9 +288,19 @@ pub fn set_size(path: &Path, size: u64) -> Result<(), ResultCode> {
+         .map_err(io_error)
+ }
+ 
++/// what a title gets for a failure of the computer's files
++/// a read only save, a locked one or a broken disk are no room left too: that's the failure titles expect of a
++/// write and get past, RE: The Mercenaries 3D stops dead on the console's codes for the others
++pub fn error_code(kind: std::io::ErrorKind) -> ResultCode {
++    match kind {
++        std::io::ErrorKind::NotFound => errors::FS_PATH_NOT_FOUND,
++        _ => errors::FS_NOT_ENOUGH_SPACE,
++    }
++}
++
+ fn io_error(error: std::io::Error) -> ResultCode {
+     log::error!("fs: host filesystem error: {error}");
+-    errors::FS_NOT_IMPLEMENTED
++    error_code(error.kind())
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/zakuro-core/src/services/mod.rs b/crates/zakuro-core/src/services/mod.rs
+index 2f4d552..055d49a 100644
+--- a/crates/zakuro-core/src/services/mod.rs
++++ b/crates/zakuro-core/src/services/mod.rs
+@@ -26,6 +26,7 @@ pub mod misc;
+ pub mod nfc;
+ pub mod shared_font;
+ pub mod host_archive;
++pub mod save_file;
+ pub mod srv;
+ pub mod system_archives;
+ pub mod uds;
+diff --git a/crates/zakuro-core/src/services/save_file.rs b/crates/zakuro-core/src/services/save_file.rs
+new file mode 100644
+index 0000000..d02c789
+--- /dev/null
++++ b/crates/zakuro-core/src/services/save_file.rs
+@@ -0,0 +1,375 @@
++//! save files replaced whole: what a title writes goes to a new file beside its save, and takes the save's place in one
++//! step once the title closed it, so a write that fails or gets cut short leaves the old save as it was
++
++use std::fs::{File, OpenOptions};
++use std::io::{self, ErrorKind, Seek, SeekFrom, Write};
++use std::path::{Path, PathBuf};
++use std::time::Duration;
++
++const PREFIX: &str = ".zakuro-new-";
++/// a virus scanner or a backup may hold a file it just saw for a moment
++const TRIES: u32 = 20;
++const TRY_AGAIN: Duration = Duration::from_millis(50);
++
++/// is this one of ours, left by a run that got cut short maybe, titles never see them
++pub fn is_unfinished(name: &str) -> bool {
++    name.starts_with(PREFIX)
++}
++
++/// where a save's new contents are kept till they're complete, in the same folder so the swap can't cross disks
++fn unfinished_path(target: &Path) -> io::Result<PathBuf> {
++    let name = target.file_name().ok_or(ErrorKind::InvalidInput)?;
++    let mut unfinished = std::ffi::OsString::from(PREFIX);
++    unfinished.push(name);
++    Ok(target.with_file_name(unfinished))
++}
++
++/// a save being written
++#[derive(Debug)]
++pub struct SaveFile {
++    target: PathBuf,
++    unfinished: PathBuf,
++    /// None once it's closed for the swap
++    file: Option<File>,
++    /// the old save held open, so nobody can start using it in a way that'd stop the swap
++    held: Option<File>,
++    /// a change didn't make it, the new contents are no good anymore
++    failed: Option<ErrorKind>,
++    /// it's in place, nothing to clean up
++    done: bool,
++}
++
++impl SaveFile {
++    /// starts from what the save holds now
++    pub fn begin(path: &Path) -> io::Result<SaveFile> {
++        // a save that's a link to somewhere else stays one
++        let target = match std::fs::symlink_metadata(path) {
++            Ok(meta) if meta.file_type().is_symlink() => std::fs::canonicalize(path)?,
++            _ => path.to_owned(),
++        };
++        let unfinished = unfinished_path(&target)?;
++        // asked b4 anything is written, a save that can't be replaced has to fail while the title still listens
++        let held = hold(&target)?;
++        fault::check(fault::Step::Create)?;
++        let file = File::create(&unfinished)?;
++        let mut save = SaveFile { target, unfinished, file: Some(file), held, failed: None, done: false };
++        if let (Some(file), Ok(mut old)) = (&mut save.file, File::open(&save.target)) {
++            io::copy(&mut old, file)?;
++            #[cfg(unix)]
++            file.set_permissions(old.metadata()?.permissions())?;
++        }
++        Ok(save)
++    }
++
++    /// the file w/ the contents as the title wrote them so far
++    pub fn contents(&self) -> &Path {
++        &self.unfinished
++    }
++
++    fn change(&mut self, change: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
++        if let Some(kind) = self.failed {
++            return Err(kind.into());
++        }
++        let result = change(self.file.as_mut().ok_or(ErrorKind::NotFound)?);
++        if let Err(error) = &result {
++            self.failed = Some(error.kind());
++        }
++        result
++    }
++
++    pub fn set_size(&mut self, size: u64) -> io::Result<()> {
++        self.change(|file| {
++            fault::check(fault::Step::SetSize)?;
++            file.set_len(size)
++        })
++    }
++
++    /// written thru to the disk b4 it says so, a full one can't show up later
++    pub fn write_at(&mut self, offset: u64, data: &[u8]) -> io::Result<()> {
++        self.change(|file| {
++            file.seek(SeekFrom::Start(offset))?;
++            if let Err(error) = fault::check(fault::Step::Write) {
++                file.write_all(&data[..data.len() / 2])?;
++                return Err(error);
++            }
++            file.write_all(data)?;
++            fault::check(fault::Step::Sync)?;
++            file.sync_all()
++        })
++    }
++
++    /// puts the new contents in the save's place, or leaves the old ones there
++    pub fn finish(mut self) -> io::Result<()> {
++        if let Some(kind) = self.failed {
++            return Err(kind.into());
++        }
++        if let Some(file) = self.file.take() {
++            file.sync_all()?;
++        }
++        // Windows won't replace a file that's open, not even by us
++        self.held = None;
++        let mut tries = 0;
++        loop {
++            match fault::check(fault::Step::Replace).and_then(|()| std::fs::rename(&self.unfinished, &self.target)) {
++                Ok(()) => break,
++                Err(error) => {
++                    tries += 1;
++                    if tries >= TRIES || error.kind() == ErrorKind::NotFound {
++                        return Err(error);
++                    }
++                    std::thread::sleep(TRY_AGAIN);
++                }
++            }
++        }
++        self.done = true;
++        // the new name has to survive a power cut too, Windows sees to that itself
++        #[cfg(unix)]
++        if let Some(dir) = self.target.parent() {
++            let _ = File::open(dir).and_then(|dir| dir.sync_all());
++        }
++        Ok(())
++    }
++}
++
++impl Drop for SaveFile {
++    fn drop(&mut self) {
++        if !self.done {
++            self.file = None;
++            let _ = std::fs::remove_file(&self.unfinished);
++        }
++    }
++}
++
++/// opens the old save so it can be replaced, failing if it's read only or somebody else won't let go of it
++/// on a unix a read only file could be replaced anyway, but the player made it read only for a reason
++fn hold(target: &Path) -> io::Result<Option<File>> {
++    let mut options = OpenOptions::new();
++    options.write(true);
++    #[cfg(windows)]
++    {
++        use std::os::windows::fs::OpenOptionsExt;
++        const GENERIC_WRITE: u32 = 0x4000_0000;
++        const DELETE: u32 = 0x0001_0000;
++        const SHARE_ALL: u32 = 7;
++        options.access_mode(GENERIC_WRITE | DELETE).share_mode(SHARE_ALL);
++    }
++    let mut tries = 0;
++    loop {
++        match options.open(target) {
++            Ok(file) => return Ok(Some(file)),
++            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
++            Err(error) => {
++                tries += 1;
++                let read_only = std::fs::metadata(target).is_ok_and(|meta| meta.permissions().readonly());
++                if tries >= TRIES || read_only || cfg!(unix) {
++                    return Err(error);
++                }
++                std::thread::sleep(TRY_AGAIN);
++            }
++        }
++    }
++}
++
++/// failures the tests ask for
++#[cfg(not(test))]
++mod fault {
++    pub enum Step { Create, SetSize, Write, Sync, Replace }
++    #[inline(always)]
++    pub fn check(_: Step) -> std::io::Result<()> {
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++pub(crate) mod fault {
++    use std::cell::Cell;
++    use std::io::ErrorKind;
++
++    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
++    pub enum Step { Create, SetSize, Write, Sync, Replace }
++
++    thread_local! { static FAIL: Cell<Option<(Step, ErrorKind)>> = const { Cell::new(None) }; }
++
++    pub fn set(fail: Option<(Step, ErrorKind)>) {
++        FAIL.set(fail);
++    }
++
++    pub fn check(step: Step) -> std::io::Result<()> {
++        match FAIL.get() {
++            Some((at, kind)) if at == step => Err(kind.into()),
++            _ => Ok(()),
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use fault::Step;
++
++    fn scratch(name: &str) -> PathBuf {
++        let dir = std::env::temp_dir().join(format!("zakuro-save-{name}-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        std::fs::create_dir_all(&dir).unwrap();
++        dir
++    }
++
++    fn names(dir: &Path) -> Vec<String> {
++        let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
++        names.sort();
++        names
++    }
++
++    /// what RE: The Mercenaries 3D does: emptied, written whole, closed
++    fn save(path: &Path, data: &[u8]) -> io::Result<()> {
++        let mut save = SaveFile::begin(path)?;
++        save.set_size(0)?;
++        save.write_at(0, data)?;
++        save.finish()
++    }
++
++    #[test]
++    fn a_save_changes_only_once_it_is_finished() {
++        let dir = scratch("whole");
++        let path = dir.join("save.dat");
++        std::fs::write(&path, b"old save").unwrap();
++        let mut save = SaveFile::begin(&path).unwrap();
++        save.set_size(0).unwrap();
++        save.write_at(0, b"new").unwrap();
++        save.write_at(3, b" save, longer").unwrap();
++        assert_eq!(std::fs::read(&path).unwrap(), b"old save");
++        assert_eq!(std::fs::read(save.contents()).unwrap(), b"new save, longer");
++        save.finish().unwrap();
++        assert_eq!(std::fs::read(&path).unwrap(), b"new save, longer");
++        assert_eq!(names(&dir), ["save.dat"]);
++        let _ = std::fs::remove_dir_all(dir);
++    }
++
++    #[test]
++    fn a_change_in_the_middle_keeps_the_rest() {
++        let dir = scratch("middle");
++        let path = dir.join("save.dat");
++        std::fs::write(&path, b"0123456789").unwrap();
++        let mut save = SaveFile::begin(&path).unwrap();
++        save.write_at(4, b"xy").unwrap();
++        save.finish().unwrap();
++        assert_eq!(std::fs::read(&path).unwrap(), b"0123xy6789");
++        let _ = std::fs::remove_dir_all(dir);
++    }
++
++    #[test]
++    fn a_failure_at_any_step_keeps_the_old_save() {
++        let dir = scratch("faults");
++        let path = dir.join("save.dat");
++        std::fs::write(&path, b"old save").unwrap();
++        for step in [Step::Create, Step::SetSize, Step::Write, Step::Sync, Step::Replace] {
++            for kind in [ErrorKind::StorageFull, ErrorKind::PermissionDenied] {
++                fault::set(Some((step, kind)));
++                let result = save(&path, b"the new save");
++                fault::set(None);
++                assert_eq!(result.unwrap_err().kind(), kind, "{step:?}");
++                assert_eq!(std::fs::read(&path).unwrap(), b"old save", "{step:?}");
++                assert_eq!(names(&dir), ["save.dat"], "{step:?}");
++            }
++        }
++        save(&path, b"the new save").unwrap();
++        assert_eq!(std::fs::read(&path).unwrap(), b"the new save");
++        let _ = std::fs::remove_dir_all(dir);
++    }
++
++    #[test]
++    fn a_failed_write_is_not_finished_by_a_later_good_one() {
++        let dir = scratch("sticky");
++        let path = dir.join("save.dat");
++        std::fs::write(&path, b"old save").unwrap();
++        let mut save = SaveFile::begin(&path).unwrap();
++        fault::set(Some((Step::Write, ErrorKind::StorageFull)));
++        assert!(save.write_at(0, b"new save").is_err());
++        fault::set(None);
++        assert_eq!(save.write_at(0, b"new save").unwrap_err().kind(), ErrorKind::StorageFull);
++        assert!(save.finish().is_err());
++        assert_eq!(std::fs::read(&path).unwrap(), b"old save");
++        let _ = std::fs::remove_dir_all(dir);
++    }
++
++    #[test]
++    fn what_a_crash_leaves_is_replaced_by_the_next_save() {
++        let dir = scratch("crash");
++        let path = dir.join("save.dat");
++        std::fs::write(&path, b"old save").unwrap();
++        let mut cut_short = SaveFile::begin(&path).unwrap();
++        cut_short.write_at(0, b"half of a much longer sa").unwrap();
++        let left = cut_short.contents().to_owned();
++        // a crash runs no destructor
++        (cut_short.file, cut_short.held) = (None, None);
++        std::mem::forget(cut_short);
++        assert!(left.exists() && is_unfinished(left.file_name().unwrap().to_str().unwrap()));
++        assert_eq!(std::fs::read(&path).unwrap(), b"old save");
++        save(&path, b"new").unwrap();
++        assert_eq!(std::fs::read(&path).unwrap(), b"new");
++        assert_eq!(names(&dir), ["save.dat"]);
++        let _ = std::fs::remove_dir_all(dir);
++    }
++
++    #[test]
++    fn a_read_only_save_is_refused_and_kept() {
++        let dir = scratch("read-only");
++        let path = dir.join("save.dat");
++        std::fs::write(&path, b"old save").unwrap();
++        let writable = std::fs::metadata(&path).unwrap().permissions();
++        let mut read_only = writable.clone();
++        read_only.set_readonly(true);
++        std::fs::set_permissions(&path, read_only).unwrap();
++        // root on a unix may write anything
++        if OpenOptions::new().write(true).open(&path).is_err() {
++            assert_eq!(SaveFile::begin(&path).unwrap_err().kind(), ErrorKind::PermissionDenied);
++        }
++        std::fs::set_permissions(&path, writable).unwrap();
++        assert_eq!(std::fs::read(&path).unwrap(), b"old save");
++        assert_eq!(names(&dir), ["save.dat"]);
++        let _ = std::fs::remove_dir_all(dir);
++    }
++
++    #[test]
++    fn a_missing_folder_is_an_error() {
++        let dir = scratch("no-folder");
++        assert!(SaveFile::begin(&dir.join("gone/save.dat")).is_err());
++        let _ = std::fs::remove_dir_all(dir);
++    }
++
++    #[cfg(windows)]
++    #[test]
++    fn a_save_somebody_else_holds_is_refused_b4_anything_is_written() {
++        use std::os::windows::fs::OpenOptionsExt;
++        let dir = scratch("held");
++        let path = dir.join("save.dat");
++        std::fs::write(&path, b"old save").unwrap();
++        // reading and writing shared, but not replacing
++        let other = OpenOptions::new().read(true).share_mode(3).open(&path).unwrap();
++        assert!(SaveFile::begin(&path).is_err());
++        drop(other);
++        // and while a save is being written nobody can get at it like that
++        let mut save = SaveFile::begin(&path).unwrap();
++        assert!(OpenOptions::new().read(true).share_mode(3).open(&path).is_err());
++        save.write_at(0, b"new save").unwrap();
++        save.finish().unwrap();
++        assert_eq!(std::fs::read(&path).unwrap(), b"new save");
++        let _ = std::fs::remove_dir_all(dir);
++    }
++
++    #[cfg(unix)]
++    #[test]
++    fn a_link_and_the_permissions_stay() {
++        use std::os::unix::fs::PermissionsExt;
++        let dir = scratch("link");
++        let (real, link) = (dir.join("real.dat"), dir.join("save.dat"));
++        std::fs::write(&real, b"old save").unwrap();
++        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
++        std::os::unix::fs::symlink(&real, &link).unwrap();
++        save(&link, b"new save").unwrap();
++        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
++        assert_eq!(std::fs::read(&real).unwrap(), b"new save");
++        assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
++        let _ = std::fs::remove_dir_all(dir);
++    }
++}
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 067cb2b..60b446e 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -3609,6 +3609,13 @@ pub extern "C" fn zakuro_touch_popup_level(level: f32) {
+     zakuro_gpu::backend::POPUP_LEVEL.store(level.to_bits(), std::sync::atomic::Ordering::Relaxed);
+ }
+ 
++/// for a recompiled game's own C patches: 1 once after a save the game took for written couldn't be put in
++/// place (the old one stays), so it can say so instead of "saved"
++#[no_mangle]
++pub extern "C" fn zakuro_save_lost() -> i32 {
++    zakuro_core::services::fs::save_lost() as i32
++}
++
+ /// for a recompiled game's own C patches: the pieces belong on screen this frame; they go away a
+ /// few frames after the game stops calling this
+ #[no_mangle]
+-- 
+2.35.1.windows.2
+
