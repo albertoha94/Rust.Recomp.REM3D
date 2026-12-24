@@ -12,7 +12,9 @@
 use std::time::Instant;
 
 use zakuro::egui::{self, epaint::Vertex, Color32, CornerRadius, Mesh, Pos2, Rect, Shape, Stroke};
-use zakuro::{Bind, Help, MouseButton, Scheme};
+use zakuro::{Bind, Help, MouseButton, PadKind, Scheme};
+
+use crate::labels;
 
 use super::hub::Layout;
 use super::options::{details_rows, draw_glyph_low, type_a_pad, Glyph};
@@ -262,10 +264,10 @@ impl HelpScreen {
 /// controller in TYPE A (mock 16 3), goes to the inventory grid: only there, so the bar shows keys
 /// that work
 fn actions(keyboard: bool, inventory: bool) -> Vec<(Prompt, &'static str)> {
-    let prompt = if keyboard { keys(&["F1", "Esc"]) } else { Prompt::Buttons(vec!["View", "B"]) };
+    let prompt = if keyboard { keys(&["F1", "Esc"]) } else { Prompt::Buttons(vec![labels::doing("View"), labels::doing("B")]) };
     let mut actions = vec![(prompt, "Back")];
     if inventory {
-        actions.insert(0, (if keyboard { Prompt::Key("Tab".into()) } else { Prompt::Button("Y") }, "Inventory"));
+        actions.insert(0, (if keyboard { Prompt::Key("Tab".into()) } else { Prompt::Button(labels::doing("Y")) }, "Inventory"));
     }
     actions
 }
@@ -283,7 +285,7 @@ fn pause_actions(scheme: Scheme) -> Vec<(Prompt, &'static str)> {
 pub(super) fn help_prompt(scheme: Scheme) -> Prompt {
     match scheme {
         Scheme::Keyboard => Prompt::Key("F1".into()),
-        Scheme::Controller => Prompt::Button("View"),
+        Scheme::Controller => Prompt::Button(labels::doing("View")),
     }
 }
 
@@ -332,7 +334,10 @@ fn draw(canvas: &Canvas, textures: &Textures, label: &dyn Fn(&'static str) -> St
         canvas.keyboard(textures, x, py + 14.0, &on);
         canvas.big_mouse(x + 878.0, py + 14.0, on(MOUSE_LEFT), on(MOUSE_RIGHT), on(MOUSE_WHEEL));
     } else {
-        canvas.xbox(textures, cx - 590.0 * PAD_K / 2.0, py + 4.0, &on);
+        match zakuro::pad_kind() {
+            PadKind::Xbox => canvas.xbox(textures, cx - 590.0 * PAD_K / 2.0, py + 4.0, &on),
+            kind => canvas.pad_picture(textures, kind, cx, py, &on, type_a_pad(shows.control_type, false)),
+        }
     }
     let top = py + ROWS_AT;
     canvas.fill(px + 40.0, top, pw - 80.0, PT, rgba(ACCENT, 0.55));
@@ -396,13 +401,14 @@ const MOUSE_RIGHT: &str = "mouse right";
 const MOUSE_WHEEL: &str = "mouse wheel";
 const CIRCLE: [&str; 4] = ["Circle pad up", "Circle pad left", "Circle pad down", "Circle pad right"];
 
-/// the keys, or the controller's parts, the rows use, as the drawings name them
+/// the keys, or the controller's parts, the rows use, as the drawings name them: the parts by
+/// their places, in the Xbox controller's names
 fn lit(columns: &[Vec<Row>; 2], keyboard: bool) -> Vec<String> {
     let mut lit = Vec::new();
     let mut add = |button: &'static str| {
         lit.push(if !keyboard {
             // the D-pad's arms go by their own names
-            if button.starts_with("D-pad") { button } else { super::pad_letter(button) }.to_owned()
+            if button.starts_with("D-pad") { button } else { super::pad_place(button) }.to_owned()
         } else {
             match zakuro::console_bind(button) {
                 Some(Bind::Mouse(MouseButton::Left)) => MOUSE_LEFT.into(),
@@ -421,7 +427,7 @@ fn lit(columns: &[Vec<Row>; 2], keyboard: bool) -> Vec<String> {
     }
     for glyph in columns.iter().flatten().flat_map(|(_, row)| row) {
         match *glyph {
-            Glyph::Key(key) => lit.push(key.to_owned()),
+            Glyph::Key(key) => lit.push(if keyboard { key } else { labels::place(zakuro::pad_kind(), key) }.to_owned()),
             Glyph::Wheel => lit.push(MOUSE_WHEEL.to_owned()),
             Glyph::Circle(_) if !keyboard => lit.push("LS".to_owned()),
             Glyph::RightStick | Glyph::RightClick => lit.push("RS".to_owned()),

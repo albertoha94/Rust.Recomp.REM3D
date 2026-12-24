@@ -19,7 +19,8 @@ first time; build\romfs\.extracted marks a finished extraction (delete build\rom
                             else C:\tools\realesrgan
   .\build.ps1 -Symbols      only re-extract the code and rebuild build\symbols.csv (seconds)
 
-Needs: Rust, 3dsrecomp (cargo install), LLVM clang + llvm-ar, Python 3, Git, and the zakuro clone
+Needs: Rust, 3dsrecomp (cargo install), LLVM clang + llvm-ar, Python 3, Git, CMake (it builds SDL3,
+which reads the controllers), and the zakuro clone
 with patches\ applied (README.md, "Installing it"). Each run first checks for the ones it uses.
 #>
 param(
@@ -60,6 +61,7 @@ if (-not $venvReady -and -not (Test-Run 'python' @('-c', 'import sys; sys.exit(s
 }
 if (-not $Symbols) {
     if (-not (Test-Run 'cargo' @('--version'))) { $missing += 'Rust (cargo), MSVC toolchain: https://rustup.rs' }
+    if (-not $Textures -and -not (Test-Run 'cmake' @('--version'))) { $missing += 'CMake, on the PATH: https://cmake.org/download/ (it builds SDL3, for the controllers)' }
     if ($makeCode -and -not (Get-Command 3dsrecomp -CommandType Application -ErrorAction SilentlyContinue)) {
         $missing += '3dsrecomp: the cargo install command in README.md, step 1'
     }

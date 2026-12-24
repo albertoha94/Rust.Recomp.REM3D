@@ -53,7 +53,7 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | The game's prompts show the controller button that answers them, with your bindings: A for the action in TYPE A, the swapped Xbox letter in TYPE B and D and after an F2 rebind, L / R and the D-pad in TYPE C | ✅ Tested in TYPE A; ⚠️ TYPE B, C and D not tested yet |
 | On the keyboard the game's prompts show the key instead, drawn in the game's disc style in the disc's place: E for the action (pick up, time bonus, jump down, the item panel) and for a grab's Y, the bound key or mouse button for other grab letters (Q, R, T), Shift and 1-4 in TYPE C; on the controller the item panel's fixed Y shows the button that picks up (A in TYPE A) | ✅ Tested in TYPE A; ⚠️ TYPE B, C and D not tested yet |
 | Signal wheel in TYPE A: hold B (keyboard: T) a moment in a mission to see which D-pad direction (1 2 3 4) sends which signal | ✅ Tested |
-| "Control scheme changed." and "Control disconnected" in the top corners in missions too, over everything; any controller unplugged shows it (only the one in use pauses), and with none left the prompts switch to the keyboard | ✅ Tested |
+| "Control scheme changed." and "Control disconnected" in the top corners in missions too, over everything, with the icon of the controller you use; one of another kind counts as a change; any controller unplugged shows it (only the one in use pauses), and with none left the prompts switch to the keyboard | ✅ Tested in 0.2.0; ⚠️ other controllers' icons not tested on real ones yet |
 | Inventory grid on Tab in a mission: weapons, herb, grenades and skills; equip or use with E or a click; on the controller Y in TYPE A, A selects | ✅ Tested |
 | "F1 Help" shown for 8 s when a mission starts (keyboard and mouse) | ⚠️ Not tested yet |
 
@@ -61,7 +61,8 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 
 | Feature | Status |
 |---|---|
-| Xbox controller | ✅ Tested |
+| Xbox controller | ✅ Tested in 0.2.0; ⚠️ now read through SDL3, not tested on a real one yet |
+| PS5, Switch Pro and Steam Deck controllers, built from source for now: each shows its own buttons in every bar, on the help screen and in the game's prompts; on a Switch controller A (right) selects and B (bottom) goes back | ⚠️ Not tested on real ones yet |
 | Keyboard and mouse: W A S D, mouse buttons, rebindable (F2) | ✅ Tested |
 | Mouse aiming: hold the right button and the mouse aims, the same at 30 and 60 fps; the game's AIM SPEED applies | ✅ Tested |
 | In missions the pointer is hidden and held in the window, so a click never leaves the game; it comes back on pause, menus and Alt+Tab | ✅ Tested |
@@ -131,6 +132,11 @@ fast PC, plus the downloads.
   - [LLVM](https://github.com/llvm/llvm-project/releases) installed in `C:\Program Files\LLVM` (clang and llvm-ar)
   - [Python 3](https://www.python.org/downloads/) (on the PATH)
   - [Git](https://git-scm.com/downloads)
+  - [CMake](https://cmake.org/download/) (on the PATH), which builds SDL3, the controllers' library. With another Visual
+    Studio than 2022, set `CMAKE_GENERATOR` to it first (`.cargo/config.toml` names 2022)
+  - Optional, for a Switch 2 Pro controller over USB (not tested here yet): the Windows release of
+    [libusb](https://github.com/libusb/libusb/releases) (1.0.30) unpacked into `build\libusb` before building, and its
+    `VS2022\MS64\dll\libusb-1.0.dll` copied beside `rem3d.exe`
 
 Then open a **new** PowerShell window, so it finds them, and install 3dsrecomp (the version this port is tested with):
 
@@ -201,27 +207,27 @@ are yours only. The same goes for saves, textures and dumps.
 ## Controls
 
 Keyboard and mouse defaults, all rebindable in **F2** → **Settings** → controls. In missions, the
-help screen (**F1**, or **View** on an Xbox controller) shows what each one does in your control type, with your
+help screen (**F1**; **View** on an Xbox controller or the Steam Deck, **Create** on PS5, **Minus** on Switch) shows what each one does in your control type, with your
 own bindings. It opens from the title, the main menu and in a mission, which goes on behind it (not from the pause).
 
-| 3DS button | Keyboard / mouse | Xbox controller |
-|---|---|---|
-| Circle pad (move) | W A S D | left stick |
-| R (ready weapon, hold) | right mouse | RB |
-| Y (shoot; while not aiming, Action) | left mouse | X |
-| A (use herb) | Q | B |
-| B (reload; quick turn with S, but S twice in TYPE A on the keyboard) | R | A |
-| X (signals: hold with 1-4) | T | Y |
-| L (strafe with the circle pad) | Left Shift | LB |
-| D-pad up / right / down / left | 1 / 2 / 3 / 4 | D-pad |
-| ZL / ZR (the game doesn't use them) | Z / C | LT / RT |
-| Previous / next weapon, only in TYPE C | mouse wheel up / down | LT / RT |
-| Use herb, only in TYPE C | F | right stick click |
-| Action (pick up, time bonus, jump down), never a shot | E | |
-| Start (pause) | P; **Esc** too, always | Menu |
-| Help | F1 | View |
-| Inventory grid (in a mission) | Tab | |
-| Select (the game doesn't use it) | Backspace | |
+| 3DS button | Keyboard / mouse | Xbox | PS5 | Switch | Steam Deck |
+|---|---|---|---|---|---|
+| Circle pad (move) | W A S D | left stick | left stick | left stick | left stick |
+| R (ready weapon, hold) | right mouse | RB | R1 | R | R1 |
+| Y (shoot; while not aiming, Action) | left mouse | X | Square | Y | X |
+| A (use herb) | Q | B | Circle | A | B |
+| B (reload; quick turn with S, but S twice in TYPE A on the keyboard) | R | A | Cross | B | A |
+| X (signals: hold with 1-4) | T | Y | Triangle | X | Y |
+| L (strafe with the circle pad) | Left Shift | LB | L1 | L | L1 |
+| D-pad up / right / down / left | 1 / 2 / 3 / 4 | D-pad | D-pad | D-pad | D-pad |
+| ZL / ZR (the game doesn't use them) | Z / C | LT / RT | L2 / R2 | ZL / ZR | L2 / R2 |
+| Previous / next weapon, only in TYPE C | mouse wheel up / down | LT / RT | L2 / R2 | ZL / ZR | L2 / R2 |
+| Use herb, only in TYPE C | F | right stick click | right stick click | right stick click | right stick click |
+| Action (pick up, time bonus, jump down), never a shot | E | | | | |
+| Start (pause) | P; **Esc** too, always | Menu | Options | Plus | Menu |
+| Help | F1 | View | Create | Minus | View |
+| Inventory grid (in a mission) | Tab | | | | |
+| Select (the game doesn't use it) | Backspace | | | | |
 
 The 3DS game's TYPE C changes weapons and uses the herb only on the touch screen, so the port gives it those two rows
 of its own. They can't be moved, but if you bind one of them to another button, your binding wins.
@@ -231,31 +237,33 @@ W A S D walk while the right mouse button aims, the mouse still aiming (Left Shi
 Settings saved before 2026-12-20 move the herb from E to Q and the signals from Q to T by themselves, unless you had
 put another button on Q or T.
 
-**TYPE A on an Xbox controller** has a layout of its own in missions (the table's Xbox column is TYPE B, C and D, menus,
+**TYPE A on a controller** has a layout of its own in missions (the table's controller columns are TYPE B, C and D,
 and TYPE A when you've moved one of these buttons in F2):
 
-| Xbox controller, TYPE A in a mission | does |
-|---|---|
-| left stick | walk, rotate, run; while LT is held, walk and strafe (it never aims then) |
-| LT (hold) | aim; the right stick aims as well |
-| RT, while LT is held | shoot (RT alone does nothing) |
-| A | Action (pick up, open, jump down), never a shot |
-| X | reload, aiming or not; with the left stick held down, the quick turn |
-| RB | use the herb |
-| LB + left stick | strafe |
-| B + D-pad | signals (B alone does nothing; held a moment, it shows which direction sends which) |
-| A, B, X, Y while a grab's prompt ("Break Free") is on screen | the letter shown: press what you see |
-| right stick click | taunt |
-| D-pad left | grenade: from a weapon the first kind, again for the other kind |
-| D-pad up / down, D-pad right | change weapon, Wesker's dash |
-| Y | inventory grid: D-pad or left stick move, **A** selects, **B** or **Y** close |
-| Menu, View | pause, help |
+| TYPE A in a mission | Xbox | PS5 | Switch | Steam Deck |
+|---|---|---|---|---|
+| walk, rotate, run; while aiming, walk and strafe (it never aims then) | left stick | left stick | left stick | left stick |
+| aim (hold); the right stick aims as well | LT | L2 | ZL | L2 |
+| shoot, while aiming (alone it does nothing) | RT | R2 | ZR | R2 |
+| Action (pick up, open, jump down), never a shot | A | Cross | A | A |
+| reload, aiming or not; with the left stick held down, the quick turn | X | Square | Y | X |
+| use the herb | RB | R1 | R | R1 |
+| strafe, with the left stick | LB | L1 | L | L1 |
+| signals: hold, with the D-pad (alone it does nothing; held a moment, it shows which direction sends which) | B | Circle | B | B |
+| a grab's prompt ("Break Free") | press the button you see | press the button you see | press the button you see | press the button you see |
+| taunt | right stick click | right stick click | right stick click | right stick click |
+| grenade: from a weapon the first kind, again for the other kind | D-pad left | D-pad left | D-pad left | D-pad left |
+| change weapon; Wesker's dash | D-pad up / down; right | D-pad up / down; right | D-pad up / down; right | D-pad up / down; right |
+| inventory grid: D-pad or left stick move, **A** (Cross) selects, **B** (Circle) or the same button closes | Y | Triangle | X | Y |
+| pause, help | Menu, View | Options, Create | Plus, Minus | Menu, View |
 
 In every menu, **Enter** or **Space** selects, **Esc** or **Backspace** goes back, and the arrows or W A S D move.
-On an Xbox controller, **A** selects and **B** goes back.
+On a controller, **A** (PS5 **Cross**) selects and **B** (PS5 **Circle**) goes back: the buttons with those letters, so on a
+Switch controller the right one selects.
 DUO is off for now: its button on the main menu is dimmed, and MISSION SELECT stays on SOLO.
-In CHARACTER SELECT, **Z** / **C** / **F** / **Q** (Xbox **LB** / **RB** / **X** / **Y**) open weapons, skills, costumes and the profile.
-In MEDAL, **Q** / **E** (Xbox **LB** / **RB**) turn the pages.
+In CHARACTER SELECT, **Z** / **C** / **F** / **Q** (Xbox **LB** / **RB** / **X** / **Y**, PS5 **L1** / **R1** / **Square** / **Triangle**,
+Switch **L** / **R** / **Y** / **X**, Steam Deck **L1** / **R1** / **X** / **Y**) open weapons, skills, costumes and the profile.
+In MEDAL, **Q** / **E** (Xbox **LB** / **RB**, PS5 and Steam Deck **L1** / **R1**, Switch **L** / **R**) turn the pages.
 In a mission, **Tab** opens the inventory: W A S D, the arrows or the mouse choose, **E** or a click puts
 a weapon or a grenade in hand or uses the herb, **Tab** or **Esc** closes it. Under it the game takes no keys. The mission goes on meanwhile. Tab does
 nothing elsewhere. Tab also goes from the help screen to the inventory in a mission.
@@ -265,6 +273,9 @@ nothing elsewhere. Tab also goes from the help screen to the inventory in a miss
 | Environment variable | |
 |---|---|
 | `REM3D_WINDOWED=1` | start in a window |
+| `REM3D_DEVICE=xbox` (`ps5`, `switch`, `deck`) | takes every controller as that one: its labels and its A and B |
+| `ZAKURO_PADS=gilrs` | reads the controllers as 0.2.0 did, not through SDL3 |
+| `ZAKURO_INPUT_LOG=<file>` | logs what the game gets from the keys and the controllers |
 | `REM3D_FOCUS_PAUSE=0` | a mission doesn't pause when the window loses focus |
 | `REM3D_WHEEL_LOG=<file>` | logs the signal wheel: the gestures the game starts, and (`<file>.launcher.log`) when the wheel shows and goes |
 | `REM3D_OWN_MENUS=0` | the game's own menus instead of ours |
@@ -296,6 +307,10 @@ How the port works and what comes next: [PORT_ROADMAP.md](PORT_ROADMAP.md).
   (MIT) runs it. Our changes to zakuro are in `patches/`, under zakuro's licence.
 - Built at compile time, not stored here: the crates in `launcher/Cargo.lock` and `setup/Cargo.lock`, under their own
   licences.
+- [SDL3](https://github.com/libsdl-org/SDL) (zlib licence) reads the controllers; it's built from source into `rem3d.exe`.
+  [libusb](https://github.com/libusb/libusb) (LGPL-2.1) is optional, a DLL of its own beside it.
+- The PS5, Switch and Steam Deck pictures (`launcher/art/`) are drawings of ours. PlayStation, Nintendo Switch, Xbox and
+  Steam Deck belong to their owners, who have nothing to do with this project.
 - The release zip also holds clang and lld from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (Apache-2.0 with
   LLVM exceptions, and MinGW-w64's licences), and [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)
   (BSD-3-Clause), for the setup; its `THIRD-PARTY.txt` lists everything.

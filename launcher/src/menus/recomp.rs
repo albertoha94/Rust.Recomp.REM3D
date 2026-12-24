@@ -23,6 +23,7 @@ use zakuro::{Change, FrontSettings, MenuPresses, Scheme};
 
 use super::options::ARROW;
 use super::{rgba, Align, Canvas, Mouse, Prompt, Textures, ACCENT, ACCENT_HI, BLACK, WHITE};
+use crate::labels;
 use crate::recomp::Start;
 
 // mock 15's R: rows 96 high, 116 apart from 152, the value field 820 from the row's left;
@@ -316,9 +317,9 @@ pub(super) fn help(model: &Model, row: Row, scheme: Scheme) -> &'static str {
 pub(super) fn actions(row: Row, scheme: Scheme) -> Vec<(Prompt, &'static str)> {
     use super::{circle_keys, keys, MOUSE_CLICK, MOUSE_DRAG, MOUSE_WHEEL};
     if scheme == Scheme::Controller {
-        let back = (Prompt::Button("B"), "Back");
+        let back = (Prompt::Button(labels::doing("B")), "Back");
         return match row {
-            Row::Reset => vec![(Prompt::Button("A"), "Select"), back],
+            Row::Reset => vec![(Prompt::Button(labels::doing("A")), "Select"), back],
             Row::Volume => vec![(Prompt::DPadLeftRight, "Adjust"), back],
             _ => vec![(Prompt::DPadLeftRight, "Change"), back],
         };

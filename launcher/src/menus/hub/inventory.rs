@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use zakuro::egui::{self, epaint::Vertex, Color32, CornerRadius, Key, Mesh, Pos2, Shape, Stroke, TextureHandle};
 use zakuro::{Bind, Scheme};
 
+use crate::labels;
+
 use super::super::screens::Fade;
 use super::super::{circle_keys, keys, rgba, size, Align, Canvas, Mouse, Prompt, Textures, ACCENT, ACCENT_HI, BLACK, MOUSE_CLICK, WHITE};
 use super::art::Art;
@@ -684,9 +686,9 @@ fn bar(scheme: Scheme, does: Does) -> Vec<(Prompt, &'static str)> {
     if scheme == Scheme::Controller {
         let mut bar = vec![(Prompt::DPad, "Move")];
         if does != Does::Nothing {
-            bar.push((Prompt::Button("A"), "Select"));
+            bar.push((Prompt::Button(labels::doing("A")), "Select"));
         }
-        bar.push((Prompt::Buttons(vec!["B", "Y"]), "Back"));
+        bar.push((Prompt::Buttons(vec![labels::doing("B"), labels::doing("Y")]), "Back"));
         return bar;
     }
     let mut bar = vec![(circle_keys(), "Move")];

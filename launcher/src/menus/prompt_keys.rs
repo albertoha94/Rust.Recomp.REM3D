@@ -10,13 +10,21 @@
 //! Which key: the action (pick up, a time bonus, jump down) is E; a grab's letter is the key bound
 //! to that 3DS button (Q, R, T, the left mouse button), TYPE C's L, R and D-pad as bound (Shift,
 //! the right mouse button, 1-4). overrides/keyboard.c says which 3DS button the icon asked for.
+//!
+//! On the controller the letter is the one printed on the button that answers, on the controller
+//! used last: the game draws it (keyboard.c gives it pad.rs's letters) as long as it's right. The
+//! game asks for it once, as the icon appears, so after a change of controller the right letter
+//! comes from the game's own sheet over its disc; so does the action's over the item panel's fixed
+//! one. The PS5's shapes, which the game doesn't have, are drawn dark on its disc, as its letters
+//! are (mock 20; the user, 2026-12-23: "Approve, dark shapes").
 //! Drawn first on our menus' layer: under everything of ours, over the game's picture.
 
 use zakuro::egui::{self, epaint::Shadow, Color32, CornerRadius, Pos2, Stroke};
 use zakuro::texture_watch::{Seen, Watched};
-use zakuro::{Bind, MouseButton, Scheme};
+use zakuro::{Bind, MouseButton, PadKind, Scheme};
 
 use super::{rgba, Align, Canvas, Textures, WHITE};
+use crate::pad;
 
 /// the game's HUD sheet the icon comes from, 512 x 256: its first bytes' fingerprint (zakuro)
 const SHEET: (u32, u32, u64) = (512, 256, 0x8416_08CD_CF3C_5896);
@@ -54,6 +62,8 @@ const ORANGE: [u8; 3] = [222, 89, 0];
 const RIM: [u8; 3] = [10, 5, 0];
 /// the game's letter on its disc
 const LETTER: [u8; 3] = [20, 12, 6];
+/// a PS5 shape's unit on the disc (mock 20)
+const SHAPE: f32 = 8.6;
 const TEXT_SCALE: f32 = 4.5;
 const PLUS_SCALE: f32 = 3.5;
 
@@ -104,15 +114,48 @@ fn meant(shown: u32, icon: u32, action: u32) -> Meant {
     Meant { button: shown, action: shown == action_got }
 }
 
-/// on the controller: the letter the action shows (pad.rs's layout), when the item panel's fixed
-/// letter has to be swapped for it, and that fixed letter
-fn panel_swap(icon: u32, action: u32) -> Option<(u32, u32)> {
-    if action & ICON_SET == 0 {
-        return None;
+/// the letters the controller's prompts have now, as pad.rs last gave them to keyboard.c, whose
+/// rule this is (prompt_letter)
+#[derive(Clone, Copy, Debug)]
+struct Now {
+    /// pad.rs prompt_letters' first value
+    letters: u32,
+    /// TYPE A
+    type_a: bool,
+}
+
+impl Now {
+    fn read() -> Now {
+        // help.rs SLOT_PLACE: the control type in its second byte
+        Now { letters: zakuro::frontend_value(pad::SLOT_PROMPT_LETTERS), type_a: zakuro::frontend_value(63) >> 8 & 0xFF == 0 }
     }
-    let (got, shows) = (action & 0xFFFF, shown_of(action));
-    let claimed = icon & ICON_SET != 0 && shown_of(icon) == got;
-    (got != shows && !claimed && face_cell(got).is_some() && face_cell(shows).is_some()).then_some((got, shows))
+
+    /// the face letter that stands for one of the game's buttons now, none when it isn't one
+    fn letter(self, meant: Meant) -> Option<u32> {
+        if self.letters & pad::PROMPT_SET == 0 {
+            return None;
+        }
+        if self.type_a && self.letters & pad::PROMPT_LAYOUT != 0 {
+            return Some(if meant.action { A } else { meant.button }).filter(|&letter| face_cell(letter).is_some());
+        }
+        const TABLE: [u32; 6] = [A, B, X, Y, L, R];
+        let at = TABLE.iter().position(|&button| button == meant.button)?;
+        TABLE.get((self.letters >> (4 * at) & 0xF) as usize).copied().filter(|&letter| face_cell(letter).is_some())
+    }
+}
+
+/// on the controller: the letter to draw in place of the one the game draws, when that isn't the
+/// answer's now: the item panel's fixed letter, or an icon asked before the controller changed
+fn swapped(shown: u32, icon: u32, action: u32, now: Now) -> Option<u32> {
+    let meant = meant(shown, icon, action);
+    let known = icon & ICON_SET != 0 && shown_of(icon) == shown || action & ICON_SET != 0 && meant.action;
+    face_cell(shown)?;
+    now.letter(meant).filter(|&letter| known && letter != shown)
+}
+
+/// the place in labels::Look::Sign of the PS5's shape for a letter
+fn shape(letter: u32) -> Option<usize> {
+    [A, B, X, Y].iter().position(|&other| other == letter)
 }
 
 /// which background a draw is, and the height of its body on the upright screen at the size
@@ -188,19 +231,19 @@ fn parts(meant: Meant, action_got: u32, bound: impl Fn(&str) -> Option<Bind>, na
     }])
 }
 
-/// each frame, first thing: the keys over the game's prompt icons (keyboard), the item panel's
-/// letter swapped (controller), and what zakuro leaves out of the next picture
+/// each frame, first thing: the keys over the game's prompt icons (keyboard), the letters swapped
+/// or drawn as shapes (controller), and what zakuro leaves out of the next picture
 pub(super) fn paint(ctx: &egui::Context, textures: &Textures, scheme: Scheme) {
     let keyboard = scheme == Scheme::Keyboard;
     let (icon, action) = (zakuro::frontend_value(SLOT_ICON), zakuro::frontend_value(SLOT_ACTION));
-    let swap = if keyboard { None } else { panel_swap(icon, action) };
+    let (kind, now) = (zakuro::pad_kind(), Now::read());
     zakuro::texture_watch::watch(Some(Watched {
         width: SHEET.0,
         height: SHEET.1,
         fingerprint: SHEET.2,
         cells: vec![ROUND, SQUARE, CROSS, FACES, SHOULDERS, ARROWS],
         hide: keyboard,
-        hide_also: swap.and_then(|(got, _)| face_cell(got)).into_iter().collect(),
+        hide_also: [A, B, X, Y].into_iter().filter(|&letter| !keyboard && (kind == PadKind::Ps5 || swapped(letter, icon, action, now).is_some())).filter_map(face_cell).collect(),
     }));
     let action_got = if action & ICON_SET != 0 { action & 0xFFFF } else { Y };
     // the picture shown now: its icons were left out, or are there
@@ -227,11 +270,14 @@ pub(super) fn paint(ctx: &egui::Context, textures: &Textures, scheme: Scheme) {
             let [x, y] = [(under.rect[0] + under.rect[2]) / 2.0, (under.rect[1] + under.rect[3]) / 2.0];
             canvas.prompt_key(textures, &parts, x * width / 400.0 * 4.5, y * 4.5, scale, under.alpha.clamp(0.0, 1.0));
         } else if glyph.hidden {
-            // the controller's letter for the action, from the game's own sheet
-            let letter = match (meant.action, panel_swap(icon, action)) {
-                (true, Some((_, shows))) => shows,
-                _ => shown,
-            };
+            // the controller's letter, from the game's own sheet, or its shape
+            let letter = swapped(shown, icon, action, now).unwrap_or(shown);
+            if let Some(shape) = shape(letter).filter(|_| kind == PadKind::Ps5) {
+                let scale = (under.rect[3] - under.rect[1]) / body;
+                let [x, y] = [(under.rect[0] + under.rect[2]) / 2.0, (under.rect[1] + under.rect[3]) / 2.0];
+                canvas.sign(textures, shape, x * width / 400.0 * 4.5, y * 4.5, SHAPE * scale, rgba(LETTER, glyph.alpha.clamp(0.0, 1.0)));
+                continue;
+            }
             canvas.sheet_letter(ctx, glyph, letter, width);
         }
     }
@@ -426,15 +472,34 @@ mod tests {
     }
 
     #[test]
-    fn the_item_panel_letter_is_swapped_on_the_controller_only_when_it_differs() {
+    fn a_letter_is_swapped_only_where_another_answers_now() {
+        let now = |kind, layout| Now { letters: pad::prompt_letters(|_| None, layout, kind).0, type_a: layout };
+        let xbox_a = now(PadKind::Xbox, true);
         // TYPE A layout: the action shows A, the panel's Y becomes A
-        assert_eq!(panel_swap(0, slot(Y, A)), Some((Y, A)));
+        assert_eq!(swapped(Y, 0, slot(Y, A), xbox_a), Some(A));
+        assert_eq!(swapped(A, 0, slot(Y, A), xbox_a), None);
         // a grab asking for Y is up: its Y stays
-        assert_eq!(panel_swap(slot(Y, Y), slot(Y, A)), None);
-        // the action shows its own letter, or was never asked
-        assert_eq!(panel_swap(0, slot(Y, Y)), None);
-        assert_eq!(panel_swap(0, 0), None);
-        // TYPE C's R isn't a face letter
-        assert_eq!(panel_swap(0, slot(R, A)), None);
+        assert_eq!(swapped(Y, slot(Y, Y), slot(Y, A), xbox_a), None);
+        // never asked
+        assert_eq!(swapped(Y, 0, 0, xbox_a), None);
+        // TYPE A's grabs show their own letter on every controller
+        for kind in [PadKind::Xbox, PadKind::Ps5, PadKind::Switch, PadKind::Deck] {
+            for button in [A, B, X, Y] {
+                assert_eq!(swapped(button, slot(button, button), 0, now(kind, true)), None, "{kind:?}");
+            }
+        }
+        let (xbox, switch) = (now(PadKind::Xbox, false), now(PadKind::Switch, false));
+        // TYPE B: the game's B is Xbox A, and the Switch's B; asked on one, shown on the other
+        assert_eq!(swapped(A, slot(B, A), 0, xbox), None);
+        assert_eq!(swapped(A, slot(B, A), 0, switch), Some(B));
+        assert_eq!(swapped(B, slot(B, B), 0, switch), None);
+        assert_eq!(swapped(B, slot(B, B), 0, xbox), Some(A));
+        // the action, X on Xbox and Y on the Switch, whose panel letter is right as it is
+        assert_eq!(swapped(X, 0, slot(Y, X), switch), Some(Y));
+        assert_eq!(swapped(Y, 0, slot(Y, Y), switch), None);
+        assert_eq!(swapped(Y, 0, slot(Y, X), xbox), Some(X));
+        // TYPE C's L and R stay the game's own
+        assert_eq!(swapped(R, 0, slot(R, R), switch), None);
+        assert_eq!(swapped(L, slot(L, L), slot(R, R), xbox), None);
     }
 }

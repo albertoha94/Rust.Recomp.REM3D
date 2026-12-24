@@ -1,0 +1,1886 @@
+From d3ab75ef6ba683b8f4bc476a27744b1aab57f3af Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Thu, 24 Dec 2026 16:39:20 -0600
+Subject: [PATCH 26/30] Controllers through SDL3: PS5, Switch and Steam Deck
+ told apart
+
+SDL3 reads the controllers; ZAKURO_PADS=gilrs keeps the old reader. Each
+has a kind, and on Switch the printed A selects. A stick or trigger counts
+as used when it moves, not while held. Tests with virtual controllers and
+an input log.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ Cargo.lock                    |  34 ++
+ crates/zakuro/Cargo.toml      |   6 +
+ crates/zakuro/src/gamepad.rs  | 817 ++++++++++++++++++++++++----------
+ crates/zakuro/src/lib.rs      | 233 ++++++----
+ crates/zakuro/src/pad_kind.rs | 124 ++++++
+ crates/zakuro/src/sdl_pads.rs | 283 ++++++++++++
+ 6 files changed, 1176 insertions(+), 321 deletions(-)
+ create mode 100644 crates/zakuro/src/pad_kind.rs
+ create mode 100644 crates/zakuro/src/sdl_pads.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index b883996..e5c5392 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -527,6 +527,15 @@ dependencies = [
+  "error-code",
+ ]
+ 
++[[package]]
++name = "cmake"
++version = "0.1.58"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
++dependencies = [
++ "cc",
++]
++
+ [[package]]
+ name = "cobs"
+ version = "0.3.0"
+@@ -3227,6 +3236,12 @@ dependencies = [
+  "windows-sys 0.61.2",
+ ]
+ 
++[[package]]
++name = "rpkg-config"
++version = "0.1.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "5a2d2f3481209a6b42eec2fbb49063fb4e8d35b57023401495d4fe0f85c817f0"
++
+ [[package]]
+ name = "rustc-hash"
+ version = "1.1.0"
+@@ -3323,6 +3338,24 @@ dependencies = [
+  "tiny-skia",
+ ]
+ 
++[[package]]
++name = "sdl3-src"
++version = "3.4.22"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2cbd7913d7516da9b6b06701ef3b0b6f0aaba998d3ab8845c87cddd649ba30bd"
++
++[[package]]
++name = "sdl3-sys"
++version = "0.7.4+SDL-3.4.22"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "bc59faf6b7d40cad5afe0c52d75a5d0b32dd147fa1dede33dc938fa34c892aec"
++dependencies = [
++ "cc",
++ "cmake",
++ "rpkg-config",
++ "sdl3-src",
++]
++
+ [[package]]
+ name = "self_cell"
+ version = "1.3.0"
+@@ -4663,6 +4696,7 @@ dependencies = [
+  "raw-window-handle",
+  "recomp3ds",
+  "rfd",
++ "sdl3-sys",
+  "serde",
+  "sha2",
+  "toml",
+diff --git a/crates/zakuro/Cargo.toml b/crates/zakuro/Cargo.toml
+index d03c9ab..a66ef24 100644
+--- a/crates/zakuro/Cargo.toml
++++ b/crates/zakuro/Cargo.toml
+@@ -34,6 +34,12 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
+ recomp3ds = { git = "https://github.com/fearkov/3dsrecomp" }
+ sha2 = "0.10"
+ gilrs = { version = "0.11.2", features = ["serde-serialize"] }
++# SDL3 for the controllers alone, built from source (CMake) and linked in; the window, keys, mouse and sound are
++# winit's and cpal's
++sdl3-sys = { version = "=0.7.4", default-features = false, features = [
++    "build-from-source-static", "sdl-unix-console-build", "no-sdl-video", "no-sdl-audio", "no-sdl-gpu", "no-sdl-render",
++    "no-sdl-camera", "no-sdl-dialog", "no-sdl-tray", "no-sdl-haptic", "no-sdl-power",
++] }
+ 
+ [dev-dependencies]
+ zakuro-fs = { workspace = true, features = ["testing"] }
+diff --git a/crates/zakuro/src/gamepad.rs b/crates/zakuro/src/gamepad.rs
+index ce10739..0000584 100644
+--- a/crates/zakuro/src/gamepad.rs
++++ b/crates/zakuro/src/gamepad.rs
+@@ -1,14 +1,24 @@
+-//! game controllers, any the system knows, read thru gilrs,
+-//! plus the Switch's Pro Controller on macOS read from its reports, see pro_controller
++//! game controllers, any the system knows, read thru SDL3 (sdl_pads), or thru gilrs where SDL
++//! can't start or ZAKURO_PADS=gilrs asks for it, never both
++//! every controller keeps what it holds and what that means to itself till the end: which kind it
++//! is, what it held as a menu came, what the game mustn't see till let go. Only then do they become
++//! one, so two of different kinds plugged in at once never change each other's buttons
+ 
+-use gilrs::{Axis, Button, EventType, Gamepad, GamepadId, Gilrs};
++use gilrs::{Axis, Button, EventType, Gamepad, Gilrs};
+ use zakuro_core::services::hid::{InputState, PadState};
+ 
++use crate::pad_kind::{on_deck, PadKind};
+ use crate::pro_controller::{is_pro_controller, Controllers, Report};
++use crate::sdl_pads::SdlPads;
+ use crate::settings::PadButtons;
+ 
+ /// how far a stick has to lean b4 it counts, some rest a bit off center
+ const DEADZONE: f32 = 0.15;
++/// a stick past this, or a trigger past half way, is the controller being used
++const LEAN: f32 = 0.25;
++const PULL: f32 = 0.5;
++/// and it counts again once it was this far back
++const BACK: f32 = 0.05;
+ 
+ /// every button a controller has that a game or a front end may use
+ pub const ALL_BUTTONS: [Button; 17] = [
+@@ -31,276 +41,464 @@ pub const ALL_BUTTONS: [Button; 17] = [
+     Button::DPadRight,
+ ];
+ 
+-pub struct Gamepads {
+-    /// none when the system couldn't be asked for controllers
+-    gilrs: Option<Gilrs>,
+-    buttons: PadButtons,
+-    /// Pro Controllers read from their own reports, on macOS
+-    pro: Controllers,
+-    /// the buttons they held at the last poll, to tell which got pressed since
+-    pro_held: Vec<Button>,
+-    /// is a menu up, where the south and east buttons are the console's A and B, see follow_menu
+-    menu: bool,
++/// something a controller did since it was last asked
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Happened {
++    Connected,
++    Disconnected,
++    Pressed(Button),
++}
++
++/// what a controller holds now, its buttons by where they sit (as gilrs names them) and its sticks,
++/// x right and y up
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct Reading {
++    pub kind: PadKind,
++    /// a test run's own, which plays w/o the window being in front
++    pub test: bool,
++    pub held: Vec<Button>,
++    pub left: [f32; 2],
++    pub right: [f32; 2],
++    pub triggers: [f32; 2],
++}
++
++impl Reading {
++    /// how far each part that counts as use goes, in parts of where it starts to
++    fn use_of(&self) -> [f32; 4] {
++        let stick = |[x, y]: [f32; 2]| x.hypot(y);
++        [stick(self.left), stick(self.right), self.triggers[0] - PULL + LEAN, self.triggers[1] - PULL + LEAN]
++    }
++
++    fn leaning(&self) -> bool {
++        self.use_of().into_iter().any(|way| way > LEAN)
++    }
++}
++
++/// a test run's script is a controller of its own by this number, which no real one gets
++const SCRIPT: u64 = u64::MAX;
++
++struct Pad {
++    id: u64,
++    now: Reading,
++    /// the sticks and triggers past where they count as use, till they're back
++    leaned: [bool; 4],
+     /// the buttons held down now, and whether a menu was up when each got pressed
+     pressed_in: Vec<(Button, bool)>,
+     /// buttons the game doesn't see till they're let go, and the sticks the same till they're back
+     eaten: Vec<Button>,
+     sticks_eaten: bool,
++    /// when it was used last, 0 not yet, higher later
++    used: u64,
++}
++
++impl Pad {
++    fn new(id: u64, now: Reading) -> Pad {
++        // a stick that rests off center, or a trigger held as it's plugged in, isn't a use
++        let leaned = now.use_of().map(|way| way > LEAN);
++        Pad { id, now, leaned, pressed_in: Vec::new(), eaten: Vec::new(), sticks_eaten: false, used: 0 }
++    }
++
++    /// takes in what it holds now; whether a stick or a trigger went past where it counts as use
++    fn update(&mut self, now: Reading) -> bool {
++        self.now = now;
++        let mut used = false;
++        for (leaned, way) in self.leaned.iter_mut().zip(self.now.use_of()) {
++            if !*leaned && way > LEAN {
++                (*leaned, used) = (true, true);
++            } else if *leaned && way < LEAN - BACK {
++                *leaned = false;
++            }
++        }
++        used
++    }
++
++    fn holds(&self, button: Button) -> bool {
++        self.now.held.contains(&button)
++    }
++
++    fn eat(&mut self, button: Button) {
++        if !self.eaten.contains(&button) {
++            self.eaten.push(button);
++        }
++    }
++
++    /// see Gamepads::follow_menu
++    fn follow_menu(&mut self, menu: bool, buttons: &PadButtons) {
++        let held = &self.now.held;
++        self.eaten.retain(|button| held.contains(button));
++        self.sticks_eaten &= self.now.leaning();
++        for button in buttons.map().map(|(_, bound)| bound).into_iter().chain([Button::South, Button::East]) {
++            let known = self.pressed_in.iter().position(|&(other, _)| other == button);
++            match known {
++                None if held.contains(&button) => self.pressed_in.push((button, menu)),
++                Some(at) if !held.contains(&button) => {
++                    self.pressed_in.swap_remove(at);
++                }
++                _ => {}
++            }
++        }
++    }
++
++    /// the console's buttons it makes, but for those a front end's layout took (by what they mean,
++    /// see PadKind::meaning); in a menu the buttons that select and go back are the console's A and
++    /// B whatever they're bound to
++    fn console_buttons(&self, menu: bool, buttons: &PadButtons, no_select: bool, taken: &[Button]) -> PadState {
++        let kind = self.now.kind;
++        let held = |button| self.holds(button) && !self.eaten.contains(&button) && !(no_select && button == Button::Select) && !taken.contains(&kind.meaning(button));
++        let in_menu = |button| self.pressed_in.iter().find(|&&(other, _)| other == button).map_or(menu, |&(_, menu)| menu);
++        let mut state = PadState::empty();
++        for (button, bound) in buttons.map() {
++            let menus = in_menu(bound) && (button == PadState::A || button == PadState::B || matches!(bound, Button::South | Button::East));
++            if !menus && held(bound) {
++                state |= button;
++            }
++        }
++        for (button, does) in [(PadState::A, Button::South), (PadState::B, Button::East)] {
++            let face = kind.meaning(does);
++            if in_menu(face) && held(face) {
++                state |= button;
++            }
++        }
++        state
++    }
++}
++
++/// where the controllers are read
++enum Reader {
++    Sdl(SdlPads),
++    Gilrs(GilrsPads),
++    /// the system couldn't be asked for controllers
++    None,
++}
++
++/// what the controllers did since the last poll
++#[derive(Debug, Default)]
++pub struct Polled {
++    pub pressed: Vec<Button>,
++    /// one was used: a button pressed, a stick or a trigger past where it counts
++    pub used: bool,
++}
++
++pub struct Gamepads {
++    reader: Reader,
++    buttons: PadButtons,
++    /// in the order they were plugged in, a script's last
++    pads: Vec<Pad>,
++    /// is a menu up, where a controller's A and B are the console's, see follow_menu
++    menu: bool,
+     /// the console's Select isn't on Back / Select, which a front end took
+     no_select: bool,
+-    /// a controller was unplugged since take_disconnected: whether it was the one used last (or
+-    /// it can't be told)
++    /// the player's controllers count now, see set_heard
++    heard: bool,
++    /// a controller was unplugged since take_disconnected: whether it was the one in use
+     disconnected: Option<bool>,
+-    /// the controller a button or a stick was last used on, none when it can't be told (a Pro
+-    /// Controller read from its reports)
+-    last_used: Option<GamepadId>,
+-}
+-
+-/// is gilrs's reading of a controller left out, a Pro Controller's while one is read from its reports
+-fn left_out(pad: &Gamepad, reports: &[Report]) -> bool {
+-    !reports.is_empty() && is_pro_controller(pad.vendor_id(), pad.product_id(), pad.name())
++    /// the one whose buttons a front end shows: used last, or b4 any use the last plugged in
++    current: Option<u64>,
++    uses: u64,
++    /// the kind every controller is taken as, for tests
++    forced: Option<PadKind>,
+ }
+ 
+ impl Gamepads {
+-    pub fn new(buttons: PadButtons) -> Gamepads {
+-        let gilrs = Gilrs::new()
+-            .inspect_err(|error| log::warn!("controllers are not available, {error}"))
+-            .ok();
+-        Gamepads { gilrs, buttons, pro: Controllers::new(), pro_held: Vec::new(), menu: false, pressed_in: Vec::new(), eaten: Vec::new(), sticks_eaten: false, no_select: false, disconnected: None, last_used: None }
++    /// forced: what every controller is taken as; only_test, tests: see SdlPads
++    pub fn new(buttons: PadButtons, forced: Option<PadKind>, only_test: bool, tests: &[PadKind]) -> Gamepads {
++        let gilrs = std::env::var("ZAKURO_PADS").is_ok_and(|value| value == "gilrs");
++        let sdl = (!gilrs).then(|| SdlPads::new(forced, only_test, tests).inspect_err(|error| log::warn!("SDL can't read controllers, {error}"))).and_then(Result::ok);
++        let reader = match sdl {
++            Some(sdl) => Reader::Sdl(sdl),
++            None if only_test => Reader::None,
++            None => GilrsPads::new(forced).map_or(Reader::None, Reader::Gilrs),
++        };
++        let mut pads = Gamepads { reader, ..Gamepads::none(buttons, forced) };
++        pads.poll();
++        // b4 any use, the last plugged in; the Deck's own only w/o another
++        pads.current = pads.pads.iter().max_by_key(|pad| pad.now.kind != PadKind::Deck).map(|pad| pad.id);
++        pads
++    }
++
++    fn none(buttons: PadButtons, forced: Option<PadKind>) -> Gamepads {
++        Gamepads { reader: Reader::None, buttons, pads: Vec::new(), menu: false, no_select: false, heard: true, disconnected: None, current: None, uses: 0, forced }
+     }
+ 
+     pub fn set_buttons(&mut self, buttons: PadButtons) {
+         self.buttons = buttons;
+     }
+ 
+-    /// takes in what the controllers did since the last call and returns the buttons pressed meanwhile
+-    pub fn poll(&mut self) -> Vec<Button> {
+-        let mut pressed = Vec::new();
+-        let reports = self.pro.reports();
+-        if let Some(gilrs) = &mut self.gilrs {
+-            while let Some(event) = gilrs.next_event() {
+-                match event.event {
+-                    EventType::ButtonPressed(button, _) if !left_out(&gilrs.gamepad(event.id), &reports) => {
+-                        pressed.push(button);
+-                        self.last_used = Some(event.id);
+-                    }
+-                    EventType::AxisChanged(_, value, _) if value.abs() > 0.25 && !left_out(&gilrs.gamepad(event.id), &reports) => {
+-                        self.last_used = Some(event.id);
+-                    }
+-                    EventType::Connected => {
+-                        log::info!("controller connected, {}", gilrs.gamepad(event.id).name());
+-                    }
+-                    EventType::Disconnected => {
+-                        let used = self.last_used.is_none_or(|id| id == event.id);
+-                        log::info!("controller disconnected{}", if used { "" } else { " (not the one used last)" });
+-                        self.disconnected = Some(self.disconnected.unwrap_or(false) || used);
+-                        if used {
+-                            self.last_used = None;
+-                        }
+-                    }
+-                    _ => {}
++    /// whether the player's controllers count now: not while another program is in front, for a
++    /// front end that wants that. What's pressed meanwhile is nothing
++    pub fn set_heard(&mut self, heard: bool) {
++        self.heard = heard;
++    }
++
++    fn hears(&self, pad: &Pad) -> bool {
++        self.heard || pad.now.test
++    }
++
++    fn heard(&self) -> impl Iterator<Item = &Pad> {
++        self.pads.iter().filter(|pad| self.hears(pad))
++    }
++
++    /// takes in what the controllers did since the last call
++    pub fn poll(&mut self) -> Polled {
++        let (happened, readings) = match &mut self.reader {
++            Reader::Sdl(sdl) => (sdl.poll(), sdl.readings()),
++            Reader::Gilrs(gilrs) => gilrs.poll(),
++            Reader::None => (Vec::new(), Vec::new()),
++        };
++        self.take_in(happened, readings)
++    }
++
++    fn take_in(&mut self, happened: Vec<(u64, Happened)>, readings: Vec<(u64, Reading)>) -> Polled {
++        let mut polled = Polled::default();
++        for &(id, what) in &happened {
++            if what == Happened::Disconnected {
++                self.pads.retain(|pad| pad.id != id);
++                let used = self.current.is_none_or(|current| current == id);
++                self.disconnected = Some(self.disconnected.unwrap_or(false) || used);
++                if used {
++                    // the one left that was used most recently
++                    self.current = self.pads.iter().filter(|pad| pad.id != SCRIPT).max_by_key(|pad| pad.used).map(|pad| pad.id);
+                 }
+             }
+         }
+-        let held: Vec<Button> = reports.iter().flat_map(|report| report.buttons.iter().copied()).collect();
+-        let before = pressed.len();
+-        pressed.extend(held.iter().filter(|button| !self.pro_held.contains(button)));
+-        if pressed.len() > before {
+-            self.last_used = None;
++        for (id, now) in readings {
++            let used = match self.pads.iter_mut().find(|pad| pad.id == id) {
++                Some(pad) => pad.update(now),
++                None => {
++                    let at = self.pads.iter().position(|pad| pad.id == SCRIPT).unwrap_or(self.pads.len());
++                    self.pads.insert(at, Pad::new(id, now));
++                    false
++                }
++            };
++            polled.used |= used && self.used(id);
++        }
++        for (id, what) in happened {
++            if let Happened::Pressed(button) = what {
++                if self.used(id) {
++                    polled.used = true;
++                    polled.pressed.push(button);
++                }
++            }
++        }
++        polled
++    }
++
++    /// a controller was used: a front end's prompts are its now. False when it doesn't count
++    fn used(&mut self, id: u64) -> bool {
++        let Some(at) = self.pads.iter().position(|pad| pad.id == id).filter(|&at| self.hears(&self.pads[at])) else { return false };
++        self.uses += 1;
++        self.pads[at].used = self.uses;
++        self.current = Some(id);
++        true
++    }
++
++    /// a test run's script as a controller of its own, none w/o a script; true when it was used
++    pub fn set_script(&mut self, now: Option<Reading>) -> bool {
++        let Some(mut now) = now else {
++            self.pads.retain(|pad| pad.id != SCRIPT);
++            return false;
++        };
++        (now.kind, now.test) = (self.forced.unwrap_or_default(), true);
++        if !self.pads.iter().any(|pad| pad.id == SCRIPT) {
++            self.pads.push(Pad::new(SCRIPT, Reading::default()));
++        }
++        let pad = self.pads.last_mut().expect("just put there");
++        let pressed = now.held.iter().any(|&button| !pad.holds(button));
++        let used = pad.update(now) || pressed;
++        used && self.used(SCRIPT)
++    }
++
++    /// what a test run's controller (Frontend::test_pads) holds, and whether it's plugged in
++    pub fn set_test(&mut self, at: usize, plugged: bool, held: &Reading) {
++        if let Reader::Sdl(sdl) = &mut self.reader {
++            sdl.plug(at, plugged);
++            sdl.set_test(at, held);
+         }
+-        self.pro_held = held;
+-        pressed
+     }
+ 
+-    /// whether a controller was unplugged since the last call, and if so whether it was the one
+-    /// used last (or that can't be told)
++    /// what's printed on the controller used last, Xbox's w/o one
++    pub fn kind(&self) -> PadKind {
++        let current = self.current.and_then(|id| self.pads.iter().find(|pad| pad.id == id));
++        current.map_or(self.forced.unwrap_or_default(), |pad| pad.now.kind)
++    }
++
++    /// whether a controller was unplugged since the last call, and if so whether it was the one in use
+     pub fn take_disconnected(&mut self) -> Option<bool> {
+         self.disconnected.take()
+     }
+ 
+     /// is a controller plugged in
+     pub fn connected(&self) -> bool {
+-        !self.pro.reports().is_empty() || self.gilrs.as_ref().is_some_and(|gilrs| gilrs.gamepads().next().is_some())
+-    }
+-
+-    /// is a controller's stick past 0.25 or a trigger past half way, which counts as using it
+-    pub fn leaning(&self) -> bool {
+-        const LEAN: f32 = 0.25;
+-        let reports = self.pro.reports();
+-        let stick = |[x, y]: [f32; 2]| x.hypot(y) > LEAN;
+-        reports.iter().any(|report| stick(report.left) || stick(report.right))
+-            || self.gilrs.as_ref().is_some_and(|gilrs| {
+-                gilrs.gamepads().any(|(_, pad)| {
+-                    !left_out(&pad, &reports)
+-                        && (stick([pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY)])
+-                            || stick([pad.value(Axis::RightStickX), pad.value(Axis::RightStickY)])
+-                            || [Button::LeftTrigger2, Button::RightTrigger2]
+-                                .into_iter()
+-                                .any(|trigger| pad.button_data(trigger).is_some_and(|data| data.value() > 0.5)))
+-                })
+-            })
+-    }
+-
+-    /// does a controller hold button down (a d pad that is a pair of axes too)
++        self.pads.iter().any(|pad| pad.id != SCRIPT)
++    }
++
++    /// does a controller hold the button at this place
+     pub fn holding(&self, button: Button) -> bool {
+-        let reports = self.pro.reports();
+-        let axis = |pad: &Gamepad| match button {
+-            Button::DPadRight => pad.value(Axis::DPadX) > 0.5,
+-            Button::DPadLeft => pad.value(Axis::DPadX) < -0.5,
+-            Button::DPadUp => pad.value(Axis::DPadY) > 0.5,
+-            Button::DPadDown => pad.value(Axis::DPadY) < -0.5,
+-            _ => false,
+-        };
+-        reports.iter().any(|report| report.buttons.contains(&button))
+-            || self.gilrs.as_ref().is_some_and(|gilrs| {
+-                gilrs.gamepads().any(|(_, pad)| !left_out(&pad, &reports) && (pad.is_pressed(button) || axis(&pad)))
+-            })
++        self.heard().any(|pad| pad.holds(button))
+     }
+ 
+-    /// the sticks, left and right, of the controller leaning the most each way, (0, 0) when the
+-    /// sticks are eaten (see eat_held)
++    /// does a controller hold the one of its buttons that means this (see PadKind::meaning)
++    pub fn holding_meaning(&self, button: Button) -> bool {
++        self.heard().any(|pad| pad.holds(pad.now.kind.meaning(button)))
++    }
++
++    /// for a front end's own layout: what the buttons held mean, and on which kind of controller
++    /// each is held, but for the eaten ones
++    pub fn meanings(&self) -> Vec<(Button, PadKind)> {
++        let mut held = Vec::new();
++        for button in ALL_BUTTONS {
++            for pad in self.heard() {
++                let place = pad.now.kind.meaning(button);
++                if pad.holds(place) && !pad.eaten.contains(&place) {
++                    held.push((button, pad.now.kind));
++                }
++            }
++        }
++        held
++    }
++
++    /// the sticks, left and right, of the controller leaning the most each way, (0, 0) for one
++    /// whose sticks are eaten (see eat_held)
+     pub fn sticks(&self) -> ([f32; 2], [f32; 2]) {
+         let (mut left, mut right) = ([0.0f32; 2], [0.0f32; 2]);
+-        if self.sticks_eaten {
+-            return (left, right);
+-        }
+         let take = |stick: &mut [f32; 2], [x, y]: [f32; 2]| {
+             if x.hypot(y) > stick[0].hypot(stick[1]) {
+                 *stick = [x.clamp(-1.0, 1.0), y.clamp(-1.0, 1.0)];
+             }
+         };
+-        let reports = self.pro.reports();
+-        for report in &reports {
+-            take(&mut left, report.left);
+-            take(&mut right, report.right);
+-        }
+-        if let Some(gilrs) = &self.gilrs {
+-            for (_, pad) in gilrs.gamepads().filter(|(_, pad)| !left_out(pad, &reports)) {
+-                take(&mut left, [pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY)]);
+-                take(&mut right, [pad.value(Axis::RightStickX), pad.value(Axis::RightStickY)]);
+-            }
++        for pad in self.heard().filter(|pad| !pad.sticks_eaten) {
++            take(&mut left, pad.now.left);
++            take(&mut right, pad.now.right);
+         }
+         (left, right)
+     }
+ 
+-    /// is a button one the game doesn't see till it's let go (see eat)
+-    pub fn eaten(&self, button: Button) -> bool {
+-        self.eaten.contains(&button)
+-    }
+-
+-    /// are the sticks off till they're back (see eat_held)
+-    pub fn sticks_eaten(&self) -> bool {
+-        self.sticks_eaten
+-    }
+-
+     /// whether the console's Select stays off a controller's Back / Select
+     pub fn leave_out_select(&mut self, out: bool) {
+         self.no_select = out;
+     }
+ 
+-    /// the game doesn't see this button till it's let go and pressed again
+-    pub fn eat(&mut self, button: Button) {
+-        if !self.eaten.contains(&button) {
+-            self.eaten.push(button);
++    /// the game doesn't see the button that means this till it's let go and pressed again
++    pub fn eat_meaning(&mut self, button: Button) {
++        for pad in &mut self.pads {
++            pad.eat(pad.now.kind.meaning(button));
+         }
+     }
+ 
+-    /// eat for all that's held now, the sticks too; others: what else (a script) holds a button
+-    pub fn eat_held(&mut self, others: impl Fn(Button) -> bool) {
+-        for button in ALL_BUTTONS {
+-            if others(button) || self.holding(button) {
+-                self.eat(button);
++    /// the same for all that's held now, the sticks too
++    pub fn eat_held(&mut self) {
++        for pad in &mut self.pads {
++            for button in pad.now.held.clone() {
++                pad.eat(button);
+             }
++            pad.sticks_eaten = true;
+         }
+-        self.sticks_eaten = true;
+     }
+ 
+-    /// each frame, b4 console_buttons and apply: is a menu up, and what else (a script) holds a
+-    /// button. One held while a menu comes or goes stays what it was when it got pressed until
+-    /// it's let go, so the console never sees it as another button's press
+-    pub fn follow_menu(&mut self, menu: bool, others: impl Fn(Button) -> bool) {
++    /// each frame, b4 meanings and apply_but: is a menu up. A button held while a menu comes or goes
++    /// stays what it was when it got pressed until it's let go, so the console never sees it as
++    /// another button's press
++    pub fn follow_menu(&mut self, menu: bool) {
+         self.menu = menu;
+-        let mut eaten = std::mem::take(&mut self.eaten);
+-        eaten.retain(|&button| others(button) || self.holding(button));
+-        self.eaten = eaten;
+-        self.sticks_eaten &= self.leaning();
+-        let buttons = self.buttons.map().map(|(_, bound)| bound).into_iter().chain([Button::South, Button::East]);
+-        for button in buttons {
+-            let held = others(button) || self.holding(button);
+-            let known = self.pressed_in.iter().position(|&(other, _)| other == button);
+-            match known {
+-                None if held => self.pressed_in.push((button, menu)),
+-                Some(at) if !held => {
+-                    self.pressed_in.swap_remove(at);
+-                }
+-                _ => {}
+-            }
+-        }
+-    }
+-
+-    /// the console's buttons a controller holding these makes, in a menu (see follow_menu) its
+-    /// south and east buttons (Xbox A and B) the console's A and B whatever they're bound to
+-    pub fn console_buttons(&self, held: impl Fn(Button) -> bool) -> PadState {
+-        let held = |button| held(button) && !self.eaten.contains(&button) && !(self.no_select && button == Button::Select);
+-        let in_menu = |button| self.pressed_in.iter().find(|&&(other, _)| other == button).map_or(self.menu, |&(_, menu)| menu);
+-        let mut state = PadState::empty();
+-        for (button, bound) in self.buttons.map() {
+-            let taken = in_menu(bound) && (button == PadState::A || button == PadState::B || matches!(bound, Button::South | Button::East));
+-            if !taken && held(bound) {
+-                state |= button;
+-            }
++        for pad in &mut self.pads {
++            pad.follow_menu(menu, &self.buttons);
+         }
+-        for (button, face) in [(PadState::A, Button::South), (PadState::B, Button::East)] {
+-            if in_menu(face) && held(face) {
+-                state |= button;
+-            }
+-        }
+-        state
+     }
+ 
+     /// what the controllers hold down, over what the keyboard does, but for the buttons a front
+     /// end's layout took (see crate::set_pad_layer), and w/o the left stick when it moves the circle
+     /// pad itself
+     pub fn apply_but(&self, mut state: InputState, taken: &[Button], circle_taken: bool) -> InputState {
+-        let reports = self.pro.reports();
+-        let left_of = |left: [f32; 2]| if circle_taken { [0.0; 2] } else { left };
+-        for report in &reports {
+-            state.buttons |= self.console_buttons(|bound| report.buttons.contains(&bound) && !taken.contains(&bound));
+-            if !self.sticks_eaten {
+-                sticks(&mut state, left_of(report.left), report.right);
++        for pad in self.heard() {
++            state.buttons |= pad.console_buttons(self.menu, &self.buttons, self.no_select, taken);
++            if !pad.sticks_eaten {
++                sticks(&mut state, if circle_taken { [0.0; 2] } else { pad.now.left }, pad.now.right);
+             }
+         }
+-        let Some(gilrs) = &self.gilrs else { return state };
+-        for (_, pad) in gilrs.gamepads() {
+-            if left_out(&pad, &reports) {
+-                continue;
+-            }
+-            state.buttons |= self.console_buttons(|bound| pad.is_pressed(bound) && !taken.contains(&bound));
+-            // the d pad of some controllers is a pair of axes
+-            let dpad = [
+-                (PadState::RIGHT, pad.value(Axis::DPadX) > 0.5),
+-                (PadState::LEFT, pad.value(Axis::DPadX) < -0.5),
+-                (PadState::UP, pad.value(Axis::DPadY) > 0.5),
+-                (PadState::DOWN, pad.value(Axis::DPadY) < -0.5),
+-            ];
+-            for (button, held) in dpad {
+-                let arm = match button {
+-                    PadState::RIGHT => Button::DPadRight,
+-                    PadState::LEFT => Button::DPadLeft,
+-                    PadState::UP => Button::DPadUp,
+-                    _ => Button::DPadDown,
+-                };
+-                if held && !taken.contains(&arm) {
+-                    state.buttons.set(button, true);
++        state
++    }
++}
++
++/// gilrs's reading of the controllers, plus the Switch's Pro Controller on macOS read from its
++/// reports, see pro_controller
++struct GilrsPads {
++    gilrs: Gilrs,
++    forced: Option<PadKind>,
++    /// Pro Controllers read from their own reports, on macOS
++    pro: Controllers,
++    /// the buttons they held at the last poll, to tell which got pressed since
++    pro_held: Vec<Button>,
++    pro_there: bool,
++}
++
++/// the Pro Controllers read from their reports, as one
++const PRO: u64 = u64::MAX - 1;
++
++/// is gilrs's reading of a controller left out, a Pro Controller's while one is read from its reports
++fn left_out(pad: &Gamepad, reports: &[Report]) -> bool {
++    !reports.is_empty() && is_pro_controller(pad.vendor_id(), pad.product_id(), pad.name())
++}
++
++impl GilrsPads {
++    fn new(forced: Option<PadKind>) -> Option<GilrsPads> {
++        let gilrs = Gilrs::new().inspect_err(|error| log::warn!("controllers are not available, {error}")).ok()?;
++        log::info!("controllers are read thru gilrs");
++        Some(GilrsPads { gilrs, forced, pro: Controllers::new(), pro_held: Vec::new(), pro_there: false })
++    }
++
++    fn poll(&mut self) -> (Vec<(u64, Happened)>, Vec<(u64, Reading)>) {
++        let number = |id: gilrs::GamepadId| usize::from(id) as u64;
++        let (mut happened, reports) = (Vec::new(), self.pro.reports());
++        while let Some(event) = self.gilrs.next_event() {
++            let pad = self.gilrs.gamepad(event.id);
++            match event.event {
++                EventType::ButtonPressed(button, _) if !left_out(&pad, &reports) => happened.push((number(event.id), Happened::Pressed(button))),
++                EventType::Connected => {
++                    log::info!("controller connected, {}", pad.name());
++                    happened.push((number(event.id), Happened::Connected));
+                 }
+-            }
+-            let left = [pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY)];
+-            let right = [pad.value(Axis::RightStickX), pad.value(Axis::RightStickY)];
+-            if !self.sticks_eaten {
+-                sticks(&mut state, left_of(left), right);
++                EventType::Disconnected => {
++                    log::info!("controller disconnected, {}", pad.name());
++                    happened.push((number(event.id), Happened::Disconnected));
++                }
++                _ => {}
+             }
+         }
+-        state
++        let held: Vec<Button> = reports.iter().flat_map(|report| report.buttons.iter().copied()).collect();
++        happened.extend(held.iter().filter(|button| !self.pro_held.contains(button)).map(|&button| (PRO, Happened::Pressed(button))));
++        self.pro_held = held.clone();
++        if self.pro_there && reports.is_empty() {
++            happened.push((PRO, Happened::Disconnected));
++        }
++        self.pro_there = !reports.is_empty();
++        let mut readings: Vec<_> = self.gilrs.gamepads().filter(|(_, pad)| !left_out(pad, &reports)).map(|(id, pad)| (number(id), self.reading(&pad))).collect();
++        if self.pro_there {
++            let most = |stick: fn(&Report) -> [f32; 2]| reports.iter().map(stick).max_by(|a, b| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1]))).unwrap_or_default();
++            let pulled = |button| if held.contains(&button) { 1.0 } else { 0.0 };
++            let triggers = [pulled(Button::LeftTrigger2), pulled(Button::RightTrigger2)];
++            readings.push((PRO, Reading { kind: self.forced.unwrap_or(PadKind::Switch), test: false, held, left: most(|report| report.left), right: most(|report| report.right), triggers }));
++        }
++        (happened, readings)
++    }
++
++    fn reading(&self, pad: &Gamepad) -> Reading {
++        // the d pad of some controllers is a pair of axes
++        let axis = |button: Button| match button {
++            Button::DPadRight => pad.value(Axis::DPadX) > 0.5,
++            Button::DPadLeft => pad.value(Axis::DPadX) < -0.5,
++            Button::DPadUp => pad.value(Axis::DPadY) > 0.5,
++            Button::DPadDown => pad.value(Axis::DPadY) < -0.5,
++            _ => false,
++        };
++        let pull = |trigger| pad.button_data(trigger).map_or(0.0, |data| data.value());
++        Reading {
++            kind: self.forced.unwrap_or_else(|| PadKind::of(pad.vendor_id().unwrap_or(0), pad.product_id().unwrap_or(0), pad.name(), on_deck())),
++            test: false,
++            held: ALL_BUTTONS.into_iter().filter(|&button| pad.is_pressed(button) || axis(button)).collect(),
++            left: [pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY)],
++            right: [pad.value(Axis::RightStickX), pad.value(Axis::RightStickY)],
++            triggers: [pull(Button::LeftTrigger2), pull(Button::RightTrigger2)],
++        }
+     }
+ }
+ 
+@@ -324,10 +522,10 @@ pub fn button_name(button: Button) -> &'static str {
+         Button::East => "Right face",
+         Button::North => "Top face",
+         Button::West => "Left face",
+-        Button::LeftTrigger => "LB / L1",
+-        Button::RightTrigger => "RB / R1",
+-        Button::LeftTrigger2 => "LT / L2",
+-        Button::RightTrigger2 => "RT / R2",
++        Button::LeftTrigger => "LB / L1 / L",
++        Button::RightTrigger => "RB / R1 / R",
++        Button::LeftTrigger2 => "LT / L2 / ZL",
++        Button::RightTrigger2 => "RT / R2 / ZR",
+         Button::Select => "Back / Select",
+         Button::Start => "Start",
+         Button::Mode => "Home",
+@@ -346,44 +544,195 @@ pub fn button_name(button: Button) -> &'static str {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use PadKind::*;
++
++    fn reading(kind: PadKind, held: &[Button]) -> Reading {
++        let pull = |trigger| if held.contains(&trigger) { 1.0 } else { 0.0 };
++        Reading { kind, held: held.to_vec(), triggers: [pull(Button::LeftTrigger2), pull(Button::RightTrigger2)], ..Reading::default() }
++    }
+ 
+-    /// w/ no controller, or no way to ask for one, the keyboard's input goes thru as it was
++    /// controllers w/o any system behind them: what each holds, one frame
++    struct Table {
++        pads: Gamepads,
++        held: Vec<(u64, PadKind, Vec<Button>)>,
++    }
++
++    impl Table {
++        fn new(kinds: &[PadKind]) -> Table {
++            let mut table = Table { pads: Gamepads::none(PadButtons::default(), None), held: Vec::new() };
++            for (at, &kind) in kinds.iter().enumerate() {
++                table.held.push((at as u64, kind, Vec::new()));
++            }
++            table.poll(Vec::new());
++            table
++        }
++
++        fn poll(&mut self, mut happened: Vec<(u64, Happened)>) -> Polled {
++            for (id, _, held) in &self.held {
++                let pad = self.pads.pads.iter().find(|pad| pad.id == *id);
++                happened.extend(held.iter().filter(|&&button| pad.is_none_or(|pad| !pad.holds(button))).map(|&button| (*id, Happened::Pressed(button))));
++            }
++            let readings = self.held.iter().map(|(id, kind, held)| (*id, reading(*kind, held))).collect();
++            self.pads.take_in(happened, readings)
++        }
++
++        /// one frame w/ these held on the controllers in turn, in a menu or not: the console's buttons
++        fn step(&mut self, menu: bool, held: &[&[Button]]) -> PadState {
++            for (pad, held) in self.held.iter_mut().zip(held) {
++                pad.2 = held.to_vec();
++            }
++            self.poll(Vec::new());
++            self.pads.follow_menu(menu);
++            self.pads.apply_but(InputState::default(), &[], false).buttons
++        }
++    }
++
++    const NONE: PadState = PadState::empty();
++    const A: PadState = PadState::A;
++    const B: PadState = PadState::B;
++
++    /// w/ no controller the keyboard's input goes thru as it was
+     #[test]
+     fn no_controller_leaves_the_keyboard_alone() {
+-        let gamepads = Gamepads::new(PadButtons::default());
+-        if gamepads.gilrs.as_ref().is_some_and(|gilrs| gilrs.gamepads().next().is_some()) {
+-            return;
+-        }
++        let gamepads = Gamepads::none(PadButtons::default(), None);
+         let state = InputState { buttons: PadState::A, circle_x: 1.0, circle_y: 0.0, touch: Some((1, 2)), ..InputState::default() };
+         let applied = gamepads.apply_but(state, &[], false);
+         assert_eq!(applied.buttons, PadState::A);
+         assert_eq!((applied.circle_x, applied.circle_y, applied.touch), (1.0, 0.0, Some((1, 2))));
++        assert!(!gamepads.connected() && gamepads.kind() == Xbox);
+     }
+ 
+     /// Xbox A and B are the console's B and A by default and its A and B in a menu; one held
+     /// while the menu comes or goes stays what it was
+     #[test]
+     fn a_and_b_swap_in_menus_once_let_go() {
+-        let mut gamepads = Gamepads::new(PadButtons::default());
+-        if gamepads.gilrs.as_ref().is_some_and(|gilrs| gilrs.gamepads().any(|(_, pad)| pad.is_pressed(Button::South) || pad.is_pressed(Button::East))) {
+-            return;
++        for kind in [Xbox, Ps5, Deck] {
++            let mut table = Table::new(&[kind]);
++            let mut step = |menu: bool, held: &[Button]| table.step(menu, &[held]);
++            let (a, b) = (Button::South, Button::East);
++            assert_eq!(step(false, &[a]), B);
++            assert_eq!(step(true, &[a]), B);
++            assert_eq!(step(true, &[a, b]), B);
++            assert_eq!(step(true, &[]), NONE);
++            assert_eq!(step(true, &[a]), A);
++            assert_eq!(step(false, &[a]), A);
++            assert_eq!(step(false, &[a, b]), A);
++            assert_eq!(step(false, &[b]), A);
++            assert_eq!(step(false, &[]), NONE);
++            // the others are theirs in both
++            assert_eq!(step(false, &[Button::West, Button::North]), PadState::X | PadState::Y);
++            assert_eq!(step(true, &[Button::West, Button::North]), PadState::X | PadState::Y);
+         }
+-        let mut step = |menu: bool, held: &[Button]| {
+-            gamepads.follow_menu(menu, |button| held.contains(&button));
+-            gamepads.console_buttons(|button| held.contains(&button))
+-        };
+-        let (a, b) = (Button::South, Button::East);
+-        assert_eq!(step(false, &[a]), PadState::B);
+-        assert_eq!(step(true, &[a]), PadState::B);
+-        assert_eq!(step(true, &[a, b]), PadState::B);
+-        assert_eq!(step(true, &[]), PadState::empty());
+-        assert_eq!(step(true, &[a]), PadState::A);
+-        assert_eq!(step(false, &[a]), PadState::A);
+-        assert_eq!(step(false, &[a, b]), PadState::A);
+-        assert_eq!(step(false, &[b]), PadState::A);
+-        assert_eq!(step(false, &[]), PadState::empty());
+-        // the others are theirs in both
+-        assert_eq!(step(false, &[Button::West, Button::North]), PadState::X | PadState::Y);
+-        assert_eq!(step(true, &[Button::West, Button::North]), PadState::X | PadState::Y);
++    }
++
++    /// the Switch's A, on the right, is the console's A everywhere, and its B the B
++    #[test]
++    fn the_switchs_letters_are_the_consoles_in_menus_and_out() {
++        let mut table = Table::new(&[Switch]);
++        for menu in [false, true] {
++            assert_eq!(table.step(menu, &[&[Button::East]]), A);
++            assert_eq!(table.step(menu, &[&[Button::South]]), B);
++            assert_eq!(table.step(menu, &[&[Button::West]]), PadState::Y);
++            assert_eq!(table.step(menu, &[&[Button::North]]), PadState::X);
++            assert_eq!(table.step(menu, &[&[]]), NONE);
++        }
++    }
++
++    /// two kinds plugged in at once: each press has its own controller's meaning, in turn and together
++    #[test]
++    fn two_kinds_keep_their_own_meaning() {
++        let (south, east): (&[Button], &[Button]) = (&[Button::South], &[Button::East]);
++        let mut table = Table::new(&[Xbox, Switch]);
++        assert_eq!(table.step(true, &[south, &[]]), A);
++        assert_eq!(table.pads.kind(), Xbox);
++        assert_eq!(table.step(true, &[&[], south]), B);
++        assert_eq!(table.pads.kind(), Switch);
++        assert_eq!(table.step(true, &[&[], east]), A);
++        assert_eq!(table.step(true, &[south, east]), A);
++        assert_eq!(table.pads.kind(), Xbox);
++        assert_eq!(table.step(true, &[east, south]), B);
++        assert_eq!(table.step(true, &[&[], &[]]), NONE);
++        // for a front end's layout, by meaning, and whose it is
++        table.step(false, &[south, east]);
++        assert_eq!(table.pads.meanings(), [(Button::South, Xbox), (Button::South, Switch)]);
++        table.step(false, &[&[], &[Button::South, Button::West]]);
++        assert_eq!(table.pads.meanings(), [(Button::East, Switch), (Button::West, Switch)]);
++        // what a layout took of one is taken by meaning
++        assert_eq!(table.pads.apply_but(InputState::default(), &[Button::East], false).buttons, PadState::Y);
++        assert_eq!(table.pads.apply_but(InputState::default(), &[Button::South], false).buttons, PadState::Y | B);
++    }
++
++    /// a button held on one as a menu comes keeps its meaning, pressed on the other it has the menu's
++    #[test]
++    fn a_held_button_is_its_own_controllers() {
++        let south: &[Button] = &[Button::South];
++        let mut table = Table::new(&[Xbox, Ps5]);
++        assert_eq!(table.step(false, &[south, &[]]), B);
++        assert_eq!(table.step(true, &[south, south]), A | B);
++        assert_eq!(table.step(true, &[&[], south]), A);
++        // eaten on both, the one let go and pressed again counts
++        table.pads.eat_held();
++        assert_eq!(table.step(true, &[&[], south]), NONE);
++        assert_eq!(table.step(true, &[south, south]), A);
++    }
++
++    #[test]
++    fn a_stick_or_a_trigger_counts_as_it_goes_past_only() {
++        let lean = |left: f32| Reading { left: [left, 0.0], ..reading(Ps5, &[]) };
++        let mut pads = Gamepads::none(PadButtons::default(), None);
++        pads.take_in(Vec::new(), vec![(0, reading(Xbox, &[])), (1, lean(0.3))]);
++        assert!(!pads.take_in(Vec::new(), vec![(0, reading(Xbox, &[])), (1, lean(0.3))]).used, "it rests there");
++        assert!(pads.take_in(vec![(0, Happened::Pressed(Button::South))], vec![(0, reading(Xbox, &[Button::South]))]).used);
++        assert!(!pads.take_in(Vec::new(), vec![(1, lean(0.31))]).used, "a leaning stick keeps nothing");
++        assert_eq!(pads.kind(), Xbox);
++        assert!(!pads.take_in(Vec::new(), vec![(1, lean(0.1))]).used);
++        assert!(pads.take_in(Vec::new(), vec![(1, lean(0.3))]).used);
++        assert_eq!(pads.kind(), Ps5);
++        let pull = |pull: f32| Reading { triggers: [0.0, pull], ..reading(Xbox, &[]) };
++        assert!(!pads.take_in(Vec::new(), vec![(0, pull(0.45))]).used);
++        assert!(pads.take_in(Vec::new(), vec![(0, pull(0.55))]).used);
++        assert_eq!(pads.kind(), Xbox);
++    }
++
++    #[test]
++    fn unplugging_goes_to_the_one_used_before() {
++        let gone = |id| vec![(id, Happened::Disconnected)];
++        let mut table = Table::new(&[Xbox, Ps5, Switch]);
++        table.step(false, &[&[], &[], &[Button::East]]);
++        table.step(false, &[&[Button::East], &[], &[]]);
++        table.step(false, &[&[], &[Button::East], &[]]);
++        assert_eq!(table.pads.kind(), Ps5);
++        // one not in use
++        table.held.remove(0);
++        table.poll(gone(0));
++        assert_eq!((table.pads.take_disconnected(), table.pads.kind()), (Some(false), Ps5));
++        // the one in use, holding a button: nothing of it stays
++        table.held.remove(0);
++        table.poll(gone(1));
++        assert_eq!((table.pads.take_disconnected(), table.pads.kind()), (Some(true), Switch));
++        table.pads.follow_menu(false);
++        assert_eq!(table.pads.apply_but(InputState::default(), &[], false).buttons, NONE);
++        table.held.clear();
++        table.poll(gone(2));
++        assert_eq!(table.pads.take_disconnected(), Some(true));
++        assert!(!table.pads.connected());
++        assert_eq!(table.pads.take_disconnected(), None);
++    }
++
++    /// another program in front: the player's controllers do nothing, a test run's do
++    #[test]
++    fn nothing_counts_while_the_window_is_away() {
++        let mut table = Table::new(&[Xbox]);
++        table.pads.set_heard(false);
++        table.held[0].2 = vec![Button::East];
++        let polled = table.poll(Vec::new());
++        assert!(polled.pressed.is_empty() && !polled.used && !table.pads.holding(Button::East));
++        table.pads.follow_menu(false);
++        assert_eq!(table.pads.apply_but(InputState::default(), &[], false).buttons, NONE);
++        assert!(table.pads.set_script(Some(reading(Xbox, &[Button::South]))));
++        assert!(!table.pads.set_script(Some(reading(Xbox, &[Button::South]))), "held: once");
++        table.pads.follow_menu(false);
++        assert_eq!(table.pads.apply_but(InputState::default(), &[], false).buttons, B);
++        assert!(table.pads.holding_meaning(Button::South));
+     }
+ }
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 60b446e..4615779 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -11,11 +11,13 @@ mod input;
+ mod library;
+ mod menus;
+ mod microphone;
++mod pad_kind;
+ mod pointer;
+ mod present;
+ mod pro_controller;
+ mod recompile;
+ mod report;
++mod sdl_pads;
+ mod settings;
+ mod zig;
+ 
+@@ -32,6 +34,8 @@ pub use winit::event::MouseButton;
+ pub use settings::Bind;
+ /// for a front end's extra controls on a controller
+ pub use gilrs::Button as PadButton;
++/// what's printed on the player's controller, see pad_kind()
++pub use pad_kind::PadKind;
+ pub use extras::{Extra, ExtraInput};
+ pub use zakuro_gpu::watch as texture_watch;
+ use winit::keyboard::PhysicalKey;
+@@ -101,9 +105,16 @@ pub struct Frontend {
+     /// a window in the background ignores the controllers (as --focus-pad), so a button pressed in
+     /// another program never reaches the game; see window_away for a front end's own reaction
+     pub pad_needs_focus: bool,
++    /// every controller, a script's too, is taken as this kind, for tests of a front end's prompts
++    pub pad_kind: Option<PadKind>,
++    /// controllers a test run pretends are plugged in, thru SDL as real ones: the script's pad_
++    /// names are the first's then and pad2_ names (pad2_a, pad2_lstick=...) the second's, and
++    /// "pad_out" / "pad2_out" held is it unplugged
++    pub test_pads: Vec<PadKind>,
+     /// presses a test run makes by itself, "ms:button+button,..." w/ ms counted from the start, each
+     /// held a moment; the console's buttons (a b x y l r start select up down left right) or a
+-    /// controller's (pad_a pad_b pad_x pad_y pad_lb pad_rb pad_lt pad_rt pad_rs pad_view pad_start pad_up pad_down pad_left pad_right)
++    /// controller's (pad_a pad_b pad_x pad_y pad_lb pad_rb pad_lt pad_rt pad_ls pad_rs pad_view pad_start pad_up pad_down pad_left pad_right,
++    /// by where Xbox's sit: pad_a is the bottom one on any)
+     /// and its sticks ("pad_lstick=0.5x-1", "pad_rstick=1x0": x right, y up), keyboard
+     /// keys (key_w, key_enter...), the mouse's buttons (mouse_left mouse_right) and its motion for
+     /// mouse aiming ("mmove=40x-10", counts right and down, spread over the hold), "unfocus" (a
+@@ -272,7 +283,9 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+     }
+ 
+     set_console_keys(&settings.keys, &settings.pad);
+-    let gamepads = gamepad::Gamepads::new(settings.pad.clone());
++    let (kind, background, tests) = frontend().map_or((None, false, &[][..]), |frontend| (frontend.pad_kind, frontend.background, &frontend.test_pads[..]));
++    let gamepads = gamepad::Gamepads::new(settings.pad.clone(), kind, background || !tests.is_empty(), tests);
++    set_pad_kind(gamepads.kind());
+     // before any input, the controller's if one is plugged in, else the keyboard's
+     set_input_scheme(if gamepads.connected() { Scheme::Controller } else { Scheme::Keyboard });
+     let mut app = App {
+@@ -841,7 +854,7 @@ impl ApplicationHandler for App {
+                 self.grab_focus = true;
+                 // the controllers' buttons held meanwhile count once let go
+                 self.focus_back = Some(Instant::now());
+-                self.gamepads.eat_held(|_| false);
++                self.gamepads.eat_held();
+             }
+             WindowEvent::Focused(false) => {
+                 self.focused = false;
+@@ -1212,9 +1225,9 @@ impl App {
+     }
+ 
+     /// a controller's side of help_key, each frame: Back / Select opens and closes the help screen,
+-    /// east closes it. As it goes from over a menu, what's held down stays off till let go, so
++    /// its B closes it. As it goes from over a menu, what's held down stays off till let go, so
+     /// nothing held under it is a press in the menu
+-    fn help_frame(&mut self, script_pad: &[gilrs::Button]) -> Help {
++    fn help_frame(&mut self) -> Help {
+         use gilrs::Button;
+         let help = help_up();
+         if !frontend().is_some_and(|frontend| frontend.help) {
+@@ -1223,7 +1236,7 @@ impl App {
+         // a player who put another button of the console's on Back / Select keeps that
+         let free = !self.settings.pad.map().iter().any(|&(button, bound)| bound == Button::Select && button != zakuro_core::services::hid::PadState::SELECT);
+         self.gamepads.leave_out_select(free);
+-        let held = [Button::Select, Button::East].map(|button| script_pad.contains(&button) || self.gamepads.holding(button));
++        let held = [Button::Select, Button::East].map(|button| self.gamepads.holding_meaning(button));
+         let pressed = [0, 1].map(|i| held[i] && !self.help_pad[i]);
+         self.help_pad = held;
+         if pressed[0] && free {
+@@ -1231,7 +1244,7 @@ impl App {
+         }
+         if pressed[1] && help != Help::Away {
+             HELP_ASKS.fetch_or(HELP_CLOSE, std::sync::atomic::Ordering::Relaxed);
+-            self.gamepads.eat(Button::East);
++            self.gamepads.eat_meaning(Button::East);
+         }
+         // a front end's screen over play came or went: what's held down stays off till let go,
+         // so the player stops under it and nothing held there acts after it
+@@ -1240,12 +1253,12 @@ impl App {
+             self.keyboard.release();
+             self.mouse_down = false;
+             self.action_held = false;
+-            self.gamepads.eat_held(|button| script_pad.contains(&button));
++            self.gamepads.eat_held();
+         }
+         if self.help_was == Help::OverMenu && help != Help::OverMenu {
+             self.keyboard.release();
+             self.mouse_down = false;
+-            self.gamepads.eat_held(|button| script_pad.contains(&button));
++            self.gamepads.eat_held();
+         }
+         self.help_was = help;
+         help
+@@ -1253,15 +1266,26 @@ impl App {
+ 
+     /// takes in the controllers' buttons, a binding waiting for one takes it, and Home opens and closes the menu over the game
+     fn poll_gamepads(&mut self) {
+-        let pressed = self.gamepads.poll();
++        // with --focus-pad, a window in front of the game keeps the controllers
++        self.gamepads.set_heard(self.focused || !self.options.focus_pad);
++        // a test run's own, held as its script says
++        if let (Some(script), Some(frontend)) = (&self.script, frontend()) {
++            for at in 0..frontend.test_pads.len() {
++                let (plugged, held) = script.test_pad(at);
++                self.gamepads.set_test(at, plugged, &held);
++            }
++        }
++        let gamepad::Polled { pressed, used } = self.gamepads.poll();
+         // a controller unplugged, for a front end's notice (take_pad_unplugged), and the one in use
+         // for its pause (take_pad_lost); w/ none left, the keyboard is what's used now
+         if let Some(used) = self.gamepads.take_disconnected() {
+             self.pad_unplugged(input_scheme() == Scheme::Controller && used);
+         }
+-        if !pressed.is_empty() || self.gamepads.leaning() {
++        // as pressed or moved, not while held: the keyboard used meanwhile stays what's used
++        if used {
+             set_input_scheme(Scheme::Controller);
+         }
++        set_pad_kind(self.gamepads.kind());
+         for button in pressed {
+             if let Some(index) = self.menus.rebinding_pad.take() {
+                 if let Some((_, bound)) = self.settings.pad.all_mut().into_iter().nth(index) {
+@@ -2171,56 +2195,28 @@ impl App {
+         // then goes, so motion while it doesn't aim never piles up
+         mouse_aim_frame(self.settings.mouse_aim_sensitivity);
+         pointer::frame();
+-        let script_pad = self.script.as_ref().map(|script| script.held().1).unwrap_or_default();
+-        let help = self.help_frame(&script_pad);
+-        self.gamepads.follow_menu(menu_buttons, |button| script_pad.contains(&button));
+-        // with --focus-pad, a window in front of the game keeps the controller
+-        let pad = self.focused || !self.options.focus_pad;
+-        with_extras(|extras| extras.pad(|button| script_pad.contains(&button) || pad && self.gamepads.holding(button), &self.settings.keys, &self.settings.pad));
+-        // a front end's own controller layout: what the controllers (and a script) hold now
+-        let (script_left, script_right) = self.script.as_ref().map_or((None, None), Script::sticks);
+-        let layered = {
+-            let (left, right) = if pad { self.gamepads.sticks() } else { ([0.0; 2], [0.0; 2]) };
+-            let eaten = self.gamepads.sticks_eaten();
+-            let view = PadView {
+-                held: gamepad::ALL_BUTTONS
+-                    .into_iter()
+-                    .filter(|&button| (pad && self.gamepads.holding(button) || script_pad.contains(&button)) && !self.gamepads.eaten(button))
+-                    .collect(),
+-                left: script_left.filter(|_| !eaten).unwrap_or(left),
+-                right: script_right.filter(|_| !eaten).unwrap_or(right),
+-            };
+-            pad_layered(&view)
+-        };
+-        if script_left.is_some() || script_right.is_some() {
++        // the script's controller, one more beside the player's
++        if self.gamepads.set_script(self.script.as_ref().filter(|_| !frontend().is_some_and(|frontend| !frontend.test_pads.is_empty())).map(|script| script.held().1)) {
+             set_input_scheme(Scheme::Controller);
+         }
++        set_pad_kind(self.gamepads.kind());
++        let help = self.help_frame();
++        self.gamepads.follow_menu(menu_buttons);
++        with_extras(|extras| extras.pad(|button| self.gamepads.holding(button), &self.settings.keys, &self.settings.pad));
++        // a front end's own controller layout: what the controllers hold now
++        let layered = {
++            let by = self.gamepads.meanings();
++            let (left, right) = self.gamepads.sticks();
++            pad_layered(&PadView { held: by.iter().map(|&(button, _)| button).collect(), by, left, right })
++        };
+         let Some(game) = &mut self.game else { return };
+         let input = match &mut game.replay {
+             Some(replay) => replay.input(game.frame),
+             None => {
+                 let keyboard = self.keyboard.state();
+-                // with --focus-pad, a window in front of the game keeps the controller
+-                let mut input = if self.options.focus_pad && !self.focused {
+-                    keyboard
+-                } else {
+-                    self.gamepads.apply_but(keyboard, &layered.taken, layered.circle.is_some())
+-                };
++                let mut input = self.gamepads.apply_but(keyboard, &layered.taken, layered.circle.is_some());
+                 if let Some(script) = &self.script {
+-                    let (console, pad) = script.held();
+-                    if !pad.is_empty() {
+-                        set_input_scheme(Scheme::Controller);
+-                    }
+-                    input.buttons |= console | self.gamepads.console_buttons(|button| pad.contains(&button) && !layered.taken.contains(&button));
+-                    // its sticks, as a controller's
+-                    if !self.gamepads.sticks_eaten() {
+-                        if let Some([x, y]) = script_left.filter(|_| layered.circle.is_none()).filter(|[x, y]| x.hypot(*y) > 0.15) {
+-                            (input.circle_x, input.circle_y) = (x, y);
+-                        }
+-                        if let Some([x, y]) = script_right.filter(|[x, y]| x.hypot(*y) > 0.15) {
+-                            (input.c_stick_x, input.c_stick_y) = (x, y);
+-                        }
+-                    }
++                    input.buttons |= script.held().0;
+                 }
+                 // the layout's buttons, and its circle pad unless the keys move it
+                 input.buttons |= zakuro_core::services::hid::PadState::from_bits_truncate(layered.buttons);
+@@ -2273,6 +2269,7 @@ impl App {
+                 input
+             }
+         };
++        log_input(&input);
+         // what got pressed this frame, for a front end's own dialogs (take_menu_presses)
+         {
+             use zakuro_core::services::hid::PadState;
+@@ -2843,6 +2840,28 @@ pub fn set_frontend_top_painter(painter: impl FnMut(&egui::Context, bool) + Send
+     *FRONTEND_TOP_PAINTER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(painter));
+ }
+ 
++/// ZAKURO_INPUT_LOG=<file>: what the console gets from the keys and controllers, each time it
++/// changes, and what the player used last, w/ the kind of controller
++fn log_input(input: &zakuro_core::services::hid::InputState) {
++    static FILE: std::sync::Mutex<Option<(std::fs::File, String, Instant)>> = std::sync::Mutex::new(None);
++    static OPENED: std::sync::Once = std::sync::Once::new();
++    OPENED.call_once(|| {
++        let file = std::env::var_os("ZAKURO_INPUT_LOG").and_then(|path| std::fs::File::create(path).ok());
++        *FILE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = file.map(|file| (file, String::new(), Instant::now()));
++    });
++    let mut log = FILE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++    let Some((file, last, since)) = log.as_mut() else { return };
++    let line = format!(
++        "{:?} circle {:.2} {:.2} c-stick {:.2} {:.2} {:?} {:?}",
++        input.buttons, input.circle_x, input.circle_y, input.c_stick_x, input.c_stick_y, input_scheme(), pad_kind()
++    );
++    if line != *last {
++        use std::io::Write;
++        let _ = writeln!(file, "{:.3} {line}", since.elapsed().as_secs_f64());
++        *last = line;
++    }
++}
++
+ /// the click that gives the window its focus comes this soon after it
+ const FOCUS_CLICK: std::time::Duration = std::time::Duration::from_millis(500);
+ 
+@@ -2892,6 +2911,20 @@ pub enum Scheme {
+     Controller,
+ }
+ 
++static PAD_KIND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
++const PAD_KINDS: [PadKind; 4] = [PadKind::Xbox, PadKind::Ps5, PadKind::Switch, PadKind::Deck];
++
++/// the kind of the controller used last, for what a front end's prompts call its buttons; b4 any
++/// was used, of the last one plugged in, and Xbox's w/o one
++pub fn pad_kind() -> PadKind {
++    PAD_KINDS[PAD_KIND.load(std::sync::atomic::Ordering::Relaxed) as usize]
++}
++
++fn set_pad_kind(kind: PadKind) {
++    let at = PAD_KINDS.iter().position(|&other| other == kind).unwrap_or(0);
++    PAD_KIND.store(at as u8, std::sync::atomic::Ordering::Relaxed);
++}
++
+ static SCHEME_CONTROLLER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+ 
+ /// what the player used last, see Scheme
+@@ -3241,9 +3274,13 @@ pub extern "C" fn zakuro_move_adds(adds: u32, when: u32) {
+ /// what a front end's own controller layout (set_pad_layer) sees each frame of the game: the
+ /// controller buttons held (a test run's script's too), but none the game mustn't see till let go,
+ /// and the sticks, x right and y up
++/// the buttons are named by what they mean, see PadKind::meaning: South is A on every controller,
++/// the Switch's too, which is its right one
+ #[derive(Debug, Clone, Default)]
+ pub struct PadView {
+     pub held: Vec<gilrs::Button>,
++    /// the same, w/ the kind of controller each is held on
++    pub by: Vec<(gilrs::Button, PadKind)>,
+     pub left: [f32; 2],
+     pub right: [f32; 2],
+ }
+@@ -3414,12 +3451,36 @@ fn script_motion(name: &str) -> Option<[f32; 2]> {
+     Some([x.trim().parse().ok()?, y.trim().parse().ok()?])
+ }
+ 
++/// a script's controller button by its name after "pad_" (see Frontend::script)
++fn script_pad(name: &str) -> Option<gilrs::Button> {
++    use gilrs::Button;
++    Some(match name {
++        "a" => Button::South,
++        "b" => Button::East,
++        "x" => Button::West,
++        "y" => Button::North,
++        "lb" => Button::LeftTrigger,
++        "rb" => Button::RightTrigger,
++        "lt" => Button::LeftTrigger2,
++        "rt" => Button::RightTrigger2,
++        "view" => Button::Select,
++        "start" => Button::Start,
++        "ls" => Button::LeftThumb,
++        "rs" => Button::RightThumb,
++        "up" => Button::DPadUp,
++        "down" => Button::DPadDown,
++        "left" => Button::DPadLeft,
++        "right" => Button::DPadRight,
++        _ => return None,
++    })
++}
++
+ /// a script's controller stick, "pad_lstick=0.5x-1" (left, half right and all the way down) or
+ /// "pad_rstick=1x0": (right?, where it leans)
+-fn script_stick(name: &str) -> Option<(bool, [f32; 2])> {
+-    let (right, at) = match name.split_once('=')? {
+-        ("pad_lstick", at) => (false, at),
+-        ("pad_rstick", at) => (true, at),
++fn script_stick(name: &str, pad: &str) -> Option<(bool, [f32; 2])> {
++    let (right, at) = match name.strip_prefix(pad)?.split_once('=')? {
++        ("lstick", at) => (false, at),
++        ("rstick", at) => (true, at),
+         _ => return None,
+     };
+     let (x, y) = at.split_once('x')?;
+@@ -3458,6 +3519,9 @@ fn script_key(name: &str) -> Option<winit::keyboard::KeyCode> {
+ /// how long a scripted press is held, a few frames so the game sees it
+ const SCRIPT_HOLD_MS: u64 = 150;
+ 
++/// how the names of each of a script's controllers start
++const SCRIPT_PADS: [&str; 2] = ["pad_", "pad2_"];
++
+ impl Script {
+     fn parse(text: &str) -> Script {
+         let presses = text
+@@ -3502,19 +3566,29 @@ impl Script {
+         (changes, motion)
+     }
+ 
+-    /// the controller's sticks the script leans now, left and right ("pad_lstick=0.5x1", x right
+-    /// and y up, as the console has it)
+-    fn sticks(&self) -> (Option<[f32; 2]>, Option<[f32; 2]>) {
++    /// what the script holds on a controller, by its names' start ("pad_", "pad2_"); its sticks
++    /// lean as the console has it, x right and y up
++    fn pad(&self, prefix: &str) -> gamepad::Reading {
++        use gilrs::Button;
+         let now = self.started.elapsed().as_millis() as u64;
+-        let (mut left, mut right) = (None, None);
++        let mut pad = gamepad::Reading::default();
+         for name in self.held_at(now) {
+-            match script_stick(name) {
+-                Some((false, at)) => left = Some(at),
+-                Some((true, at)) => right = Some(at),
+-                None => {}
++            match script_stick(name, prefix) {
++                Some((false, at)) => pad.left = at,
++                Some((true, at)) => pad.right = at,
++                None => pad.held.extend(name.strip_prefix(prefix).and_then(script_pad)),
+             }
+         }
+-        (left, right)
++        pad.triggers = [Button::LeftTrigger2, Button::RightTrigger2].map(|trigger| if pad.held.contains(&trigger) { 1.0 } else { 0.0 });
++        pad
++    }
++
++    /// one of Frontend::test_pads: is it plugged in, and what it holds
++    fn test_pad(&self, at: usize) -> (bool, gamepad::Reading) {
++        let prefix = SCRIPT_PADS.get(at).copied().unwrap_or("pad?_");
++        let now = self.started.elapsed().as_millis() as u64;
++        let out = self.held_at(now).any(|name| name.strip_prefix(prefix) == Some("out"));
++        (!out, self.pad(prefix))
+     }
+ 
+     /// "unfocus" held: a background run's window acts as if it lost focus (the pointer it would hold goes)
+@@ -3541,12 +3615,10 @@ impl Script {
+     }
+ 
+     /// the console's buttons and the controller's the script holds now
+-    fn held(&self) -> (zakuro_core::services::hid::PadState, Vec<gilrs::Button>) {
+-        use gilrs::Button;
++    fn held(&self) -> (zakuro_core::services::hid::PadState, gamepad::Reading) {
+         use zakuro_core::services::hid::PadState;
+         let now = self.started.elapsed().as_millis() as u64;
+         let mut console = PadState::empty();
+-        let mut pad = Vec::new();
+         for button in self.held_at(now) {
+             match button {
+                 "a" => console |= PadState::A,
+@@ -3561,23 +3633,10 @@ impl Script {
+                 "down" => console |= PadState::DOWN,
+                 "left" => console |= PadState::LEFT,
+                 "right" => console |= PadState::RIGHT,
+-                "pad_a" => pad.push(Button::South),
+-                "pad_b" => pad.push(Button::East),
+-                "pad_x" => pad.push(Button::West),
+-                "pad_y" => pad.push(Button::North),
+-                "pad_lb" => pad.push(Button::LeftTrigger),
+-                "pad_rb" => pad.push(Button::RightTrigger),
+-                "pad_lt" => pad.push(Button::LeftTrigger2),
+-                "pad_rt" => pad.push(Button::RightTrigger2),
+-                "pad_view" => pad.push(Button::Select),
+-                "pad_start" => pad.push(Button::Start),
+-                "pad_rs" => pad.push(Button::RightThumb),
+-                "pad_up" => pad.push(Button::DPadUp),
+-                "pad_down" => pad.push(Button::DPadDown),
+-                "pad_left" => pad.push(Button::DPadLeft),
+-                "pad_right" => pad.push(Button::DPadRight),
+-                // the controller's sticks, see sticks
+-                stick if script_stick(stick).is_some() => {}
++                // the controllers', see pad
++                pad if SCRIPT_PADS.iter().any(|prefix| {
++                    pad.strip_prefix(prefix).is_some_and(|name| name == "out" || script_pad(name).is_some()) || script_stick(pad, prefix).is_some()
++                }) => {}
+                 // the mouse, for a front end's own menus, which read the script themselves
+                 "click" | "rclick" | "mdown" | "mup" => {}
+                 mouse if mouse.starts_with("move=") || mouse.starts_with("wheel=") => {}
+@@ -3590,7 +3649,7 @@ impl Script {
+                 other => log::warn!("the script's button {other} isn't one"),
+             }
+         }
+-        (console, pad)
++        (console, self.pad(SCRIPT_PADS[0]))
+     }
+ }
+ 
+diff --git a/crates/zakuro/src/pad_kind.rs b/crates/zakuro/src/pad_kind.rs
+new file mode 100644
+index 0000000..c843103
+--- /dev/null
++++ b/crates/zakuro/src/pad_kind.rs
+@@ -0,0 +1,124 @@
++//! which kind of controller a controller is: what's printed on its buttons, and which of them
++//! select and go back in a menu
++
++use gilrs::Button;
++
++/// a controller by what's printed on it
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum PadKind {
++    /// Xbox's, and any not known: A B X Y
++    #[default]
++    Xbox,
++    /// PlayStation's: cross circle square triangle
++    Ps5,
++    /// the Switch's: A on the right, B at the bottom, X at the top, Y on the left
++    Switch,
++    /// the Steam Deck's own controls: Xbox's letters
++    Deck,
++}
++
++pub const NINTENDO: u16 = 0x057E;
++const SONY: u16 = 0x054C;
++const VALVE: u16 = 0x28DE;
++/// the Deck's own controls; Steam's virtual controller is 11FF
++const DECK: u16 = 0x1205;
++
++impl PadKind {
++    /// "xbox", "ps5", "switch" or "deck"
++    pub fn parse(name: &str) -> Option<PadKind> {
++        Some(match name.trim().to_ascii_lowercase().as_str() {
++            "xbox" => PadKind::Xbox,
++            "ps5" => PadKind::Ps5,
++            "switch" => PadKind::Switch,
++            "deck" => PadKind::Deck,
++            _ => return None,
++        })
++    }
++
++    /// by a controller's USB ids and its name, the first rule that fits; on_deck: this computer is
++    /// a Steam Deck, where Steam's virtual controller stands for the Deck's own controls
++    pub fn of(vendor: u16, product: u16, name: &str, on_deck: bool) -> PadKind {
++        let lower = name.to_ascii_lowercase();
++        let has = |parts: &[&str]| parts.iter().any(|part| lower.contains(part));
++        match (vendor, product) {
++            (SONY, _) => PadKind::Ps5,
++            (NINTENDO, _) => PadKind::Switch,
++            (VALVE, DECK) => PadKind::Deck,
++            (VALVE, _) if on_deck => PadKind::Deck,
++            _ if has(&["steam deck"]) => PadKind::Deck,
++            _ if has(&["dualsense", "ps5", "ps4", "playstation"]) => PadKind::Ps5,
++            _ if has(&["nintendo", "switch"]) || name.trim() == "Pro Controller" => PadKind::Switch,
++            _ => PadKind::Xbox,
++        }
++    }
++
++    /// the button that does what the Xbox controller's button at that place does: A selects and acts
++    /// and B goes back by the letter printed on them, so on the Switch's those two change places
++    /// (the same the other way round); every other button goes by its place
++    pub fn meaning(self, button: Button) -> Button {
++        match (self, button) {
++            (PadKind::Switch, Button::South) => Button::East,
++            (PadKind::Switch, Button::East) => Button::South,
++            _ => button,
++        }
++    }
++}
++
++/// is this computer a Steam Deck
++pub fn on_deck() -> bool {
++    static DECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *DECK.get_or_init(|| {
++        cfg!(target_os = "linux")
++            && (std::env::var("SteamDeck").is_ok_and(|value| value == "1")
++                || std::fs::read_to_string("/sys/devices/virtual/dmi/id/product_name").is_ok_and(|name| matches!(name.trim(), "Jupiter" | "Galileo")))
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use PadKind::*;
++
++    #[test]
++    fn a_controller_is_known_by_its_ids_then_its_name() {
++        for (vendor, product, name, on_deck, kind) in [
++            (0x045E, 0x0B12, "Xbox Wireless Controller", false, Xbox),
++            (0x054C, 0x0CE6, "DualSense Wireless Controller", false, Ps5),
++            (0x054C, 0x09CC, "Wireless Controller", false, Ps5),
++            (0x057E, 0x2009, "Pro Controller", false, Switch),
++            (0x057E, 0x2069, "Nintendo Switch 2 Pro Controller", false, Switch),
++            (0x28DE, 0x1205, "Steam Deck Controller", true, Deck),
++            (0x28DE, 0x1205, "", false, Deck),
++            // Steam's virtual controller: the Deck's on a Deck, anything's elsewhere
++            (0x28DE, 0x11FF, "Steam Virtual Gamepad", true, Deck),
++            (0x28DE, 0x11FF, "Steam Virtual Gamepad", false, Xbox),
++            // another controller plugged into a Deck stays itself
++            (0x054C, 0x0CE6, "DualSense Wireless Controller", true, Ps5),
++            (0x045E, 0x0B12, "Xbox Wireless Controller", true, Xbox),
++            // w/o known ids, the name
++            (0, 0, "Steam Deck", false, Deck),
++            (0, 0, "PS5 Controller", false, Ps5),
++            (0, 0, "PS4 Controller", false, Ps5),
++            (0, 0, "Sony PLAYSTATION(R)3 Controller", false, Ps5),
++            (0, 0, "Nintendo Switch Pro Controller", false, Switch),
++            (0, 0, "Pro Controller", false, Switch),
++            (0x20D6, 0xA711, "PowerA Wired Controller for Switch", false, Switch),
++            (0, 0, "8BitDo Pro Controller 2", false, Xbox),
++            (0, 0, "Generic USB Joystick", false, Xbox),
++            (0, 0, "", false, Xbox),
++        ] {
++            assert_eq!(PadKind::of(vendor, product, name, on_deck), kind, "{vendor:04x}:{product:04x} {name:?} on a Deck {on_deck}");
++        }
++    }
++
++    #[test]
++    fn only_the_switchs_a_and_b_change_places() {
++        for button in crate::gamepad::ALL_BUTTONS {
++            for kind in [Xbox, Ps5, Deck] {
++                assert_eq!(kind.meaning(button), button);
++            }
++            assert_eq!(Switch.meaning(Switch.meaning(button)), button);
++            assert_eq!(Switch.meaning(button) != button, matches!(button, Button::South | Button::East));
++        }
++    }
++}
+diff --git a/crates/zakuro/src/sdl_pads.rs b/crates/zakuro/src/sdl_pads.rs
+new file mode 100644
+index 0000000..1f91883
+--- /dev/null
++++ b/crates/zakuro/src/sdl_pads.rs
+@@ -0,0 +1,283 @@
++//! controllers read thru SDL3, its controller part alone, beside winit's window: the window, keys
++//! and mouse stay winit's. SDL opens no window, so it never holds input back while another program
++//! is in front; gamepad.rs does that
++//! It's asked and started on one thread, the one winit runs on
++
++use std::ffi::CStr;
++
++use gilrs::Button;
++use sdl3_sys::everything::*;
++
++use crate::gamepad::{Happened, Reading};
++use crate::pad_kind::{on_deck, PadKind};
++
++const BUTTONS: [(SDL_GamepadButton, Button); 15] = [
++    (SDL_GAMEPAD_BUTTON_SOUTH, Button::South),
++    (SDL_GAMEPAD_BUTTON_EAST, Button::East),
++    (SDL_GAMEPAD_BUTTON_WEST, Button::West),
++    (SDL_GAMEPAD_BUTTON_NORTH, Button::North),
++    (SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, Button::LeftTrigger),
++    (SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, Button::RightTrigger),
++    (SDL_GAMEPAD_BUTTON_BACK, Button::Select),
++    (SDL_GAMEPAD_BUTTON_START, Button::Start),
++    (SDL_GAMEPAD_BUTTON_GUIDE, Button::Mode),
++    (SDL_GAMEPAD_BUTTON_LEFT_STICK, Button::LeftThumb),
++    (SDL_GAMEPAD_BUTTON_RIGHT_STICK, Button::RightThumb),
++    (SDL_GAMEPAD_BUTTON_DPAD_UP, Button::DPadUp),
++    (SDL_GAMEPAD_BUTTON_DPAD_DOWN, Button::DPadDown),
++    (SDL_GAMEPAD_BUTTON_DPAD_LEFT, Button::DPadLeft),
++    (SDL_GAMEPAD_BUTTON_DPAD_RIGHT, Button::DPadRight),
++];
++/// a trigger is a button pressed from here and let go of from there, as gilrs has it
++const TRIGGER_PRESSED: f32 = 0.75;
++const TRIGGER_RELEASED: f32 = 0.65;
++
++struct Open {
++    gamepad: *mut SDL_Gamepad,
++    name: String,
++    kind: PadKind,
++    test: bool,
++    /// the triggers pressed as buttons, left and right
++    triggers: [bool; 2],
++}
++
++/// a controller of a test run's: which it is, and its SDL joystick while it's plugged in
++struct Virtual {
++    kind: PadKind,
++    id: Option<SDL_JoystickID>,
++}
++
++pub struct SdlPads {
++    /// in the order they were plugged in
++    open: Vec<(u32, Open)>,
++    /// every controller is this one (a front end's test switch)
++    forced: Option<PadKind>,
++    /// a background test run: the player's own controllers are left alone
++    only_test: bool,
++    tests: Vec<Virtual>,
++}
++
++fn text(pointer: *const std::ffi::c_char) -> String {
++    if pointer.is_null() {
++        return String::new();
++    }
++    // safe bc SDL gives strings that end and stay till the next call at least
++    unsafe { CStr::from_ptr(pointer) }.to_string_lossy().into_owned()
++}
++
++fn error() -> String {
++    text(SDL_GetError())
++}
++
++fn hint(name: *const std::ffi::c_char, value: &CStr) {
++    // safe bc SDL copies both strings
++    unsafe { SDL_SetHint(name, value.as_ptr()) };
++}
++
++impl SdlPads {
++    /// tests: controllers a test run pretends are plugged in
++    pub fn new(forced: Option<PadKind>, only_test: bool, tests: &[PadKind]) -> Result<SdlPads, String> {
++        // Ctrl+C and such stay the program's
++        hint(SDL_HINT_NO_SIGNAL_HANDLERS, c"1");
++        if only_test {
++            for name in [
++                SDL_HINT_JOYSTICK_HIDAPI,
++                SDL_HINT_JOYSTICK_RAWINPUT,
++                SDL_HINT_JOYSTICK_DIRECTINPUT,
++                SDL_HINT_XINPUT_ENABLED,
++                SDL_HINT_JOYSTICK_WGI,
++                SDL_HINT_JOYSTICK_GAMEINPUT,
++            ] {
++                hint(name, c"0");
++            }
++        }
++        // safe bc it's called once, on the thread that asks it later
++        if !unsafe { SDL_InitSubSystem(SDL_INIT_GAMEPAD) } {
++            return Err(error());
++        }
++        let mut pads = SdlPads { open: Vec::new(), forced, only_test, tests: tests.iter().map(|&kind| Virtual { kind, id: None }).collect() };
++        for at in 0..pads.tests.len() {
++            pads.plug(at, true);
++        }
++        Ok(pads)
++    }
++
++    /// a test controller plugged in or pulled out
++    pub fn plug(&mut self, at: usize, plugged: bool) {
++        let Some(test) = self.tests.get_mut(at) else { return };
++        match (test.id, plugged) {
++            (None, true) => {
++                let (name, vendor, product) = match test.kind {
++                    PadKind::Xbox => (c"Xbox Wireless Controller", 0x045E, 0x0B12),
++                    PadKind::Ps5 => (c"DualSense Wireless Controller", 0x054C, 0x0CE6),
++                    PadKind::Switch => (c"Nintendo Switch Pro Controller", 0x057E, 0x2009),
++                    PadKind::Deck => (c"Steam Deck Controller", 0x28DE, 0x1205),
++                };
++                let mut desc = SDL_VirtualJoystickDesc::new();
++                desc.r#type = SDL_JOYSTICK_TYPE_GAMEPAD.0 as u16;
++                desc.vendor_id = vendor;
++                desc.product_id = product;
++                desc.naxes = 6;
++                desc.nbuttons = 15;
++                desc.button_mask = (1 << 15) - 1;
++                desc.axis_mask = (1 << 6) - 1;
++                desc.name = name.as_ptr();
++                // safe bc the description is whole and SDL copies it
++                let id = unsafe { SDL_AttachVirtualJoystick(&desc) };
++                if id.0 == 0 {
++                    log::warn!("no test controller, {}", error());
++                } else {
++                    test.id = Some(id);
++                    // the triggers rest at the low end of their way
++                    self.set_test(at, &Reading::default());
++                }
++            }
++            (Some(id), false) => {
++                // safe bc it's one attached above
++                unsafe { SDL_DetachVirtualJoystick(id) };
++                test.id = None;
++            }
++            _ => {}
++        }
++    }
++
++    /// what a test controller holds from now on
++    pub fn set_test(&mut self, at: usize, held: &Reading) {
++        let Some(id) = self.tests.get(at).and_then(|test| test.id) else { return };
++        // safe bc a virtual joystick stays there till it's detached; none (not opened yet) is left alone
++        unsafe {
++            let joystick = SDL_GetJoystickFromID(id);
++            if joystick.is_null() {
++                return;
++            }
++            for (sdl, button) in BUTTONS {
++                SDL_SetJoystickVirtualButton(joystick, sdl.0, held.held.contains(&button));
++            }
++            let full = |value: f32| (value.clamp(-1.0, 1.0) * 32767.0) as i16;
++            let trigger = |button| if held.held.contains(&button) { i16::MAX } else { i16::MIN };
++            for (axis, value) in [
++                (SDL_GAMEPAD_AXIS_LEFTX, full(held.left[0])),
++                (SDL_GAMEPAD_AXIS_LEFTY, full(-held.left[1])),
++                (SDL_GAMEPAD_AXIS_RIGHTX, full(held.right[0])),
++                (SDL_GAMEPAD_AXIS_RIGHTY, full(-held.right[1])),
++                (SDL_GAMEPAD_AXIS_LEFT_TRIGGER, trigger(Button::LeftTrigger2)),
++                (SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, trigger(Button::RightTrigger2)),
++            ] {
++                SDL_SetJoystickVirtualAxis(joystick, axis.0, value);
++            }
++        }
++    }
++
++    /// what happened since the last call. SDL_PumpEvents is never called: it would run the
++    /// window's messages, which are winit's
++    pub fn poll(&mut self) -> Vec<(u64, Happened)> {
++        let mut happened = Vec::new();
++        // safe bc it's the thread that started SDL, and the events are plain data
++        unsafe {
++            SDL_UpdateGamepads();
++            let mut events: [SDL_Event; 32] = std::mem::zeroed();
++            loop {
++                let got = SDL_PeepEvents(events.as_mut_ptr(), events.len() as i32, SDL_GETEVENT, SDL_EVENT_FIRST.0, SDL_EVENT_LAST.0);
++                if got <= 0 {
++                    break;
++                }
++                for event in &events[..got as usize] {
++                    self.event(event, &mut happened);
++                }
++            }
++        }
++        // the triggers, as buttons
++        for (id, open) in &mut self.open {
++            for (at, (axis, button)) in [(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, Button::LeftTrigger2), (SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, Button::RightTrigger2)].into_iter().enumerate() {
++                let pull = axis_of(open.gamepad, axis);
++                if !open.triggers[at] && pull >= TRIGGER_PRESSED {
++                    open.triggers[at] = true;
++                    happened.push((*id as u64, Happened::Pressed(button)));
++                } else if open.triggers[at] && pull <= TRIGGER_RELEASED {
++                    open.triggers[at] = false;
++                }
++            }
++        }
++        happened
++    }
++
++    /// safe to call w/ an event SDL gave
++    unsafe fn event(&mut self, event: &SDL_Event, happened: &mut Vec<(u64, Happened)>) {
++        match SDL_EventType(event.r#type) {
++            SDL_EVENT_GAMEPAD_ADDED => {
++                let id = event.gdevice.which;
++                let test = self.tests.iter().any(|test| test.id == Some(id));
++                if self.open.iter().any(|&(open, _)| open == id.0) || (self.only_test && !test) {
++                    return;
++                }
++                let gamepad = SDL_OpenGamepad(id);
++                if gamepad.is_null() {
++                    log::warn!("a controller could not be opened, {}", error());
++                    return;
++                }
++                let (vendor, product, name) = (SDL_GetGamepadVendor(gamepad), SDL_GetGamepadProduct(gamepad), text(SDL_GetGamepadName(gamepad)));
++                let kind = self.forced.unwrap_or_else(|| PadKind::of(vendor, product, &name, on_deck()));
++                let steam = if SDL_GetGamepadSteamHandle(gamepad) != 0 { ", thru Steam" } else { "" };
++                log::info!("controller connected, {name}, {vendor:04x}:{product:04x}, taken as {kind:?}{steam}");
++                self.open.push((id.0, Open { gamepad, name, kind, test, triggers: [false; 2] }));
++                happened.push((id.0 as u64, Happened::Connected));
++            }
++            SDL_EVENT_GAMEPAD_REMOVED => {
++                let id = event.gdevice.which.0;
++                if let Some(at) = self.open.iter().position(|&(open, _)| open == id) {
++                    let (_, open) = self.open.remove(at);
++                    SDL_CloseGamepad(open.gamepad);
++                    log::info!("controller disconnected, {}", open.name);
++                    happened.push((id as u64, Happened::Disconnected));
++                }
++            }
++            SDL_EVENT_GAMEPAD_BUTTON_DOWN => {
++                let id = event.gbutton.which.0;
++                let button = BUTTONS.iter().find(|(sdl, _)| sdl.0 == event.gbutton.button as i32);
++                if let Some(&(_, button)) = button.filter(|_| self.open.iter().any(|&(open, _)| open == id)) {
++                    happened.push((id as u64, Happened::Pressed(button)));
++                }
++            }
++            _ => {}
++        }
++    }
++
++    pub fn readings(&self) -> Vec<(u64, Reading)> {
++        self.open
++            .iter()
++            .map(|(id, open)| {
++                // safe bc it's open till it's taken off the list
++                let mut held: Vec<Button> = BUTTONS.iter().filter(|(sdl, _)| unsafe { SDL_GetGamepadButton(open.gamepad, *sdl) }).map(|&(_, button)| button).collect();
++                held.extend([Button::LeftTrigger2, Button::RightTrigger2].into_iter().zip(open.triggers).filter(|&(_, pressed)| pressed).map(|(button, _)| button));
++                let axis = |axis| axis_of(open.gamepad, axis);
++                // up is negative to SDL
++                let reading = Reading {
++                    kind: open.kind,
++                    test: open.test,
++                    held,
++                    left: [axis(SDL_GAMEPAD_AXIS_LEFTX), 0.0 - axis(SDL_GAMEPAD_AXIS_LEFTY)],
++                    right: [axis(SDL_GAMEPAD_AXIS_RIGHTX), 0.0 - axis(SDL_GAMEPAD_AXIS_RIGHTY)],
++                    triggers: [axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER), axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)],
++                };
++                (*id as u64, reading)
++            })
++            .collect()
++    }
++}
++
++fn axis_of(gamepad: *mut SDL_Gamepad, axis: SDL_GamepadAxis) -> f32 {
++    // safe bc callers have it open
++    (unsafe { SDL_GetGamepadAxis(gamepad, axis) } as f32 / 32767.0).clamp(-1.0, 1.0)
++}
++
++impl Drop for SdlPads {
++    fn drop(&mut self) {
++        // safe bc nothing uses them after this
++        unsafe {
++            for (_, open) in self.open.drain(..) {
++                SDL_CloseGamepad(open.gamepad);
++            }
++            SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
++        }
++    }
++}
+-- 
+2.35.1.windows.2
+

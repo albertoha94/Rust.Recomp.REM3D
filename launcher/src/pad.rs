@@ -1,4 +1,5 @@
-//! TYPE A on the Xbox controller (the user, 2026-12-21; docs/DESIGN-CONTROLS.md "Controller, TYPE A",
+//! TYPE A on the controller, told for Xbox's: the others' buttons do the same by their place, but
+//! the Switch's A and B by their letter (zakuro's PadView::held; docs/DESIGN-CONTROLLERS.md) (the user, 2026-12-21; docs/DESIGN-CONTROLS.md "Controller, TYPE A",
 //! approved mock screenshots/mock/m7/16_controller_type_a.html): in a mission in play, in CONTROL
 //! TYPE A, with zakuro's own pad bindings, the controller's buttons give the game other 3DS buttons
 //! than zakuro's layout by position does.
@@ -36,7 +37,7 @@
 use std::io::Write;
 use std::sync::Mutex;
 
-use zakuro::{PadButton as B, PadLayered, PadView};
+use zakuro::{PadButton as B, PadKind, PadLayered, PadView};
 
 /// overrides/keyboard.c, each game frame: 1 in a mission in play in TYPE A (the grid aside)
 pub const SLOT_PLAY: usize = 83;
@@ -98,8 +99,15 @@ const WALK_FROM: f32 = 0.25;
 /// a prompt's letter is held at least this long, so the game, at 30 fps, sees it even when the
 /// press ends the prompt that frame
 const PROMPT_HOLD: u32 = 4;
-/// the face buttons and the 3DS button of their own letter, for the game's prompts
+/// the face buttons, by what they mean (PadView::held), and the 3DS button of the letter printed on
+/// them, for the game's prompts; the PS5's shapes as Xbox's letters
 const LETTERS: [(B, u32); 4] = [(B::South, HID_A), (B::East, HID_B), (B::West, HID_X), (B::North, HID_Y)];
+/// the Switch's: its left button is Y, its top one X (its A and B already mean A and B)
+const LETTERS_SWITCH: [(B, u32); 4] = [(B::South, HID_A), (B::East, HID_B), (B::West, HID_Y), (B::North, HID_X)];
+
+fn letters(kind: PadKind) -> [(B, u32); 4] {
+    if kind == PadKind::Switch { LETTERS_SWITCH } else { LETTERS }
+}
 /// the right stick's dead zone
 const AIM_DEAD: f32 = 0.2;
 /// the grid's stick: a way counts past this, and again once back under GRID_STICK_BACK
@@ -223,7 +231,11 @@ impl TypeA {
         let fresh_ours = |button: B| self.ours.contains(&button) && !before.contains(&button);
         let (mut started, mut muted) = (Vec::new(), Vec::new());
         if on && state.prompt != 0 {
-            started.extend(LETTERS.iter().filter(|&&(button, _)| fresh_ours(button)).map(|&(button, bit)| Letter { button, bit, age: 0, giving: true }));
+            for (button, _) in LETTERS.into_iter().filter(|&(button, _)| fresh_ours(button)) {
+                // the letter printed on the controller it's pressed on
+                let kind = view.by.iter().find(|&&(other, _)| other == button).map_or(PadKind::Xbox, |&(_, kind)| kind);
+                started.extend(letters(kind).into_iter().find(|&(other, _)| other == button).map(|(button, bit)| Letter { button, bit, age: 0, giving: true }));
+            }
             muted.extend([B::RightTrigger, B::RightTrigger2].into_iter().filter(|&button| fresh_ours(button)));
         }
         self.letters.retain(|letter| held(letter.button));
@@ -405,8 +417,9 @@ fn bindings_ours_of(bound: impl Fn(&str) -> Option<String>) -> bool {
 
 /// the game's prompt icon (the user, 2026-12-22: "The button that answers it"): its letter table
 /// is A B X Y L R and the D-pad's up right down left (0-9); for each 3DS button in that order, the
-/// letter of the Xbox button bound to it in F2 (zakuro draws Xbox A as the 3DS A...: South is A,
-/// East B, West X, North Y, LB L, RB R), PROMPT_KEEP where the table can't draw it (a trigger, a
+/// letter printed on the button bound to it in F2, on the controller used last (Xbox's: South is A,
+/// East B, West X, North Y, LB L, RB R; the Switch's South is B, East A, West Y, North X; the PS5's
+/// shapes go as Xbox's letters, menus/prompt_keys.rs draws them), PROMPT_KEEP where the table can't draw it (a trigger, a
 /// stick, nothing bound). Nibbles from the low end: A..R in the first value, the D-pad in the second.
 /// PROMPT_SET marks it filled in; PROMPT_LAYOUT that TYPE A's controller layout has its bindings
 /// (then the plain action is Xbox A and grab letters are answered by their own letter)
@@ -414,14 +427,19 @@ pub const PROMPT_SET: u32 = 1 << 31;
 pub const PROMPT_LAYOUT: u32 = 1 << 30;
 pub const PROMPT_KEEP: u32 = 0xF;
 
-pub fn prompt_letters(bound: impl Fn(&str) -> Option<String>, layout: bool) -> (u32, u32) {
+pub fn prompt_letters(bound: impl Fn(&str) -> Option<String>, layout: bool, kind: PadKind) -> (u32, u32) {
     const CONSOLE: [&str; 10] = ["A", "B", "X", "Y", "L", "R", "D-pad up", "D-pad right", "D-pad down", "D-pad left"];
     const DEFAULTS: [&str; 10] = ["East", "South", "North", "West", "LeftTrigger", "RightTrigger", "DPadUp", "DPadRight", "DPadDown", "DPadLeft"];
     // w/o zakuro's bindings yet (tests, the first frames) they're its defaults
     let none_yet = bound("A").is_none();
     let letter = |i: usize| -> u32 {
         let on = if none_yet { Some(DEFAULTS[i].to_owned()) } else { bound(CONSOLE[i]) };
+        let switch = kind == PadKind::Switch;
         match on.as_deref() {
+            Some("South") if switch => 1,
+            Some("East") if switch => 0,
+            Some("West") if switch => 3,
+            Some("North") if switch => 2,
             Some("South") => 0,
             Some("East") => 1,
             Some("West") => 2,
@@ -476,7 +494,7 @@ pub fn signal_hold() -> PadHold {
 /// zakuro's call each frame of the game
 pub fn layer(view: &PadView) -> PadLayered {
     let ours = bindings_ours();
-    let (letters, dpad) = prompt_letters(|name| zakuro::console_pad_button(name), ours);
+    let (letters, dpad) = prompt_letters(|name| zakuro::console_pad_button(name), ours, zakuro::pad_kind());
     zakuro::set_frontend_value(SLOT_PROMPT_LETTERS, letters);
     zakuro::set_frontend_value(SLOT_PROMPT_DPAD, dpad);
     let state = State { on: zakuro::frontend_value(SLOT_PLAY) == 1 && ours, grid: GRID_UP.load(std::sync::atomic::Ordering::Relaxed), prompt: zakuro::frontend_value(SLOT_PROMPT) };
@@ -683,7 +701,7 @@ mod tests {
     #[test]
     fn the_left_stick_never_aims_while_lt_is_held() {
         let mut a = TypeA::default();
-        let stick = |left: [f32; 2], held: &[B]| PadView { held: held.to_vec(), left, right: [0.0; 2] };
+        let stick = |left: [f32; 2], held: &[B]| PadView { held: held.to_vec(), left, ..PadView::default() };
         a.frame(&stick([0.0; 2], &[]), ON);
         assert_eq!(a.frame(&stick([0.2, 0.0], &[B::LeftTrigger2]), ON).0.circle, Some([0.0; 2]));
         assert_eq!(a.frame(&stick([0.0, 0.9], &[B::LeftTrigger2]), ON).0.circle, Some([0.0, 0.9]));
@@ -764,19 +782,42 @@ mod tests {
             .to_owned())
         };
         // the game's A shows B, B shows A, X shows Y, Y shows X; L, R and the D-pad as they are
-        let (faces, dpad) = prompt_letters(defaults, false);
+        let (faces, dpad) = prompt_letters(defaults, false, PadKind::Xbox);
         assert_eq!(faces, PROMPT_SET | 0x54_2301);
         assert_eq!(dpad, 0x9876);
-        assert_eq!(prompt_letters(defaults, true).0, PROMPT_SET | PROMPT_LAYOUT | 0x54_2301);
-        assert_eq!(prompt_letters(|_| None, false), (PROMPT_SET | 0x54_2301, 0x9876), "zakuro's defaults before its bindings");
+        assert_eq!(prompt_letters(defaults, true, PadKind::Xbox).0, PROMPT_SET | PROMPT_LAYOUT | 0x54_2301);
+        assert_eq!(prompt_letters(|_| None, false, PadKind::Xbox), (PROMPT_SET | 0x54_2301, 0x9876), "zakuro's defaults before its bindings");
         // the 3DS Y on LT: the table has no LT, the game's letter stays; R on Xbox A shows A
         let moved = |name: &str| match name {
             "Y" => Some("LeftTrigger2".to_owned()),
             "R" => Some("South".to_owned()),
             _ => defaults(name),
         };
-        assert_eq!(prompt_letters(moved, false).0, PROMPT_SET | 0x04_F301);
+        assert_eq!(prompt_letters(moved, false, PadKind::Xbox).0, PROMPT_SET | 0x04_F301);
         let unbound = |name: &str| if name == "D-pad left" { None } else { defaults(name) };
-        assert_eq!(prompt_letters(unbound, false).1, 0xF876);
+        assert_eq!(prompt_letters(unbound, false, PadKind::Xbox).1, 0xF876);
+        // the PS5's and the Deck's go as Xbox's; the Switch prints the 3DS's own letters
+        for kind in [PadKind::Ps5, PadKind::Deck] {
+            assert_eq!(prompt_letters(defaults, false, kind), (faces, dpad));
+        }
+        assert_eq!(prompt_letters(defaults, false, PadKind::Switch), (PROMPT_SET | 0x54_3210, dpad));
+    }
+
+    /// the letter printed on the button answers a grab, on each kind of controller, also w/ two of
+    /// different kinds plugged in
+    #[test]
+    fn a_grab_takes_the_letter_printed_on_the_controller() {
+        let prompt = State { prompt: 0xF000, ..ON };
+        let answer = |by: &[(B, PadKind)]| {
+            let view = PadView { held: by.iter().map(|&(button, _)| button).collect(), by: by.to_vec(), ..PadView::default() };
+            TypeA::default().frame(&view, prompt).0.buttons
+        };
+        for kind in [PadKind::Xbox, PadKind::Ps5, PadKind::Deck] {
+            assert_eq!([B::South, B::East, B::West, B::North].map(|button| answer(&[(button, kind)])), [HID_A, HID_B, HID_X, HID_Y], "{kind:?}");
+        }
+        // by place: the right one A, the bottom one B, the left one Y, the top one X
+        let switch = PadKind::Switch;
+        assert_eq!([B::East, B::South, B::West, B::North].map(|place| answer(&[(switch.meaning(place), switch)])), [HID_A, HID_B, HID_Y, HID_X]);
+        assert_eq!(answer(&[(B::West, PadKind::Xbox)]), HID_X);
     }
 }

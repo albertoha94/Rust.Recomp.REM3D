@@ -20,6 +20,7 @@ mod assets;
 mod graphics;
 mod menus;
 mod focus;
+mod labels;
 mod pad;
 mod recomp;
 
@@ -217,6 +218,11 @@ fn main() {
         background: std::env::var_os("REM3D_BACKGROUND").is_some_and(|value| value != "0"),
         // the controller does nothing while the window is in the background (focus.rs)
         pad_needs_focus: true,
+        // REM3D_DEVICE=xbox|ps5|switch|deck: every controller, a script's too, is taken as that one
+        pad_kind: std::env::var("REM3D_DEVICE").ok().and_then(|name| zakuro::PadKind::parse(&name)),
+        // REM3D_TEST_PADS=xbox,switch: controllers a test run pretends are plugged in, which REM3D_PRESS
+        // then presses thru SDL (pad_a..., the second's pad2_a...)
+        test_pads: std::env::var("REM3D_TEST_PADS").map(|names| names.split(',').filter_map(zakuro::PadKind::parse).collect()).unwrap_or_default(),
         // REM3D_PRESS: presses a test run makes by itself, "ms:button+button,..." (see zakuro's Frontend::script)
         script: std::env::var("REM3D_PRESS").ok().filter(|script| !script.is_empty()),
         // Esc is the menus' Back, so Zakuro's menu is on F2 (and the controller's Home)

@@ -123,12 +123,14 @@ $llvmVersion = [regex]::Match(((& "$out\clang\bin\clang.exe" --version) -join ' 
 # the fonts egui builds into rem3d.exe come with licences of their own (OFL, Ubuntu Font Licence, ...)
 $ErrorActionPreference = 'Continue'
 $fonts = cargo metadata --offline --format-version 1 --features dll --manifest-path "$root\launcher\Cargo.toml" 2>$null |
-    & $python -I -c "import json,sys; p=[p for p in json.load(sys.stdin)['packages'] if p['name']=='epaint_default_fonts'][0]; print(p['version']); print(p['manifest_path'])"
+    & $python -I -c "import json,sys; all=json.load(sys.stdin)['packages']; [print(p[k]) for n in ('epaint_default_fonts','sdl3-src') for p in all if p['name']==n for k in ('version','manifest_path')]"
 $ErrorActionPreference = 'Stop'
-if ($fonts.Count -ne 2) { throw 'epaint_default_fonts not found in the launcher''s dependencies' }
+if ($fonts.Count -ne 4) { throw 'epaint_default_fonts and sdl3-src not found in the launcher''s dependencies' }
+$sdl = [pscustomobject]@{ version = $fonts[2]; manifest_path = $fonts[3] }
 $fonts = [pscustomobject]@{ version = $fonts[0]; manifest_path = $fonts[1] }
 New-Item -ItemType Directory -Force "$stage\licenses\egui-fonts" | Out-Null
 Copy-Item -Path (Join-Path (Split-Path $fonts.manifest_path) 'fonts\*.txt') -Destination "$stage\licenses\egui-fonts"
+Copy-Item -LiteralPath (Join-Path (Split-Path $sdl.manifest_path) 'SDL\LICENSE.txt') -Destination "$stage\licenses\SDL3.txt"
 @"
 Third-party software in this release
 =====================================
@@ -152,6 +154,8 @@ rem3d.exe         includes zakuro (https://github.com/fearkov/zakuro, MIT), with
                   changes (patches\ in the repository), and the Rust crates listed in the
                   repository's Cargo.lock files, under their own licences (MIT, Apache-2.0,
                   zlib, BSD, ISC and similar permissive licences), among them:
+                  - SDL $($sdl.version) (https://github.com/libsdl-org/SDL, zlib licence, built from source), which
+                    reads the controllers; its licence in licenses\SDL3.txt.
                   - symphonia (MPL-2.0, unmodified; source: https://github.com/pdeljanov/Symphonia)
                   - egui's built-in fonts, $($fonts.version): Ubuntu Light (Ubuntu Font Licence 1.0),
                     Noto Emoji (SIL OFL 1.1), Hack (MIT/Bitstream Vera) and emoji-icon-font (MIT);
@@ -168,7 +172,7 @@ $(Get-Content -Raw -LiteralPath "$root\zakuro\LICENSE")
 $allowed = @(
     '^rem3d\.exe$', '^rem3d-setup\.exe$', '^README\.md$', '^LICENSE$', '^THIRD-PARTY\.txt$', '^recomplauncher\.json$',
     '^realesrgan\\(realesrgan-ncnn-vulkan\.exe|vcomp140\.dll|LICENSE\.txt|models\\realesrgan-x4plus\.(bin|param))$',
-    '^link\\librem3d\.a$', '^link\\pieces\.txt$', '^overrides\\[a-z_]+\.c$', '^licenses\\egui-fonts\\[\w.-]+\.txt$',
+    '^link\\librem3d\.a$', '^link\\pieces\.txt$', '^overrides\\[a-z_]+\.c$', '^licenses\\egui-fonts\\[\w.-]+\.txt$', '^licenses\\SDL3\.txt$',
     '^clang\\LICENSE\.TXT$', '^clang\\licenses-mingw-w64\\COPYING[\w.-]*$',
     '^clang\\bin\\[\w.+-]+\.(exe|dll|cfg)$',
     '^clang\\include\\[\w\\/.+-]+\.(h|inl)$', '^clang\\x86_64-w64-mingw32\\(include\\[\w\\/.+-]+\.(h|inl)|lib\\[\w.+-]+\.(a|o))$',

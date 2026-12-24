@@ -213,7 +213,7 @@ As built, each row checked in the game (2026-12-19). Keyboard and mouse defaults
 - The title's 20 s wait for its movie must not run out under help.
 - **Keys it takes over:** F1 is zakuro's freeze today and gives that up in this port; F2 stays. View is the 3DS Select today:
   the game doesn't use it. Select stays on Backspace.
-- Pictures for PS5, Switch and Steam Deck pads are not planned here: only keyboard, mouse and Xbox are supported now.
+- The pictures for PS5, Switch and Steam Deck pads are in `DESIGN-CONTROLLERS.md` (2026-12-23).
 
 ## Inventory grid
 

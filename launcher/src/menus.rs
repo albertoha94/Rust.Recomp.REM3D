@@ -30,10 +30,12 @@ use zakuro::egui::{self, Color32, ColorImage, CornerRadius, CursorIcon, PointerB
 use zakuro::Scheme;
 
 use crate::assets::{self, Font, Image};
+use crate::labels::{self, Look};
 
 mod help;
 mod hub;
 mod options;
+mod pad_art;
 mod prompt_keys;
 mod recomp;
 mod screens;
@@ -202,6 +204,8 @@ struct Textures {
     controller: TextureHandle,
     keyboard: TextureHandle,
     option: TextureHandle,
+    /// the controllers but Xbox's
+    pads: pad_art::PadTextures,
 }
 
 /// an upscaled picture on the graphics card
@@ -297,7 +301,7 @@ pub struct TitleMenu {
     /// whether the mouse was used last, for the pointer
     last_used: LastUsed,
     /// the control scheme the prompts were last drawn for, and when it last changed
-    scheme: Option<Scheme>,
+    scheme: Option<(Scheme, zakuro::PadKind)>,
     scheme_changed: Option<Instant>,
     /// what the notice says: the scheme changed, or a controller was unplugged
     notice_text: &'static str,
@@ -357,13 +361,15 @@ impl TitleMenu {
         };
         let scheme = zakuro::input_scheme();
         // the notice, on every screen: a controller unplugged (the scheme may have gone to the
-        // keyboard with it: that's the same notice), else the scheme changed; a new one restarts it
+        // keyboard or another controller with it: that's the same notice), else the scheme changed,
+        // or the controller for one of another kind; a new one restarts it
+        let used = (scheme, if scheme == Scheme::Controller { zakuro::pad_kind() } else { Default::default() });
         if zakuro::take_pad_unplugged() {
             (self.scheme_changed, self.notice_text) = (Some(now), NOTICE_UNPLUGGED);
-        } else if self.scheme.is_some_and(|was| was != scheme) {
+        } else if self.scheme.is_some_and(|was| was != used) {
             (self.scheme_changed, self.notice_text) = (Some(now), NOTICE_TEXT);
         }
-        self.scheme = Some(scheme);
+        self.scheme = Some(used);
         self.notice_drawn = false;
         // a menu under the help screen takes no mouse, and none's presses; F1 does nothing over
         // the inventory, nor Tab over help, except over a mission in play
@@ -558,6 +564,7 @@ impl TitleMenu {
             controller: upload(ctx, "rem3d controller", &controller_image(), TextureOptions::LINEAR),
             keyboard: upload(ctx, "rem3d keyboard", &keyboard_image(), TextureOptions::LINEAR),
             option: upload(ctx, "rem3d option atlas", &assets.option, TextureOptions::LINEAR),
+            pads: pad_art::PadTextures::default(),
         })
     }
 
@@ -669,13 +676,13 @@ impl TitleMenu {
 /// a change, the notice w/ the icon flashing, then fading out; `right`: where the icon goes
 #[allow(clippy::too_many_arguments)]
 fn scheme_notice(canvas: &Canvas, right: &Canvas, textures: &Textures, now: Instant, scheme: Scheme, changed: Option<Instant>, text: &str, steady: bool) {
-    let icon = if scheme == Scheme::Controller { &textures.controller } else { &textures.keyboard };
+    let icon = |fade: f32, flash: f32| right.scheme_icon(textures, scheme, fade, flash);
     match changed.and_then(|at| notice_look(now - at)) {
         Some((fade, flash)) => {
-            right.scheme_icon(icon, fade, flash);
+            icon(fade, flash);
             canvas.notice(&textures.eng, text, fade);
         }
-        None if steady => right.scheme_icon(icon, 1.0, 1.0),
+        None if steady => icon(1.0, 1.0),
         None => {}
     }
 }
@@ -924,7 +931,8 @@ fn circle_keys() -> Prompt {
 /// a prompt on the actions bar: a controller button or a key
 #[derive(Clone, Debug, PartialEq)]
 enum Prompt {
-    /// a controller button: a disc for a face button's letter, a pill for LB / RB and the like
+    /// a controller button by what's printed on it (labels.rs): a disc for a face button's letter,
+    /// a pill for LB / RB and the like
     Button(&'static str),
     Key(String),
     /// keys side by side (Left Right: change)
@@ -937,8 +945,14 @@ enum Prompt {
     DPad,
 }
 
-/// the Xbox name of the controller button a console button is on (zakuro's bindings)
+/// what's printed on the controller button a console button is on
 fn pad_letter(button: &str) -> &'static str {
+    labels::at(zakuro::pad_kind(), pad_place(button))
+}
+
+/// the place of the controller button a console button is on (zakuro's bindings), by the Xbox
+/// controller's name for it
+fn pad_place(button: &str) -> &'static str {
     match zakuro::console_pad_button(button).as_deref() {
         Some("South") => "A",
         Some("East") => "B",
@@ -993,7 +1007,7 @@ fn actions(view: u32, scheme: Scheme) -> Vec<(Prompt, &'static str)> {
 /// a menu's A or B: the controller's, or the menus' fixed key (Enter, Esc)
 fn menu_prompt(button: &'static str, scheme: Scheme) -> Prompt {
     match (scheme, button) {
-        (Scheme::Controller, _) => Prompt::Button(button),
+        (Scheme::Controller, _) => Prompt::Button(labels::doing(button)),
         (Scheme::Keyboard, "A") => Prompt::Key("Enter".into()),
         (Scheme::Keyboard, _) => Prompt::Key("Esc".into()),
     }
@@ -1409,22 +1423,27 @@ impl Canvas {
     /// handoff 6.2: a button's prompt, a 13-point disc with its letter in OpticalA (a pill for LB
     /// and the like), at any size at any size: a disc for a letter, a pill (LB, RB...) for longer names
     fn prompt_sized(&self, textures: &Textures, letter: &str, x: f32, y: f32, size: f32) -> f32 {
-        self.prompt_font(&textures.opt, letter, x, y, size)
+        self.prompt_font(textures, &textures.opt, letter, x, y, size)
     }
 
-    fn prompt_font(&self, font: &FontTex, letter: &str, x: f32, y: f32, size: f32) -> f32 {
+    fn prompt_font(&self, textures: &Textures, font: &FontTex, letter: &str, x: f32, y: f32, size: f32) -> f32 {
         let border = (size / 13.0).max(2.0);
         let scale = if size >= 36.0 { 2.0 } else { 1.5 };
-        if matches!(letter, "View" | "Menu") {
+        let look = labels::look(letter);
+        if let Look::Sign(_) | Look::System = look {
             let r = size / 2.0;
             self.painter.circle(self.pos(x + r, y + r), (r - border / 2.0) * self.k, rgba(INK, 1.0), Stroke::new(border * self.k, rgba(ACCENT_HI, 1.0)));
-            self.system_sign(letter, x + r, y + r, size / 39.0 * 1.05, rgba(ACCENT_HI, 1.0));
+            match look {
+                // the shapes a little lighter than the other signs, as the letters look (mock 20)
+                Look::Sign(sign) => self.sign(textures, sign, x + r, y + r, size / 13.0 * 1.12, rgba(if sign < 4 { [250, 184, 112] } else { ACCENT_HI }, 1.0)),
+                _ => self.system_sign(letter, x + r, y + r, size / 39.0 * 1.05, rgba(ACCENT_HI, 1.0)),
+            }
             return size;
         }
-        if matches!(letter, "LT" | "RT") {
+        if look == Look::Trigger {
             return self.trigger(font, letter, x, y, size, scale);
         }
-        if letter.chars().count() > 1 {
+        if look == Look::Pill {
             let w = (size * 1.45).max(font.font.width(letter) * scale + size * 0.5);
             let r = (size * 0.3 * self.k).round().clamp(0.0, 255.0) as u8;
             let rect = self.rect(x, y + size * 0.08, w, size * 0.84);
@@ -1505,9 +1524,8 @@ impl Canvas {
         let (h, pad, label_scale) = (18.0 * PT, 6.0 * PT, 2.5);
         let disc = 13.0 * PT;
         let key = |name: &str| (textures.eng.font.width(name) * 2.0 + 8.0 * PT).max(disc);
-        let button = |letter: &str| match letter {
-            "View" | "Menu" => disc,
-            _ if letter.chars().count() > 1 => (disc * 1.45).max(textures.opt.font.width(letter) * 2.0 + disc * 0.5),
+        let button = |letter: &str| match labels::look(letter) {
+            Look::Trigger | Look::Pill => (disc * 1.45).max(textures.opt.font.width(letter) * 2.0 + disc * 0.5),
             _ => disc,
         };
         let width = |prompt: &Prompt| match prompt {
@@ -1536,14 +1554,18 @@ impl Canvas {
 
     /// handoff 5: the scheme icon, the controller or the keyboard on a plate at the top right;
     /// fade for all of it, flash for the icon alone
-    fn scheme_icon(&self, icon: &TextureHandle, fade: f32, flash: f32) {
+    fn scheme_icon(&self, textures: &Textures, scheme: Scheme, fade: f32, flash: f32) {
         let (w, h) = (44.0 * PT, 30.0 * PT);
         let (x, y) = (1920.0 - 4.0 * PT - w, 4.0 * PT);
         self.fill(x, y, w, h, rgba(INK, 0.5 * fade));
         self.fill(x, y + h - PT, w, PT, rgba(ACCENT_HI, fade));
+        let tint = Color32::from_white_alpha((fade * flash * 255.0).round() as u8);
+        if scheme == Scheme::Controller && self.pad_icon(textures, zakuro::pad_kind(), x, y, tint) {
+            return;
+        }
+        let icon = if scheme == Scheme::Controller { &textures.controller } else { &textures.keyboard };
         let cw = 32.0 * PT;
         let [iw, ih] = size(icon).map(|v| v as f32);
-        let tint = Color32::from_white_alpha((fade * flash * 255.0).round() as u8);
         self.part(icon, [0.0, 0.0, iw, ih], x + (w - cw) / 2.0, y + 3.0 * PT, cw, cw * ih / iw, tint);
     }
 

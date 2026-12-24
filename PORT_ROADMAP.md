@@ -825,6 +825,21 @@ per mock 1; the game's own logic still runs them.
 
 ## Releases
 
+- **Controllers: PS5, Switch and Steam Deck (2026-12-23, for the next release).** Spec `docs/DESIGN-CONTROLLERS.md`, mock 20.
+  - zakuro reads the controllers with SDL3 (`sdl3-sys`, built from source by CMake, controllers only: winit keeps the window,
+    the keys and the mouse). `ZAKURO_PADS=gilrs` is the old reader; one reader at a time, never both.
+  - Three things kept apart: the **place** of a button (F2's bindings and the settings file, unchanged), its **meaning** (only
+    A and B differ: printed A selects on Switch, where it is the right button) and its **label** (`launcher/src/labels.rs`).
+    `pad_kind.rs` tells the kind by the USB ids, then by name; unknown ones count as Xbox.
+  - Each controller keeps its own A and B, also with two plugged in; the prompts follow the last one used. A stick or trigger
+    counts as used when it crosses its threshold, not while it is merely held.
+  - The game's prompt disc gets the PS5 shapes, dark, drawn over its letter (`prompt_keys.rs`); for Switch and Deck the game's own
+    letters. The pictures and signs are in `launcher/art/` (svg and the png made from it).
+  - Tests: `REM3D_DEVICE=ps5` (every controller taken as that), `REM3D_TEST_PADS=xbox,switch` (virtual SDL controllers pressed by
+    `REM3D_PRESS`' `pad_` and `pad2_`; `pad_out` / `pad2_out` unplugs one), `ZAKURO_INPUT_LOG=<file>`.
+  - "Change" in the options bars lights the D-pad's left and right arms now (since 0.1.0 neither lit), on Xbox too.
+  - Next: the Deck's trackpads and the filter for Steam's fake keys (help on the Deck already names the trackpads), packages with
+    `libusb-1.0.dll`, the Mac. Real controllers other than a scripted one are not tested yet.
 - **RecompLauncher settings (2026-12-21, for the next release).** `tools/release/recomplauncher.json` has three
   settings, all `"in": "args"`: Graphics (`--graphics=upscaled|original`), Window (`--window=fullscreen|windowed`),
   Resolution (`--resolution=auto|1..8`). Each list starts with "As set in the game", which passes nothing, as in RE4

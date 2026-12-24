@@ -19,6 +19,7 @@ use super::recomp::{self, RecompPage};
 use super::screens::Fade;
 use super::{rgba, Align, Canvas, FontTex, Mouse, Prompt, Textures, ACCENT, ACCENT_HI, BLACK, FACE, INK, PT, WHITE};
 use crate::assets::{self, Image};
+use crate::labels;
 
 // what overrides/menus.c hands over (option_drawn), by zakuro slot
 const SLOT_SHOWN: usize = 12;
@@ -904,7 +905,7 @@ fn details_prompt(scheme: Scheme) -> Prompt {
 pub(super) fn actions(view: &View, scheme: Scheme) -> Vec<(Prompt, &'static str)> {
     use super::{circle_keys, keys, MOUSE_CLICK, MOUSE_DRAG, MOUSE_WHEEL};
     if scheme == Scheme::Controller {
-        let (select, back, change) = (Prompt::Button("A"), Prompt::Button("B"), Prompt::DPadLeftRight);
+        let (select, back, change) = (Prompt::Button(labels::doing("A")), Prompt::Button(labels::doing("B")), Prompt::DPadLeftRight);
         return match view.page {
             Page::List | Page::Dialog => vec![(select, "Select"), (back, "Back")],
             Page::Control if view.cursor == 0 && !view.details => vec![(change, "Change"), (details_prompt(scheme), "Details"), (back, "Back")],
@@ -1000,7 +1001,7 @@ pub(super) fn draw_glyph_low(canvas: &Canvas, textures: &Textures, glyph: Glyph,
             28.0
         }
         (Glyph::Key(name), Scheme::Keyboard) => canvas.keycap_sized(&textures.eng, name, x, top, G, 3.0),
-        (Glyph::Key(name), Scheme::Controller) => button(name),
+        (Glyph::Key(name), Scheme::Controller) => button(labels::doing(name)),
         (Glyph::DPad, Scheme::Controller) => canvas.dpad(x, top, G, ""),
         (Glyph::DPad, Scheme::Keyboard) => {
             let names = ["D-pad up", "D-pad left", "D-pad down", "D-pad right"].map(super::key_name);
@@ -1108,10 +1109,10 @@ impl Canvas {
         G
     }
 
-    /// the D-pad (mock dpad), the arms named lit ("up", "left"...; "" all)
+    /// the D-pad (mock dpad), the arms named lit ("up", "leftright"...; "" all)
     pub(super) fn dpad(&self, x: f32, top: f32, size: f32, lit: &str) -> f32 {
         let k = size / 39.0;
-        let colour = |arm: &str| if lit.is_empty() || lit == arm { rgba(ACCENT_HI, 1.0) } else { rgba(ACCENT, 0.35) };
+        let colour = |arm: &str| if lit.is_empty() || lit.contains(arm) { rgba(ACCENT_HI, 1.0) } else { rgba(ACCENT, 0.35) };
         let arm = |ax: f32, ay: f32, aw: f32, ah: f32, c: Color32| {
             let r = (2.0 * k * self.k).round() as u8;
             self.painter.rect_filled(self.rect(x + ax * k, top + ay * k, aw * k, ah * k), r, c);

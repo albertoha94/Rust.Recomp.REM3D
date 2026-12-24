@@ -1,0 +1,11 @@
+[env]
+# SDL3, which reads the controllers, is built with CMake. The CMake that comes with Visual Studio 2022
+# doesn't know newer Visual Studio's generators, so this one is named. Another Visual Studio: set
+# CMAKE_GENERATOR in the shell, which wins over this (on Linux and macOS: "Unix Makefiles").
+CMAKE_GENERATOR = "Visual Studio 17 2022"
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"
+# libusb, for the Switch 2 controllers over USB: its Windows release (libusb-1.0.30.7z, from
+# github.com/libusb/libusb/releases) unpacked into build\libusb. Without it everything else works.
+# SDL loads libusb-1.0.dll beside rem3d.exe at run time.
+CMAKE_INCLUDE_PATH = { value = "build/libusb/include", relative = true }
+CMAKE_LIBRARY_PATH = { value = "build/libusb/VS2022/MS64/dll", relative = true }
