@@ -305,6 +305,8 @@ pub struct TitleMenu {
     scheme_changed: Option<Instant>,
     /// what the notice says: the scheme changed, or a controller was unplugged
     notice_text: &'static str,
+    /// the loading screen or a message of the save's is over it all: the notice goes on top of that
+    covered: bool,
     /// a screen of ours drew the notice this frame (the title's, the hub's, OPTIONS); else it's
     /// drawn over everything (a mission)
     notice_drawn: bool,
@@ -340,6 +342,7 @@ impl TitleMenu {
             scheme: None,
             scheme_changed: None,
             notice_text: NOTICE_TEXT,
+            covered: false,
             notice_drawn: false,
             dialog: None,
             quit_ask: 0,
@@ -384,14 +387,25 @@ impl TitleMenu {
             self.last_used.mouse(now, mouse, None);
             zakuro::take_menu_presses();
         }
+        // the loading screen and the save's messages have the mouse
+        self.covered = self.hub.covers(ctx, now, &Canvas::new(ctx), mouse);
+        if self.covered {
+            self.last_used.mouse(now, mouse, None);
+            if scheme == Scheme::Controller || ctx.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))) {
+                self.last_used.key();
+            }
+        }
         prompt_keys::paint(ctx, Self::textures(&mut self.textures, &self.assets, ctx), scheme);
-        self.paint_menus(ctx, now, if self.helped { Mouse { at: None, ..Mouse::default() } } else { mouse });
+        self.paint_menus(ctx, now, if self.helped || self.covered { Mouse { at: None, ..Mouse::default() } } else { mouse });
         let textures = Self::textures(&mut self.textures, &self.assets, ctx);
         self.hub.inventory_paint(&Canvas::new(ctx), textures, now);
         self.wheel.update(now, self.help.shown(now), self.hub.inventory_shown(now), scheme);
         self.wheel.paint(ctx, textures, now);
         let options = &self.options;
         self.help.paint(&Canvas::new(ctx), textures, &|label| options.text(label), now, scheme);
+        if self.covered {
+            self.hub.paint_covers(&Canvas::new(ctx), textures, now, scheme);
+        }
         // in a mission (play, its pages, the pause, help, the grid, the wheel, "Continue?"...): the
         // notice in the window's top corners over everything (the user: "Always on top, if its
         // necessary it should overlap."; mock 18), never on its own at a mission's start
@@ -543,8 +557,8 @@ impl TitleMenu {
         // the scheme icon, from the first frame until a moment after the first press
         let steady = self.first_input.is_none_or(|at| now - at < SCHEME_ICON_AFTER_INPUT);
         let faded = canvas.faded(total);
-        scheme_notice(&faded, &faded, textures, now, scheme, self.scheme_changed, self.notice_text, steady);
-        self.notice_drawn = true;
+        scheme_notice(&faded, &faded, textures, now, scheme, self.scheme_changed.filter(|_| !self.covered), self.notice_text, steady);
+        self.notice_drawn = !self.covered;
     }
 
     /// the game's textures, uploaded the first time
@@ -583,8 +597,8 @@ impl TitleMenu {
         let bar = self.help.bar_left(now);
         self.hub.paint(&canvas, textures, now, scheme, bar);
         let (notice, icon) = self.hub.notice_canvas(&canvas, now);
-        scheme_notice(&notice, &icon, textures, now, scheme, self.scheme_changed, self.notice_text, false);
-        self.notice_drawn = true;
+        scheme_notice(&notice, &icon, textures, now, scheme, self.scheme_changed.filter(|_| !self.covered), self.notice_text, false);
+        self.notice_drawn = !self.covered;
     }
 
     /// the options while the game shows them (options.rs), w/ the pointer and the scheme notice
@@ -617,8 +631,8 @@ impl TitleMenu {
                 self.last_used.key();
             }
         }
-        scheme_notice(&canvas, &canvas, textures, now, scheme, self.scheme_changed, self.notice_text, false);
-        self.notice_drawn = true;
+        scheme_notice(&canvas, &canvas, textures, now, scheme, self.scheme_changed.filter(|_| !self.covered), self.notice_text, false);
+        self.notice_drawn = !self.covered;
     }
 
     /// the pointer, over everything (zakuro's top painter, after Zakuro's own menus and windows):

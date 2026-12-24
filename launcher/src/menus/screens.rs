@@ -31,6 +31,11 @@ impl Fade {
         Fade { since: None, over }
     }
 
+    /// all there at once
+    pub(super) fn shown(now: Instant) -> Fade {
+        Fade { since: Some((now.checked_sub(SCREEN_FADE).unwrap_or(now), true)), over: SCREEN_FADE }
+    }
+
     pub(super) fn set(&mut self, now: Instant, on: bool) {
         match self.since {
             Some((_, was)) if was == on => {}

@@ -80,6 +80,8 @@ impl Picture {
 pub(super) struct Art {
     sheets: Arc<Sheets>,
     wireframe: Picture,
+    /// the loading screen's circuit lines, white
+    lines: Picture,
     plate: Picture,
     skills: Picture,
     tiles: Picture,
@@ -136,6 +138,7 @@ impl Art {
     pub(super) fn load(romfs: &Path) -> Result<Art, String> {
         let read = |name: &str| assets::texture(&romfs.join("id_merce").join(name));
         let wireframe = read("30_menu/tex/tex_bg_ID_HQ.tex")?;
+        let lines = read("04_loading/tex/loading_ID_GSM.tex")?;
         let sheets = Arc::new(Sheets {
             stage: read("02_icon/tex/stage_00_ID_HQ.tex")?,
             item: read("02_icon/tex/item_00_ID_HQ.tex")?,
@@ -149,6 +152,7 @@ impl Art {
         let [item, skill, tiles, locked, medals, items, no_use] = [0; 7].map(|_| sheets.clone());
         Ok(Art {
             wireframe: Picture::new("rem3d hub wireframe".into(), move || wireframe),
+            lines: Picture::new("rem3d loading lines".into(), move || super::super::white(lines)),
             plate: Picture::new("rem3d hub plate".into(), move || enlarge(&crop(&item.item, [192, 192, 64, 64]), 4, true)),
             skills: Picture::new("rem3d hub skills".into(), move || enlarge(&skill.skill, 4, true)),
             tiles: Picture::new("rem3d hub tiles".into(), move || enlarge(&tiles.tiles, 4, true)),
@@ -162,6 +166,12 @@ impl Art {
             people: none(PEOPLE.len()),
             sheets,
         })
+    }
+
+    /// the wireframe and the circuit lines, each once it's made
+    pub(super) fn loading(&mut self, ctx: &egui::Context) -> (Option<TextureHandle>, Option<TextureHandle>) {
+        let get = |picture: &mut Picture| picture.ready().then(|| picture.get(ctx).clone());
+        (get(&mut self.wireframe), get(&mut self.lines))
     }
 
     /// starts making what a view needs, if it isn't made yet; whether all of it is ready

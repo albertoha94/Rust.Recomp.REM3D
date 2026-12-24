@@ -13,12 +13,10 @@
  * which units asked, and which were kept down.
  *
  * Save notices: "Data has been loaded." and the like sit on the top screen
- * waiting for A or a touch with nothing saying so. uSaveDataManager::vf8
- * (0x4E88E8) runs them: state +0x13E is 2 while a notice waits (errors and
- * questions have states of their own), the dialog is at +0x144. After
- * NOTICE_MS the notice gets the A press it waits for, on the frames the game
- * reads it: while the dialog's animation (+0x184) is idle. Its closing
- * animation then plays and the manager moves on.
+ * waiting for A or a touch with nothing saying so. They get the A press they
+ * wait for by themselves, on the frames the game reads it: while the dialog's
+ * animation (+0x184) is idle. All of the save's messages and questions, and
+ * the loading screen, are ours: loading.c.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,7 +29,11 @@
 static uint64_t now_ms(void) { return GetTickCount64(); }
 #else
 #include <time.h>
-static uint64_t now_ms(void) { return (uint64_t)time(NULL) * 1000; }
+static uint64_t now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
+}
 #endif
 
 /* zakuro, see crates/zakuro/src/lib.rs */
@@ -44,6 +46,13 @@ void zakuro_escape_starts(int starts);
 uint32_t zakuro_frontend_take(uint32_t slot);
 uint32_t zakuro_frontend_get(uint32_t slot);
 int zakuro_save_lost(void);
+
+/* loading.c */
+int rem3d_unit_hidden(Context *ctx, uint32_t unit);
+int rem3d_save_sound(Context *ctx);
+int rem3d_save_retries(void);
+void rem3d_save_messages(Context *ctx, uint32_t manager, uint64_t now, int busy);
+void rem3d_new_game_asks(Context *ctx, uint32_t box);
 
 static int title_hides_touch(Context *ctx, uint32_t unit);
 static int option_hides_touch(Context *ctx, uint32_t unit);
@@ -145,7 +154,11 @@ static int continue_answered, continue_after;     /* answered, frames since */
 /* every game frame (aim.c's aim_game_frame) */
 static void hub_notice_frame(Context *ctx);
 static void person_game_frame(Context *ctx);
+static uint32_t title_unit;                 /* uTitleMerce, the last one drawn */
+static int title_idle = 99, option_idle_for = 99; /* game frames since it drew, and the options */
 void continue_frame(Context *ctx) {
+    if (title_idle < 99) title_idle++;
+    if (option_idle_for < 99) option_idle_for++;
     hub_notice_frame(ctx);
     person_game_frame(ctx);
     static int shown, gone_from, gone; /* the black set; what was left of it when the unit went, frames since */
@@ -195,6 +208,7 @@ void rem3d_touch_unit_drawn(Context *ctx, uint32_t unit) {
     for (size_t i = 0; i < sizeof cockpit / sizeof *cockpit; i++) hud |= vtable == cockpit[i];
     for (size_t i = 0; i < sizeof cockpit_main / sizeof *cockpit_main; i++) hud |= vtable == cockpit_main[i];
     if (!hud) rem3d_hud_covered();
+    if (rem3d_unit_hidden(ctx, unit)) return;
     if (title_hides_touch(ctx, unit)) return; /* we draw its menus ourselves */
     if (option_hides_touch(ctx, unit)) return;
     if (hub_hides_touch(ctx, unit)) return;
@@ -235,9 +249,6 @@ void rem3d_touch_unit_drawn(Context *ctx, uint32_t unit) {
 
 #define PAD_PTR 0x008BE7D8u      /* -> sPad; +0x94 buttons pressed this frame */
 #define PAD_A 0x2000u            /* the game's A, its "decide" (sPad +0xBC) */
-#define NOTICE_MS 2000u
-
-static uint64_t notice_since;
 
 /* 0x4D14C8: the dialog's animation is playing */
 static int dialog_busy(Context *ctx, uint32_t dialog) {
@@ -258,18 +269,9 @@ static void save_lost_frame(Context *ctx, uint32_t manager) {
 }
 
 RECOMP_OVERRIDE(0x004E88E8) { /* uSaveDataManager::vf8 */
+    uint32_t dialog = mem_read32(ctx, ctx->r[0] + 0x144);
     save_lost_frame(ctx, ctx->r[0]);
-    uint32_t self = ctx->r[0];
-    uint32_t dialog = mem_read32(ctx, self + 0x144);
-    if (mem_read8(ctx, self + 0x13E) == 2 && dialog) {
-        uint64_t now = now_ms();
-        if (!notice_since) notice_since = now;
-        uint32_t pad = mem_read32(ctx, PAD_PTR);
-        if (now - notice_since >= NOTICE_MS && pad && !dialog_busy(ctx, dialog))
-            mem_write32(ctx, pad + 0x94, mem_read32(ctx, pad + 0x94) | PAD_A);
-    } else {
-        notice_since = 0;
-    }
+    rem3d_save_messages(ctx, ctx->r[0], now_ms(), dialog && dialog_busy(ctx, dialog));
     TAIL_CALL(RECOMP_ORIGINAL(0x004E88E8));
 }
 
@@ -390,6 +392,7 @@ static int title_leaving(uint8_t state) { return state == 14 || state == 22; }
 static void title_drawn(Context *ctx, uint32_t unit) {
     if (mem_read32(ctx, unit) != TITLE_VTABLE) return;
     uint8_t state = mem_read8(ctx, unit + 0x17C);
+    title_unit = unit, title_idle = 0;
     if (state != 23 && state != 24) options_seen = 0;
     if ((state == 23 || state == 24) && !options_seen && own_menus > 0 && mem_read32(ctx, unit + 0x184) == 1) {
         /* on its way to the options (about a third of a second before they draw): the list
@@ -831,6 +834,7 @@ static uint32_t option_values2(Context *ctx, uint32_t unit) {
 
 static void option_drawn(Context *ctx, uint32_t unit) {
     if (!option_hides_touch(ctx, unit) || !(mem_read8(ctx, unit + 0x2B4) & 1)) return;
+    option_idle_for = 0;
     zakuro_frontend_set(SLOT_OPT_RECOMP, (uint32_t)recomp_row | (recomp_asks & 0xFFFFFFu) << 8);
     zakuro_frontend_set(SLOT_OPT_STATE, option_state(ctx, unit));
     zakuro_frontend_set(SLOT_OPT_CURSOR, option_cursor(ctx, unit));
@@ -1592,6 +1596,7 @@ static uint32_t person_message(Context *ctx, uint32_t sub) {
     if (save) {
         uint32_t state = mem_read8(ctx, save + 0x13E), window = mem_read32(ctx, save + 0x144);
         uint32_t message = window ? mem_read32(ctx, window + 0x178) : 0;
+        if (rem3d_save_retries()) return 0x166 | PERSON_WAITS;
         if (state == 1 && message < 0x1000) return message | PERSON_WAITS;
         if (state == 2 && message < 0x1000) return message;
         return 0;
@@ -1981,7 +1986,24 @@ RECOMP_OVERRIDE(0x004BAE38) { /* uGUI_CutIn: a message with one button (box, mes
     TAIL_CALL(RECOMP_ORIGINAL(0x004BAE38));
 }
 
+/* what loading.c asks of the menus */
+#define SCREEN_IDLE 3 /* game frames: it still draws */
+#define TITLE_ASKS 0x10 /* the title's state while NEW GAME's question is up */
+int rem3d_own_menus(void) { return own_menus_on(); }
+void rem3d_hub_data(Context *ctx) { hub_data(ctx); }
+uint32_t rem3d_title_asks(Context *ctx) {
+    return title_idle < SCREEN_IDLE && mem_read8(ctx, title_unit + 0x17C) == TITLE_ASKS ? mem_read32(ctx, CUTIN_PTR) : 0;
+}
+int rem3d_save_over(Context *ctx) {
+    return option_idle_for < SCREEN_IDLE || person_ours(ctx) || (title_idle < SCREEN_IDLE && mem_read8(ctx, title_unit + 0x17C) >= 8);
+}
+int rem3d_person_saves(Context *ctx, uint32_t manager) {
+    uint32_t sub = person_sub(ctx);
+    return sub && mem_read32(ctx, sub + 0x184) == manager;
+}
+
 RECOMP_OVERRIDE(0x004BB25C) { /* uGUI_CutIn::vf8 */
+    if (own_menus_on() && ctx->r[0] == rem3d_title_asks(ctx)) rem3d_new_game_asks(ctx, ctx->r[0]);
     uint32_t pad = mem_read32(ctx, PAD_PTR);
     if (pad && person_ours(ctx)) person_answer(ctx, ctx->r[0], pad);
     if (zakuro_frontend_take(SLOT_HUB_NOTICE_CLOSE) && (notice_level || person_ours(ctx)) && pad) mem_write32(ctx, pad + 0x94, mem_read32(ctx, pad + 0x94) | PAD_A);
@@ -2151,5 +2173,6 @@ RECOMP_OVERRIDE(0x005AC1D8) {
     case 0x004CAD3C: case 0x004C4FA8: hub_back_ms = now_ms(); break;
     case 0x004AF8E0: case 0x004AF9E0: continue_answered = 1; /* "Continue?", by itself or by the player */
     }
+    if (rem3d_save_sound(ctx)) RETURN_TO(ctx->r[14]);
     TAIL_CALL(RECOMP_ORIGINAL(0x005AC1D8));
 }

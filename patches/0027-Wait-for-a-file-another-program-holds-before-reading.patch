@@ -1,0 +1,87 @@
+From cc5b1848a28fe765098dd46b6e0945baef05e19c Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Thu, 24 Dec 2026 16:39:20 -0600
+Subject: [PATCH 27/30] Wait for a file another program holds before reading it
+
+A held save read as empty, so the title called it corrupted.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../zakuro-core/src/services/host_archive.rs  | 54 ++++++++++++++++++-
+ 1 file changed, 52 insertions(+), 2 deletions(-)
+
+diff --git a/crates/zakuro-core/src/services/host_archive.rs b/crates/zakuro-core/src/services/host_archive.rs
+index 78c03b3..3b806f3 100644
+--- a/crates/zakuro-core/src/services/host_archive.rs
++++ b/crates/zakuro-core/src/services/host_archive.rs
+@@ -240,10 +240,40 @@ impl HostArchive {
+     }
+ }
+ 
++/// a virus scanner, a backup or a cloud sync may hold a file for a while: nothing read from a save would pass for a
++/// broken one, and the title offers to delete it
++fn open_patiently(path: &Path) -> std::io::Result<std::fs::File> {
++    const TRIES: u32 = 100;
++    const TRY_AGAIN: std::time::Duration = std::time::Duration::from_millis(50);
++    let mut tries = 0;
++    loop {
++        match std::fs::File::open(path) {
++            Err(error) if held(&error) && tries < TRIES => {
++                tries += 1;
++                std::thread::sleep(TRY_AGAIN);
++            }
++            result => return result,
++        }
++    }
++}
++
++/// somebody else has it open and shares it w/ nobody, only Windows knows that
++fn held(error: &std::io::Error) -> bool {
++    const SHARING_VIOLATION: i32 = 32;
++    const LOCK_VIOLATION: i32 = 33;
++    cfg!(windows) && matches!(error.raw_os_error(), Some(SHARING_VIOLATION | LOCK_VIOLATION))
++}
++
+ /// reads up to buffer.len() bytes at offset, returns how many were there to read
+ pub fn read_at(path: &Path, offset: u64, buffer: &mut [u8]) -> usize {
+-    let Ok(mut file) = std::fs::File::open(path) else {
+-        return 0;
++    let mut file = match open_patiently(path) {
++        Ok(file) => file,
++        Err(error) => {
++            if error.kind() != std::io::ErrorKind::NotFound {
++                log::error!("fs: reading {path:?} failed: {error}");
++            }
++            return 0;
++        }
+     };
+     if file.seek(SeekFrom::Start(offset)).is_err() {
+         return 0;
+@@ -364,4 +394,24 @@ mod tests {
+         let archive = HostArchive::at("/tmp/zakuro-never-created");
+         assert_eq!(archive.resolve("/../etc/passwd"), Err(errors::FS_INVALID_PATH));
+     }
++
++    /// a save held by another program is waited for, not read as an empty one
++    #[test]
++    #[cfg(windows)]
++    fn a_held_file_is_read_once_it_is_let_go() {
++        use std::os::windows::fs::OpenOptionsExt;
++        let path = std::env::temp_dir().join(format!("zakuro-held-{}", std::process::id()));
++        std::fs::write(&path, b"a save").unwrap();
++        let holder = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
++        assert!(held(&std::fs::File::open(&path).unwrap_err()));
++        let wait = std::thread::spawn(move || {
++            std::thread::sleep(std::time::Duration::from_millis(200));
++            drop(holder);
++        });
++        let mut buffer = [0; 6];
++        assert_eq!(read_at(&path, 0, &mut buffer), 6);
++        assert_eq!(&buffer, b"a save");
++        wait.join().unwrap();
++        let _ = std::fs::remove_file(&path);
++    }
+ }
+-- 
+2.35.1.windows.2
+

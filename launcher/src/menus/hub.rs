@@ -20,16 +20,20 @@ use super::{rgba, Canvas, Mouse, Textures, BLACK};
 mod art;
 mod draw;
 mod inventory;
+mod loading;
 mod medal;
 mod person;
+mod saves;
 mod select;
 
 use art::{Art, Pictures};
 pub(in crate::menus) use draw::Layout;
 use draw::{Heat, Scene};
 use inventory::Inventory;
+use loading::Loading;
 use medal::Medals;
 use person::Person;
+use saves::Saves;
 use select::Select;
 
 // what overrides/menus.c hands over (hub_show), by zakuro slot
@@ -279,6 +283,11 @@ enum Show {
     Out(Instant, bool),
 }
 
+/// a way's 0-1, slow at both ends
+fn smooth(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// what of it to draw: opacities, and how far the halves are apart (0 together, 1 gone)
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Look {
@@ -291,7 +300,6 @@ struct Look {
 impl Show {
     fn look(self, now: Instant) -> Look {
         let part = |since: Instant, over: Duration| (now.saturating_duration_since(since).as_secs_f32() / over.as_secs_f32()).clamp(0.0, 1.0);
-        let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
         match self {
             Show::Hidden => Look { black: 0.0, menu: 0.0, apart: 0.0 },
             Show::In(since, true) => Look { black: 1.0, menu: 1.0, apart: 1.0 - smooth(part(since, PART)) },
@@ -313,6 +321,9 @@ pub(super) struct HubMenu {
     medals: Medals,
     /// the inventory grid on Tab in a mission, and the mission's help prompt
     inventory: Inventory,
+    /// the loading screen, and what the save says
+    loading: Loading,
+    saves: Saves,
     /// the message that a level was opened, and which, held while it fades out
     notice: Fade,
     notice_level: usize,
@@ -343,6 +354,8 @@ impl HubMenu {
             person: Person::new(&messages),
             medals: Medals::new(&messages),
             inventory: Inventory::new(),
+            loading: Loading::new(&messages),
+            saves: Saves::new(&messages),
             notice: Fade::default(),
             notice_level: 0,
             messages,
@@ -438,6 +451,18 @@ impl HubMenu {
 
     pub(super) fn inventory_paint(&mut self, canvas: &Canvas, textures: &Textures, now: Instant) {
         self.inventory.paint(canvas, textures, &mut self.art, &self.messages, now);
+    }
+
+    /// the loading screen and the save's messages, over every other screen; whether either shows
+    pub(super) fn covers(&mut self, ctx: &egui::Context, now: Instant, canvas: &Canvas, mouse: Mouse) -> bool {
+        let loading = self.loading.update(now, &self.messages, &mut self.art, ctx);
+        self.saves.update(now, &self.messages, canvas, mouse) || loading
+    }
+
+    pub(super) fn paint_covers(&mut self, canvas: &Canvas, textures: &Textures, now: Instant, scheme: Scheme) {
+        self.loading.paint(canvas, textures, &mut self.art, now);
+        let (wireframe, _) = self.art.loading(canvas.painter.ctx());
+        self.saves.paint(canvas, textures, wireframe.as_ref(), now, scheme);
     }
 
     /// the main menu waits for the player, w/o a message over it: the help screen opens there

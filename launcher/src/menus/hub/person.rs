@@ -277,12 +277,15 @@ impl Texts {
                 vec![self.one(price), self.one("game_coin_04")]
             }
             number @ 0xF1..=0xF7 => vec![self.one(&format!("game_coin_{:02}", number - 0xF0))],
-            // a sentence a line
-            number @ 0x163..=0x175 => self.one(&format!("save_txt_{:02}", number - 0x162)).split_inclusive(". ").map(|line| line.trim().to_owned()).collect(),
+            number @ SAVES_FIRST..=SAVES_LAST => super::saves::words(&self.messages, number),
             _ => vec![self.one("level_warning")],
         }
     }
 }
+
+/// the save's messages
+const SAVES_FIRST: u32 = 0x163;
+const SAVES_LAST: u32 = 0x175;
 
 /// a message as one line, w/o its tags (the 3DS' buttons)
 pub(super) fn one_line(messages: &HashMap<String, String>, label: &str) -> String {
@@ -528,6 +531,8 @@ enum Bar {
     Locked,
     /// a message's, which only goes
     Back,
+    /// the save's, which A closes
+    Ok,
     None,
 }
 
@@ -716,6 +721,7 @@ impl Person {
         }
         let bar = match view.message {
             Some(Message { yes: Some(_), .. }) => Bar::List,
+            Some(Message { waits: false, number: SAVES_FIRST..=SAVES_LAST, .. }) => Bar::Ok,
             Some(Message { waits: false, .. }) => Bar::Back,
             _ if view.busy => Bar::None,
             _ if view.profile => Bar::Profile,
@@ -739,6 +745,9 @@ impl Person {
             .filter(|&(bar, _)| bar != Bar::None)
             .map(|(bar, opacity)| {
                 let mut actions: Vec<(Prompt, &str)> = super::super::actions(super::super::VIEW_LIST, scheme);
+                if bar == Bar::Ok {
+                    return (super::saves::ok(scheme), opacity);
+                }
                 if bar != Bar::List {
                     actions.drain(..actions.len() - 1);
                 }

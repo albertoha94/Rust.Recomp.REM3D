@@ -14,7 +14,7 @@ pub(super) type Point = [f32; 2];
 /// how far the split line leans: x a y
 const LEAN: f32 = 0.1564;
 /// the panels end this far before it
-const GAP: f32 = -36.0;
+pub(super) const GAP: f32 = -36.0;
 const MARGIN: f32 = 54.0;
 
 // 30_menu's tex_000: the buttons' round icons
@@ -56,7 +56,7 @@ impl Layout {
     }
 
     /// the split line's x at a height
-    fn line(&self, y: f32) -> f32 {
+    pub(super) fn line(&self, y: f32) -> f32 {
         1080.0 - LEAN * (y - 121.0) + self.x / 2.0
     }
 
@@ -224,7 +224,7 @@ impl Canvas {
         self.painter.add(Shape::closed_line(points, Stroke::new(width * self.k, colour)));
     }
 
-    fn stroke(&self, points: &[Point], width: f32, colour: Color32) {
+    pub(super) fn stroke(&self, points: &[Point], width: f32, colour: Color32) {
         let points = points.iter().map(|&[x, y]| self.pos(x, y)).collect();
         self.painter.add(Shape::line(points, Stroke::new(width * self.k, colour)));
     }
@@ -345,35 +345,48 @@ pub(super) fn message_lines(text: &str) -> Vec<String> {
 
 /// a message in the middle, the DEFAULT dialog's look w/o its title and buttons
 pub(super) fn message(canvas: &Canvas, layout: &Layout, textures: &Textures, lines: &[String]) {
-    let (w, h) = (1120.0, 212.0 + lines.len() as f32 * 54.0);
-    let (middle, y) = (layout.w / 2.0, (layout.h - h) / 2.0 - 20.0);
-    canvas.fill(middle - w / 2.0, y, w, h, rgba([8, 4, 1], 0.95));
-    canvas.fill(middle - w / 2.0, y + h - 3.0, w, 3.0, rgba(ACCENT, 1.0));
-    for (i, line) in lines.iter().enumerate() {
-        canvas.text(&textures.eng, line, middle, y + 100.0 + i as f32 * 54.0, 3.0, rgba(WHITE, 1.0), Align::Center, true, false);
-    }
+    let [.., h] = message_place(layout, lines.len(), false);
+    window(canvas, layout, h);
+    message_text(canvas, layout, textures, lines, false);
 }
 
-/// a question w/ its buttons: the same, w/ room for them
-fn question_place(layout: &Layout, lines: usize) -> [f32; 4] {
-    let (w, h) = (1120.0, 338.0 + lines as f32 * 54.0);
+/// a message's window; asks: w/ room for a question's buttons
+pub(super) fn message_place(layout: &Layout, lines: usize, asks: bool) -> [f32; 4] {
+    let (w, h) = (1120.0, if asks { 338.0 } else { 212.0 } + lines as f32 * 54.0);
     [(layout.w - w) / 2.0, (layout.h - h) / 2.0 - 20.0, w, h]
+}
+
+/// the window alone, h high
+pub(super) fn window(canvas: &Canvas, layout: &Layout, h: f32) {
+    let (w, y) = (1120.0, (layout.h - h) / 2.0 - 20.0);
+    let x = (layout.w - w) / 2.0;
+    canvas.fill(x, y, w, h, rgba([8, 4, 1], 0.95));
+    canvas.fill(x, y + h - 3.0, w, 3.0, rgba(ACCENT, 1.0));
+}
+
+pub(super) fn message_text(canvas: &Canvas, layout: &Layout, textures: &Textures, lines: &[String], asks: bool) {
+    let [_, y, ..] = message_place(layout, lines.len(), asks);
+    for (i, line) in lines.iter().enumerate() {
+        canvas.text(&textures.eng, line, layout.w / 2.0, y + 100.0 + i as f32 * 54.0, 3.0, rgba(WHITE, 1.0), Align::Center, true, false);
+    }
 }
 
 /// its Yes and No
 pub(super) fn question_buttons(layout: &Layout, lines: usize) -> [[f32; 4]; 2] {
-    let [x, y, _, h] = question_place(layout, lines);
+    let [x, y, _, h] = message_place(layout, lines, true);
     [0.0, 1.0].map(|i| [x + 110.0 + i * 490.0, y + h - 130.0, 410.0, 88.0])
 }
 
 pub(super) fn question(canvas: &Canvas, layout: &Layout, textures: &Textures, lines: &[String], answers: [&str; 2], yes: bool) {
-    let [x, y, w, h] = question_place(layout, lines.len());
-    canvas.fill(x, y, w, h, rgba([8, 4, 1], 0.95));
-    canvas.fill(x, y + h - 3.0, w, 3.0, rgba(ACCENT, 1.0));
-    for (i, line) in lines.iter().enumerate() {
-        canvas.text(&textures.eng, line, layout.w / 2.0, y + 100.0 + i as f32 * 54.0, 3.0, rgba(WHITE, 1.0), Align::Center, true, false);
-    }
-    for (i, [x, y, w, h]) in question_buttons(layout, lines.len()).into_iter().enumerate() {
+    let [.., h] = message_place(layout, lines.len(), true);
+    window(canvas, layout, h);
+    message_text(canvas, layout, textures, lines, true);
+    self::answers(canvas, layout, textures, lines.len(), answers, yes);
+}
+
+/// a question's Yes and No, the box on one
+pub(super) fn answers(canvas: &Canvas, layout: &Layout, textures: &Textures, lines: usize, answers: [&str; 2], yes: bool) {
+    for (i, [x, y, w, h]) in question_buttons(layout, lines).into_iter().enumerate() {
         let on = yes == (i == 0);
         canvas.part3(&textures.option, if on { ORANGE_BUTTON } else { GREY_BUTTON }, 8.0, x, y, w, h);
         canvas.text(&textures.eng, answers[i], x + w / 2.0, y + 20.0, 3.0, rgba(WHITE, 1.0), Align::Center, true, false);

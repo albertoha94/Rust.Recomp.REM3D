@@ -71,6 +71,8 @@ void rem3d_gui_unit_drawn(Context *ctx, uint32_t unit);
 void rem3d_touch_unit_drawn(Context *ctx, uint32_t unit);
 /* menus.c: not seen there now, so not drawn */
 int rem3d_touch_skips(Context *ctx, uint32_t unit);
+/* loading.c: a window of the game's that ours stands for, on both screens */
+int rem3d_unit_hidden(Context *ctx, uint32_t unit);
 
 #define GUI_GLOBALS   0x0083D510u /* +0xF8, +0xFC: GUI scale x, y */
 #define GUI_SHAKE_PTR 0x008BE790u /* -> object, +0x64 screen id, +0x68/+0x6C offset */
@@ -288,7 +290,7 @@ RECOMP_OVERRIDE(0x00475DB8) {
     mem_write32(ctx, arg + 0x1C, as_bits(layer_depth));
     ctx->vfp[0] = as_bits(layer_depth);
     uint32_t instance = mem_read32(ctx, self + 0xF4);
-    if ((flags & 1) && instance && !(bottom && rem3d_touch_skips(ctx, self))) {
+    if ((flags & 1) && instance && !(bottom && rem3d_touch_skips(ctx, self)) && !rem3d_unit_hidden(ctx, self)) {
         uint32_t d = mem_read32(ctx, draw + 0x1D0);
         mem_write32(ctx, draw + 0x1D0, (d & 0x1F) | (mem_read32(ctx, self + 0x15C) << 5));
         ctx->r[0] = instance;

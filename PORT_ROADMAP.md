@@ -512,7 +512,7 @@ per mock 1; the game's own logic still runs them.
     once on threads), `hub/draw.rs` (layout for 16:9, 16:10, 21:9, panels, slanted hit areas).
   - HIGH SCORE is the best of all characters, as in the game's MISSION SELECT; RECORD RANK is the
     chosen character's.
-  - Next: our own Multiplayer (DUO), and the loading screen.
+  - Next: our own Multiplayer (DUO). The loading screen is done (2026-12-23, below).
 - The hub's MISSION SELECT (2026-12-16, mock `screenshots/mock/m7/8_hub_flows.html` approved):
   levels on the left, the level's missions as cards, the mission's details and all 8 characters'
   ranks. It opens out of the main menu's mission panel. The game's own logic still runs, keeps
@@ -665,7 +665,27 @@ per mock 1; the game's own logic still runs them.
     folder gone (the game makes it again) or a file in its place, a first start that can't save, AUTO SAVE on and
     off, a mission's result saved and loaded again. zakuro's tests pass on Linux too (WSL), and there the write
     path on a really full disk. Not run on a Mac or a Deck.
-  - Open: with AUTO SAVE on, answering "Failed to save game" tries again, without end while it can't be written.
+  - With AUTO SAVE on, answering "Failed to save game" tries again, without end while it can't be written: the
+    user wants it so ("auto save should not fail", 2026-12-23), no way on without saving was added.
+- The loading screen and the save's messages are ours (2026-12-23, mock 21 B; docs/DESIGN-LOADING.md). Game side:
+  `overrides/loading.c`, with its map of units, states and addresses; slots 96-98. Launcher: `hub/loading.rs`, `hub/saves.rs`.
+  - Loading: one uGUI_NowLoading (0x87BA68) for the whole game. 0x4B374C turns it on, and who calls it tells a mission's load
+    from the hub's. For a mission: stage, number, character, weapons, skills; for the hub the plain backdrop. The game never
+    waits for it. START MISSION, five runs each: ours 158-161 game frames, the game's own screen 160-162.
+  - Messages: ours stand for uGUI_Save (0x87DE2C) and NEW GAME's question; the game still saves, asks and tries again. A notice
+    goes after 1 s or on A; B on a question is No. A message without words of ours keeps the game's window and is logged once.
+  - Auto save: a failure is tried again by itself for 5 s, still "Saving...", before it is told (`RETRY_MS`). Tried with the
+    save held by another program for some seconds, and read-only.
+  - Reading (zakuro `host_archive.rs`, to be patch 0027): a save held by another program at the start read as empty, so the game
+    called it corrupted and offered to delete it. It is waited for now, up to 5 s.
+  - Focus lost while a mission loads: the pause's ask was dropped, now it waits and pauses once in play
+    (`rem3d_mission_loads`, `focus_pause.c`).
+  - Open, older than this: on Windows FRAME RATE 30 (RECOMP SETTINGS) and `--frame-rate 30` do nothing, the game stays at
+    60; only REM3D_60FPS=0 in the environment works. Likely cause: `export_frontend_options` (zakuro) sets the variable
+    with Rust's `set_var`, which the C code's `getenv` doesn't see there.
+  - `REM3D_LOAD_LOG=<file>` logs loads and messages with the game frame.
+  - Test states keep the absolute folder of the shared extra data (Play Coins) they were made with: a purchase from an old
+    state is written there, not into the run's copy. Make states from a cold start in the test's own folder.
 - Inventory grid on Tab and the mission's "F1 Help" prompt (2026-12-20, mocks 12 v2 and 11,
   keyboard and mouse only; docs/DESIGN-CONTROLS.md has the rules). `overrides/inventory.c` hands
   the player's cBioItemPack (uPlayer +0xDDC: slots 0-2 weapons, 3 herb, 4-5 grenades, counts at
