@@ -121,8 +121,13 @@ fn loaded<'a>(cell: &'a OnceCell<TextureHandle>, canvas: &Canvas, name: &str, pn
 }
 
 /// a sign's cell is this many of its units wide and high
-const SIGN: f32 = 7.0;
+pub(super) const SIGN: f32 = 7.0;
 const SIGNS: &[u8] = include_bytes!("../../art/signs.png");
+
+/// the signs' picture, 24 wide each in its places
+pub(super) fn signs() -> Image {
+    read(SIGNS, 8.0)
+}
 
 impl Canvas {
     /// a button's sign (labels::Look::Sign) with its middle at cx, cy, `unit` to each of its units

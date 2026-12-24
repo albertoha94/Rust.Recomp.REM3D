@@ -1,12 +1,14 @@
 //! The game's prompts on the keyboard (docs/DESIGN-CONTROLS.md "The game's prompts show the button
 //! to press"; mock 19, look B; the user, 2026-12-22: "Approve look B").
 //!
-//! The game's prompt icon (a disc, its glow and a letter: three draws from its HUD sheet) is left
-//! out of the picture by zakuro (zakuro::texture_watch) while the keyboard and mouse were used last,
-//! and in its place, at its size, comes a key in the game's disc style: orange, a dark rim, the
-//! key's name white with a dark edge; a mouse button as the game's disc-style mouse, the button lit.
-//! zakuro says where the game drew the icon in the picture shown now and whether it was left out,
-//! so the key follows it each frame, with no frame of both or of neither when the device changes.
+//! The game's prompt icon is a disc, its glow and a letter, a draw each from its HUD sheet. As each is
+//! drawn zakuro asks here what goes there (zakuro::texture_watch). While the keyboard and mouse were
+//! used last that's nothing for the disc, and for the letter a key in the game's disc style, at the
+//! disc's size: orange, a dark rim, the key's name white with a dark edge; a mouse button as the
+//! game's disc-style mouse, the button lit. So it's in the game's picture in the icon's own place
+//! among its draws: the instructor's text box, the pause and the fades cover it as they do the icon.
+//! An icon whose disc was left out gets the key, one with its disc a letter, so there's no picture
+//! of both or of neither when the device changes.
 //! Which key: the action (pick up, a time bonus, jump down) is E; a grab's letter is the key bound
 //! to that 3DS button (Q, R, T, the left mouse button), TYPE C's L, R and D-pad as bound (Shift,
 //! the right mouse button, 1-4). overrides/keyboard.c says which 3DS button the icon asked for.
@@ -17,13 +19,12 @@
 //! comes from the game's own sheet over its disc; so does the action's over the item panel's fixed
 //! one. The PS5's shapes, which the game doesn't have, are drawn dark on its disc, as its letters
 //! are (mock 20; the user, 2026-12-23: "Approve, dark shapes").
-//! Drawn first on our menus' layer: under everything of ours, over the game's picture.
 
-use zakuro::egui::{self, epaint::Shadow, Color32, CornerRadius, Pos2, Stroke};
-use zakuro::texture_watch::{Seen, Watched};
+use zakuro::texture_watch::{inside, Picture, Put, Seen, Watched};
 use zakuro::{Bind, MouseButton, PadKind, Scheme};
 
-use super::{rgba, Align, Canvas, Textures, WHITE};
+use super::prompt_sign::{self, Sign};
+use crate::assets::{Font, Image};
 use crate::pad;
 
 /// the game's HUD sheet the icon comes from, 512 x 256: its first bytes' fingerprint (zakuro)
@@ -55,27 +56,6 @@ const UP: u32 = 0x10;
 const RIGHT: u32 = 0x20;
 const DOWN: u32 = 0x40;
 const LEFT: u32 = 0x80;
-
-// look B (mock 19), in 1080p units for the face buttons' disc
-const HEIGHT: f32 = 90.0;
-const ORANGE: [u8; 3] = [222, 89, 0];
-const RIM: [u8; 3] = [10, 5, 0];
-/// the game's letter on its disc
-const LETTER: [u8; 3] = [20, 12, 6];
-/// a PS5 shape's unit on the disc (mock 20)
-const SHAPE: f32 = 8.6;
-const TEXT_SCALE: f32 = 4.5;
-const PLUS_SCALE: f32 = 3.5;
-
-#[derive(Clone, Debug, PartialEq)]
-enum Part {
-    Key(String),
-    Mouse(MouseButton),
-}
-
-fn cell_holds(cell: [f32; 4], uv: [f32; 4]) -> bool {
-    Watched { width: 0, height: 0, fingerprint: 0, cells: vec![cell], hide: false, hide_also: Vec::new() }.holds(uv)
-}
 
 /// a face button letter's place in the sheet: its left edge (they share their height)
 const FACE_U: [(u32, f32); 4] = [(A, 0.8760), (B, 0.9072), (X, 0.9385), (Y, 0.9697)];
@@ -161,12 +141,12 @@ fn shape(letter: u32) -> Option<usize> {
 /// which background a draw is, and the height of its body on the upright screen at the size
 /// the face buttons' disc is 90 px (its whole draw, glow and all, 32 units high: the disc is 20)
 fn background(seen: &Seen) -> Option<f32> {
-    let inside = |cell: [f32; 4]| cell_holds(cell, seen.uv);
-    if inside(ROUND) {
+    let holds = |cell: [f32; 4]| inside(seen.uv, cell);
+    if holds(ROUND) {
         Some(32.0)
-    } else if inside(SQUARE) {
+    } else if holds(SQUARE) {
         Some(24.0)
-    } else if inside(CROSS) {
+    } else if holds(CROSS) {
         Some(34.0)
     } else {
         None
@@ -177,7 +157,7 @@ fn background(seen: &Seen) -> Option<f32> {
 /// cross it sits)
 fn letter(seen: &Seen, under: &Seen) -> Option<u32> {
     let near = |a: f32, b: f32| (a - b).abs() < 0.004;
-    let holds = |cell: [f32; 4]| cell_holds(cell, seen.uv);
+    let holds = |cell: [f32; 4]| inside(seen.uv, cell);
     let [u, v, ..] = seen.uv;
     if holds(FACES) && near(v, 0.5332) {
         return [(0.8760, A), (0.9072, B), (0.9385, X), (0.9697, Y)].iter().find(|&&(at, _)| near(u, at)).map(|&(_, button)| button);
@@ -218,173 +198,121 @@ fn console_name(button: u32) -> Option<&'static str> {
 
 /// what goes in the icon's place: E for the button E holds (the action, and a grab asking for
 /// it: E answers both), otherwise the key bound to the game's button
-fn parts(meant: Meant, action_got: u32, bound: impl Fn(&str) -> Option<Bind>, name: impl Fn(&str) -> String) -> Option<Vec<Part>> {
+fn sign(meant: Meant, action_got: u32, bound: impl Fn(&str) -> Option<Bind>, name: impl Fn(&str) -> String) -> Option<Sign> {
     if meant.action || meant.button == action_got {
-        return Some(vec![Part::Key("E".into())]);
+        return Some(Sign::Key("E".into()));
     }
     let button = console_name(meant.button)?;
-    Some(vec![match bound(button) {
-        Some(Bind::Mouse(mouse @ (MouseButton::Left | MouseButton::Right))) => Part::Mouse(mouse),
-        Some(_) => Part::Key(name(button)),
+    Some(match bound(button) {
+        Some(Bind::Mouse(mouse @ (MouseButton::Left | MouseButton::Right))) => Sign::Mouse(mouse),
+        Some(_) => Sign::Key(name(button)),
         // nothing on it: the game's own letter
-        None => Part::Key(button.trim_start_matches("D-pad ").chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default()),
-    }])
+        None => Sign::Key(button.trim_start_matches("D-pad ").chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default()),
+    })
 }
 
-/// each frame, first thing: the keys over the game's prompt icons (keyboard), the letters swapped
-/// or drawn as shapes (controller), and what zakuro leaves out of the next picture
-pub(super) fn paint(ctx: &egui::Context, textures: &Textures, scheme: Scheme) {
-    let keyboard = scheme == Scheme::Keyboard;
-    let (icon, action) = (zakuro::frontend_value(SLOT_ICON), zakuro::frontend_value(SLOT_ACTION));
-    let (kind, now) = (zakuro::pad_kind(), Now::read());
-    zakuro::texture_watch::watch(Some(Watched {
-        width: SHEET.0,
-        height: SHEET.1,
-        fingerprint: SHEET.2,
-        cells: vec![ROUND, SQUARE, CROSS, FACES, SHOULDERS, ARROWS],
-        hide: keyboard,
-        hide_also: [A, B, X, Y].into_iter().filter(|&letter| !keyboard && (kind == PadKind::Ps5 || swapped(letter, icon, action, now).is_some())).filter_map(face_cell).collect(),
-    }));
-    let action_got = if action & ICON_SET != 0 { action & 0xFFFF } else { Y };
-    // the picture shown now: its icons were left out, or are there
-    let (seen, _) = zakuro::texture_watch::shown();
-    let canvas = on_picture(ctx);
-    let width = zakuro::top_screen_width();
-    let backgrounds = seen.iter().filter(|seen| background(seen).is_some());
-    for (i, under) in backgrounds.clone().enumerate() {
-        let body = background(under).unwrap_or(32.0);
-        // a background is drawn twice (glow, body): once for both
-        if backgrounds.clone().take(i).any(|other| other.rect == under.rect) {
-            continue;
-        }
-        let inside = |seen: &&Seen| {
-            let [x, y] = [(seen.rect[0] + seen.rect[2]) / 2.0, (seen.rect[1] + seen.rect[3]) / 2.0];
-            x >= under.rect[0] && x <= under.rect[2] && y >= under.rect[1] && y <= under.rect[3]
-        };
-        let Some((glyph, shown)) = seen.iter().filter(|seen| background(seen).is_none()).filter(inside).find_map(|seen| letter(seen, under).map(|shown| (seen, shown))) else { continue };
-        let meant = meant(shown, icon, action);
-        if under.hidden {
-            // the keyboard's key
-            let Some(parts) = parts(meant, action_got, zakuro::console_bind, super::key_name) else { continue };
-            let scale = (under.rect[3] - under.rect[1]) / body;
-            let [x, y] = [(under.rect[0] + under.rect[2]) / 2.0, (under.rect[1] + under.rect[3]) / 2.0];
-            canvas.prompt_key(textures, &parts, x * width / 400.0 * 4.5, y * 4.5, scale, under.alpha.clamp(0.0, 1.0));
-        } else if glyph.hidden {
-            // the controller's letter, from the game's own sheet, or its shape
-            let letter = swapped(shown, icon, action, now).unwrap_or(shown);
-            if let Some(shape) = shape(letter).filter(|_| kind == PadKind::Ps5) {
-                let scale = (under.rect[3] - under.rect[1]) / body;
-                let [x, y] = [(under.rect[0] + under.rect[2]) / 2.0, (under.rect[1] + under.rect[3]) / 2.0];
-                canvas.sign(textures, shape, x * width / 400.0 * 4.5, y * 4.5, SHAPE * scale, rgba(LETTER, glyph.alpha.clamp(0.0, 1.0)));
-                continue;
-            }
-            canvas.sheet_letter(ctx, glyph, letter, width);
-        }
+/// once, with the menus' font: from now on zakuro asks what goes in place of the game's prompt icons
+pub(super) fn start(image: &Image, font: &Font) {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        prompt_sign::set_font(image, font);
+        zakuro::texture_watch::watch(Some(Watched {
+            width: SHEET.0,
+            height: SHEET.1,
+            fingerprint: SHEET.2,
+            cells: vec![ROUND, SQUARE, CROSS, FACES, SHOULDERS, ARROWS],
+            decide,
+        }));
+    });
+}
+
+/// what the game's prompts are to show now
+struct Shows {
+    keyboard: bool,
+    /// the PS5's shapes
+    shapes: bool,
+    icon: u32,
+    action: u32,
+    now: Now,
+}
+
+/// what's put where the game draws a part of an icon, on the thread that draws
+fn decide(seen: &Seen, before: &[Seen], scale: u32) -> Put {
+    let shows = Shows {
+        keyboard: zakuro::input_scheme() == Scheme::Keyboard,
+        shapes: zakuro::pad_kind() == PadKind::Ps5,
+        icon: zakuro::frontend_value(SLOT_ICON),
+        action: zakuro::frontend_value(SLOT_ACTION),
+        now: Now::read(),
+    };
+    match chosen(seen, before, &shows, zakuro::console_bind, super::key_name) {
+        Chosen::Own => Put::Own,
+        Chosen::Nothing => Put::Nothing,
+        Chosen::Letter(cell) => Put::Cell(cell),
+        Chosen::Sign(sign, place) => picture(&sign, place, zakuro::top_screen_width(), scale),
     }
 }
 
-/// 1080p units over the game's picture: its height is 1080, its left edge 0 (the top screen's
-/// shape fitted to the window and centred)
-fn on_picture(ctx: &egui::Context) -> Canvas {
-    let screen = ctx.content_rect();
-    let width = zakuro::top_screen_width();
-    let s = (screen.width() / width).min(screen.height() / 240.0);
-    let origin = Pos2::new(screen.center().x - width * s / 2.0, screen.center().y - 120.0 * s);
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("rem3d menus")));
-    Canvas { painter, origin, k: s / 4.5 }
+/// where a sign goes: the middle, the icon's size against 90 px at 1080p, how much it shows
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    middle: [f32; 2],
+    size: f32,
+    alpha: f32,
 }
 
-impl Canvas {
-    /// a face button letter from the game's HUD sheet, where the game drew another
-    fn sheet_letter(&self, ctx: &egui::Context, glyph: &Seen, letter: u32, width: f32) {
-        let (Some(cell), Some(texture)) = (face_cell(letter), sheet_texture(ctx)) else { return };
-        let to = |x: f32, y: f32| self.pos(x * width / 400.0 * 4.5, y * 4.5);
-        let rect = egui::Rect::from_min_max(to(glyph.rect[0], glyph.rect[1]), to(glyph.rect[2], glyph.rect[3]));
-        // the texture's rows run from the bottom (v 0)
-        let uv = egui::Rect::from_min_max(Pos2::new(cell[0], 1.0 - cell[3]), Pos2::new(cell[2], 1.0 - cell[1]));
-        // the game's letters are white in the sheet, drawn dark on the disc
-        self.painter.image(texture.id(), rect, uv, rgba(LETTER, glyph.alpha.clamp(0.0, 1.0)));
-    }
-
-    /// a prompt's key(s) centred on x, y, at scale times the disc's size, faded to opacity
-    fn prompt_key(&self, textures: &Textures, parts: &[Part], x: f32, y: f32, scale: f32, opacity: f32) {
-        let font = &textures.eng;
-        let height = HEIGHT * scale;
-        let key_width = |name: &str| if name.chars().count() == 1 { height } else { (font.font.width(name) * TEXT_SCALE + 55.0) * scale }.max(height);
-        let plus = font.font.width("+") * PLUS_SCALE * scale;
-        let width_of = |part: &Part| match part {
-            Part::Key(name) => key_width(name),
-            Part::Mouse(_) => 66.0 * scale,
-        };
-        let all: f32 = parts.iter().map(width_of).sum::<f32>() + (parts.len().saturating_sub(1)) as f32 * (24.0 * scale + plus);
-        let (mut left, top) = (x - all / 2.0, y - height / 2.0);
-        for (i, part) in parts.iter().enumerate() {
-            if i > 0 {
-                self.text(font, "+", left + 12.0 * scale + plus / 2.0, top + (height - 16.0 * PLUS_SCALE * scale) / 2.0, PLUS_SCALE * scale, rgba(WHITE, opacity), Align::Center, true, false);
-                left += 24.0 * scale + plus;
-            }
-            match part {
-                Part::Key(name) => self.disc_key(textures, name, left, top, key_width(name), height, scale, opacity),
-                Part::Mouse(mouse) => self.disc_mouse(*mouse, left, top, scale, opacity),
-            }
-            left += width_of(part);
-        }
-    }
-
-    /// a key in the game's disc style
-    #[allow(clippy::too_many_arguments)]
-    fn disc_key(&self, textures: &Textures, name: &str, x: f32, y: f32, w: f32, h: f32, scale: f32, opacity: f32) {
-        let rect = self.rect(x, y, w, h);
-        let radius = CornerRadius::same((22.0 * scale * self.k).round().clamp(0.0, 255.0) as u8);
-        self.painter.add(shadow(5.0 * scale * self.k, 2.0 * scale * self.k, opacity).as_shape(rect, radius));
-        self.painter.rect(rect, radius, rgba(ORANGE, opacity), Stroke::new(5.0 * scale * self.k, rgba(RIM, opacity)), egui::StrokeKind::Inside);
-        let (cx, top, size) = (x + w / 2.0 + 2.0 * scale, y + (h - 16.0 * TEXT_SCALE * scale) / 2.0 + 2.0 * scale, TEXT_SCALE * scale);
-        for (dx, dy) in [(-3.0, 0.0), (3.0, 0.0), (0.0, -3.0), (0.0, 3.0), (-2.0, -2.0), (2.0, -2.0), (-2.0, 2.0), (2.0, 2.0)] {
-            self.text(&textures.eng, name, cx + dx * scale, top + dy * scale, size, rgba(RIM, opacity), Align::Center, false, false);
-        }
-        self.text(&textures.eng, name, cx, top, size, rgba(WHITE, opacity), Align::Center, false, false);
-    }
-
-    /// the mouse in the game's disc style, one button lit (mock 19 frame 2: 44 x 60 drawn 66 x 90)
-    fn disc_mouse(&self, lit: MouseButton, x: f32, y: f32, scale: f32, opacity: f32) {
-        let u = 1.5 * scale;
-        let at = |px: f32, py: f32, pw: f32, ph: f32| self.rect(x + px * u, y + py * u, pw * u, ph * u);
-        let round = |r: f32| (r * u * self.k).round().clamp(0.0, 255.0) as u8;
-        let body = at(3.0, 4.0, 38.0, 52.0);
-        self.painter.add(shadow(3.0 * scale * self.k, 0.0, opacity * 0.85).as_shape(body, CornerRadius::same(round(17.0))));
-        self.painter.rect(body, CornerRadius::same(round(17.0)), rgba(ORANGE, opacity), Stroke::new(3.4 * u * self.k, rgba(RIM, opacity)), egui::StrokeKind::Middle);
-        let white = rgba(WHITE, opacity);
-        match lit {
-            MouseButton::Left => {
-                self.painter.rect_filled(at(4.7, 5.7, 15.8, 16.3), CornerRadius { nw: round(13.3), ..Default::default() }, white);
-            }
-            MouseButton::Right => {
-                self.painter.rect_filled(at(23.5, 5.7, 15.8, 16.3), CornerRadius { ne: round(13.3), ..Default::default() }, white);
-            }
-            _ => {}
-        }
-        let line = Stroke::new(2.8 * u * self.k, rgba(RIM, opacity));
-        self.painter.line_segment([self.pos(x + 3.0 * u, y + 22.0 * u), self.pos(x + 41.0 * u, y + 22.0 * u)], line);
-        self.painter.line_segment([self.pos(x + 22.0 * u, y + 4.0 * u), self.pos(x + 22.0 * u, y + 22.0 * u)], line);
-    }
+#[derive(Clone, Debug, PartialEq)]
+enum Chosen {
+    /// the game's own
+    Own,
+    Nothing,
+    /// another letter of its sheet
+    Letter([f32; 4]),
+    Sign(Sign, Place),
 }
 
-/// the game's HUD sheet as zakuro read it, once per copy it read
-fn sheet_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    static SHEET_TEXTURE: std::sync::Mutex<Option<(usize, egui::TextureHandle)>> = std::sync::Mutex::new(None);
-    let pixels = zakuro::texture_watch::pixels()?;
-    let mut cached = SHEET_TEXTURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let key = std::sync::Arc::as_ptr(&pixels) as usize;
-    if cached.as_ref().is_none_or(|(at, _)| *at != key) {
-        let image = egui::ColorImage::from_rgba_unmultiplied([pixels.width as usize, pixels.height as usize], &pixels.rgba);
-        *cached = Some((key, ctx.load_texture("rem3d prompt sheet", image, egui::TextureOptions::LINEAR)));
+fn chosen(seen: &Seen, before: &[Seen], shows: &Shows, bound: impl Fn(&str) -> Option<Bind>, name: impl Fn(&str) -> String) -> Chosen {
+    if background(seen).is_some() {
+        // the body, the glow, and the body once more after the letter: all or none, also when the
+        // device changes between them
+        let first = before.iter().find(|first| first.rect == seen.rect && background(first).is_some());
+        return if first.map_or(shows.keyboard, |first| first.hidden) { Chosen::Nothing } else { Chosen::Own };
     }
-    cached.as_ref().map(|(_, texture)| texture.clone())
+    let [x, y] = [(seen.rect[0] + seen.rect[2]) / 2.0, (seen.rect[1] + seen.rect[3]) / 2.0];
+    let holds = |under: &&Seen| background(under).is_some() && x >= under.rect[0] && x <= under.rect[2] && y >= under.rect[1] && y <= under.rect[3];
+    let Some(under) = before.iter().rev().find(holds) else { return Chosen::Own };
+    let place = |alpha: f32| Place {
+        middle: [(under.rect[0] + under.rect[2]) / 2.0, (under.rect[1] + under.rect[3]) / 2.0],
+        size: (under.rect[3] - under.rect[1]) / background(under).unwrap_or(32.0),
+        alpha: alpha.clamp(0.0, 1.0),
+    };
+    let shown = letter(seen, under);
+    if under.hidden {
+        // the keyboard's key, in place of the first part of an arrow or a letter
+        let action_got = if shows.action & ICON_SET != 0 { shows.action & 0xFFFF } else { Y };
+        let sign = shown.and_then(|shown| sign(meant(shown, shows.icon, shows.action), action_got, bound, name));
+        return sign.map_or(Chosen::Nothing, |sign| Chosen::Sign(sign, place(under.alpha)));
+    }
+    // the controller's letter
+    let Some(shown) = shown.filter(|&shown| face_cell(shown).is_some()) else { return Chosen::Own };
+    let swapped = swapped(shown, shows.icon, shows.action, shows.now);
+    if shows.shapes {
+        if let Some(shape) = shape(swapped.unwrap_or(shown)) {
+            return Chosen::Sign(Sign::Shape(shape), place(seen.alpha));
+        }
+    }
+    swapped.and_then(face_cell).map_or(Chosen::Own, Chosen::Letter)
 }
 
-/// the dark soft edge round the game's discs
-fn shadow(blur: f32, spread: f32, opacity: f32) -> Shadow {
-    Shadow { offset: [0, 0], blur: blur.round().clamp(0.0, 255.0) as u8, spread: spread.round().clamp(0.0, 255.0) as u8, color: Color32::from_black_alpha((191.0 * opacity) as u8) }
+/// a sign as zakuro puts it, on a top screen `width` wide (the game draws it 400 wide, whatever the
+/// shape) with `scale` pixels to each of the console's
+fn picture(sign: &Sign, place: Place, width: f32, scale: u32) -> Put {
+    // 1080p units to each of the game's, across and down
+    let units = [width / 400.0 * 4.5, 4.5];
+    let Some(drawn) = prompt_sign::drawn(sign, units.map(|unit| scale as f32 / unit)) else { return Put::Own };
+    let half: [f32; 2] = std::array::from_fn(|i| drawn.size[i] * place.size / 2.0 / units[i]);
+    let [x, y] = place.middle;
+    Put::Picture(Picture { width: drawn.width, height: drawn.height, texels: drawn.texels, rect: [x - half[0], y - half[1], x + half[0], y + half[1]], alpha: place.alpha })
 }
 
 #[cfg(test)]
@@ -392,7 +320,7 @@ mod tests {
     use super::*;
 
     fn seen(rect: [f32; 4], uv: [f32; 4]) -> Seen {
-        Seen { rect, uv, alpha: 1.0, hidden: true }
+        Seen { rect, uv, alpha: 1.0, hidden: false }
     }
 
     #[test]
@@ -439,10 +367,10 @@ mod tests {
             _ => "?",
         }
         .to_owned();
-        let key = |name: &str| Some(vec![Part::Key(name.into())]);
+        let key = |name: &str| Some(Sign::Key(name.into()));
         let part = |shown, icon, action| {
             let action_got = if action & SET != 0 { action & 0xFFFF } else { Y };
-            parts(meant(shown, icon, action), action_got, keys, name)
+            sign(meant(shown, icon, action), action_got, keys, name)
         };
         // TYPE A's layout: the action icon shows A, a grab's B its own B
         let action_a = slot(Y, A);
@@ -501,5 +429,68 @@ mod tests {
         // TYPE C's L and R stay the game's own
         assert_eq!(swapped(R, 0, slot(R, R), switch), None);
         assert_eq!(swapped(L, slot(L, L), slot(R, R), xbox), None);
+    }
+
+    fn shows(keyboard: bool, shapes: bool) -> Shows {
+        Shows { keyboard, shapes, icon: 0, action: slot(Y, A), now: Now { letters: pad::prompt_letters(|_| None, true, PadKind::Xbox).0, type_a: true } }
+    }
+
+    /// an icon's draws in turn, the device as it is at each
+    fn icon([first, second, third]: [&Shows; 3], letter: [f32; 4]) -> [Chosen; 3] {
+        let disc = seen([20.0, 200.0, 52.0, 232.0], [0.7275, 0.5957, 0.7881, 0.7168]);
+        let glow = seen(disc.rect, [0.7900, 0.5957, 0.8506, 0.7168]);
+        let draws = [(disc, first), (glow, second), (seen([28.0, 206.0, 44.0, 226.0], letter), third), (disc, third)];
+        let mut before = Vec::new();
+        let puts = draws.map(|(draw, shows)| {
+            let put = chosen(&draw, &before, shows, |_| None, |name| name.to_owned());
+            before.push(Seen { hidden: put != Chosen::Own, ..draw });
+            put
+        });
+        let [first, second, letter, last] = puts;
+        assert_eq!(first, last);
+        [first, second, letter]
+    }
+
+    #[test]
+    fn a_key_or_a_letter_never_both_nor_neither() {
+        let (keys, pad, ps5) = (shows(true, false), shows(false, false), shows(false, true));
+        let y = face_cell(Y).unwrap();
+        let place = Place { middle: [36.0, 216.0], size: 1.0, alpha: 1.0 };
+        let key = Chosen::Sign(Sign::Key("E".into()), place);
+        let letter = Chosen::Letter(face_cell(A).unwrap());
+        assert_eq!(icon([&keys, &keys, &keys], y), [Chosen::Nothing, Chosen::Nothing, key.clone()]);
+        assert_eq!(icon([&pad, &pad, &pad], y), [Chosen::Own, Chosen::Own, letter.clone()]);
+        assert_eq!(icon([&ps5, &ps5, &ps5], y), [Chosen::Own, Chosen::Own, Chosen::Sign(Sign::Shape(0), place)]);
+        // the letter that's right already is the game's
+        assert_eq!(icon([&pad, &pad, &pad], face_cell(A).unwrap())[2], Chosen::Own);
+        // the device changes in the middle of an icon: as its first draw had it
+        for devices in [[&keys, &pad, &pad], [&keys, &keys, &pad]] {
+            assert_eq!(icon(devices, y), [Chosen::Nothing, Chosen::Nothing, key.clone()]);
+        }
+        for devices in [[&pad, &keys, &keys], [&pad, &pad, &keys]] {
+            assert_eq!(icon(devices, y), [Chosen::Own, Chosen::Own, letter.clone()]);
+        }
+    }
+
+    #[test]
+    fn a_letter_with_no_disc_stays_the_games() {
+        assert_eq!(chosen(&seen([0.0, 0.0, 16.0, 20.0], face_cell(Y).unwrap()), &[], &shows(true, false), |_| None, |name| name.to_owned()), Chosen::Own);
+    }
+
+    #[test]
+    fn a_sign_keeps_its_shape_on_a_wide_screen() {
+        let place = Place { middle: [100.0, 200.0], size: 1.0, alpha: 0.5 };
+        for width in [400.0, 384.0, 1280.0 / 3.0, 560.0] {
+            for scale in [1, 4, 8] {
+                let Put::Picture(picture) = picture(&Sign::Shape(0), place, width, scale) else { panic!("no picture") };
+                let [left, top, right, bottom] = picture.rect;
+                let (across, down) = ((right - left) * width / 400.0, bottom - top);
+                assert!((across - down).abs() < 0.01, "{across} x {down} on {width}");
+                assert!(((left + right) / 2.0 - 100.0).abs() < 0.01 && picture.alpha == 0.5);
+                assert_eq!(picture.texels.len(), (picture.width * picture.height) as usize);
+                // sharp: more than a texel to each pixel
+                assert!((1.3..2.1).contains(&(picture.height as f32 / (down * scale as f32))));
+            }
+        }
     }
 }

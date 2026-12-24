@@ -992,6 +992,8 @@ change; the prompts are "the on-screen hints" of rule 14 and now match it. Nothi
 - **L+R:** no prompt using it was found, so it is left as the game draws it.
 - **Keyboard:** the game's icon is hidden at the GPU and our key is drawn in its place. The icon's three pieces (glow, disc,
   letter) come from its 512x256 HUD sheet; zakuro patch 0023 is the texture watch.
+  Since 2026-12-24 the key (and the pad's swapped letter and shapes) is drawn in the game's own picture, in the icon's place in
+  its drawing order: text boxes, the pause and fades cover it as they do the game's icon.
 - **Untested so far:** a real pickup, time-bonus or jump-down prompt (only seen in the log); TYPE C on a real grab (tested
   only with the letter forced).
 

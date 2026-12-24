@@ -37,6 +37,7 @@ mod hub;
 mod options;
 mod pad_art;
 mod prompt_keys;
+mod prompt_sign;
 mod recomp;
 mod screens;
 mod wheel;
@@ -321,6 +322,7 @@ pub struct TitleMenu {
 
 impl TitleMenu {
     pub fn new(mut assets: Assets) -> TitleMenu {
+        prompt_keys::start(&assets.eng.0, &assets.eng.1);
         let options = assets.options.take().expect("load() reads the options' files");
         TitleMenu {
             options: options::OptionsMenu::new(options),
@@ -395,7 +397,6 @@ impl TitleMenu {
                 self.last_used.key();
             }
         }
-        prompt_keys::paint(ctx, Self::textures(&mut self.textures, &self.assets, ctx), scheme);
         self.paint_menus(ctx, now, if self.helped || self.covered { Mouse { at: None, ..Mouse::default() } } else { mouse });
         let textures = Self::textures(&mut self.textures, &self.assets, ctx);
         self.hub.inventory_paint(&Canvas::new(ctx), textures, now);

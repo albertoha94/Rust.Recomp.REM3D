@@ -697,6 +697,23 @@ per mock 1; the game's own logic still runs them.
   4-1 to 4-5, 5-1 to 5-4 and LV.EX, "Continue?" on the others; medal notices are what holds OK back; the first clear of 5-5 runs the
   credits and saves only at their end.
 - The skill name "Thunderbolt" was a little wider than its room in CHARACTER SELECT: a word too long is drawn smaller (`skill_lines`, `person.rs`).
+- The prompts' signs are in the game's picture (2026-12-24, the user's video: "The E key goes through all the boxes and i think even
+  the pause dialog."; in 0.2.0 too). The key, the controller's swapped letter and the PS5's shapes were painted over the finished
+  picture, so the instructor's text box, the pause and the fades covered the prompt's text but never our sign.
+  - zakuro's texture_watch now asks the front end at each draw of the icon what goes there (`Decide` -> `Put`: the game's own, nothing,
+    another cell of the sheet, a picture). A picture is drawn right there, in that draw's place in the order, with its blending, depth
+    and scissor (`raster.rs` watched_draw, picture_quad, picture_registers), on the graphics card and in software. hide, hide_also,
+    shown and pixels are gone.
+  - `prompt_keys.rs` chooses (`chosen`): nothing for the disc and a key at the letter, another letter's cell, or a shape. An icon keeps
+    what its first draw got, so a device change can't show both or neither. The game draws disc, glow, letter, disc again.
+    `prompt_sign.rs` draws the key, the mouse and the shapes on the CPU at the picture's resolution, once per size (4 ms for "E" at 5x).
+  - The signs are now as sharp as the game's picture: at 1x as coarse as its letters. The swapped letter uses the upscaled sheet.
+  - The other things of ours over the picture are meant to be on top (grid, help, wheel, loading, the notice); the wheel goes on pause.
+  - Checked hidden, old build against new, at a "Pick Up" with the box over it and with the pause: keyboard, Xbox, PS5, Switch, Deck,
+    TYPE A and C, 1x to 8x, 16:9, 16:10, 21:9, original and upscaled, both renderers, 60 and 30; grabs, Jump Down, Resuscitate, about 50
+    device changes picture by picture. Not checked: the time bonus's panel (the same panel as "Pick Up").
+  - For tests: the instructor says any line through the mission script's handler 0x4A5238 (r1: +4 = 3, +0x14 the message number, 643 =
+    "Use your environment..."; r0: +0xC = *0x81713C).
 - OPTIONS froze the title (2026-12-24, the user; the game's own fault, in 0.2.0 too, w/ its own menus as well): pressed while the
   title still fades in after the hub, for about 1.5 s, it never opened, and the title took no press any more, its music on.
   - aMerceTitle::vf8 (0x4DC098, state +0x4C) opens the options on seeing the title's animation 0x24, one frame long, and looks only
@@ -831,15 +848,15 @@ per mock 1; the game's own logic still runs them.
   (texture_watch) shades those draws on the CPU for where they go and leaves them out while the
   keyboard was used last; menus/prompt_keys.rs draws a key in the game's disc style in their place,
   at their size (the disc is 20 of the body's 32 units: 90 px at 1080p), only over a picture whose
-  icon was left out, so a device change never shows both or neither. keyboard.c slot 93: the letter
+  icon was left out, so a device change never shows both or neither (since 2026-12-24 the key is in
+  the game's own picture instead, see "The prompts' signs are in the game's picture"). keyboard.c slot 93: the letter
   prompt's icon asked last (the game's button, the one shown >> 4 << 16, bit 31 set), cleared 30
   frames after the prompt stops waiting; slot 94: the plain action's, never written over the grab's
   (one slot for both made a grab's R turn into Q when the action icon asked in between). E holds the
   action button (Y; R in TYPE C) and answers a grab asking for it too, so those show E.
 - The item panel (uGUI_CockpitItemWin, bottom left: "Herb (Green) / Y Pick Up", the time bonus)
   draws a fixed Y from the same sheet and never asks the getter: on the keyboard it shows E, on the
-  controller zakuro leaves just that letter out (hide_also) and the launcher draws the action's
-  letter (A in TYPE A) from the sheet's own texels (texture_watch::pixels), dark like the game's.
+  controller the action's letter (A in TYPE A) comes from the same sheet in its place.
   A Y claimed by a letter prompt's icon stays. Found with a temporary test hook that moved the
   player onto a herb plant (items: vtables holding uItem::vf9 0x406F4C / 0x562F24, position +0x40;
   hourglasses 0x892A8C need breaking first).
