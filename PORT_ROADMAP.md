@@ -693,6 +693,7 @@ per mock 1; the game's own logic still runs them.
   - Checked by the frames counted (REM3D_FPS_LOG): 30 and 60 from the saved setting, `--frame-rate` and REM3D_60FPS, dev build
     and DLL, from a cold start (a saved state holds the rate). The other three off, each in a mission.
   - A new option for an override has to go through a FrontendOption or `zakuro::set_env`, never `std::env::set_var`.
+- The skill name "Thunderbolt" was a little wider than its room in CHARACTER SELECT: a word too long is drawn smaller (`skill_lines`, `person.rs`).
 - Inventory grid on Tab and the mission's "F1 Help" prompt (2026-12-20, mocks 12 v2 and 11,
   keyboard and mouse only; docs/DESIGN-CONTROLS.md has the rules). `overrides/inventory.c` hands
   the player's cBioItemPack (uPlayer +0xDDC: slots 0-2 weapons, 3 herb, 4-5 grenades, counts at

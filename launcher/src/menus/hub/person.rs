@@ -907,10 +907,11 @@ impl Person {
                 let [x, y, size] = between(scene.foot_skill(i), places.slotted(i));
                 canvas.skill(&lists.skills, *skill, [x, y], size);
                 let Some(skill) = skill else { continue };
-                let lines = wrap(&self.texts.skill_name(skill.id), SKILL_NAME_W, |text| textures.eng.font.width(text) * 2.0);
-                let top = y + (size - lines.len() as f32 * 35.0) / 2.0;
+                let (lines, scale) = skill_lines(&self.texts.skill_name(skill.id), |text| textures.eng.font.width(text));
+                let step = 17.5 * scale;
+                let top = y + (size - lines.len() as f32 * step) / 2.0;
                 for (j, line) in lines.iter().enumerate() {
-                    late.say(&textures.eng, line, x + size + 12.0, top + j as f32 * 35.0, 2.0, white);
+                    late.say(&textures.eng, line, x + size + 12.0, top + j as f32 * step, scale, white);
                 }
             }
         }
@@ -1046,6 +1047,14 @@ impl Person {
 
 /// the room for a skill's name beside it, and for the profile
 const SKILL_NAME_W: f32 = 174.0;
+
+/// a skill's name beside its picture: its lines, and their scale, smaller when one of its words is
+/// wider than the room ("Thunderbolt")
+fn skill_lines(name: &str, width: impl Fn(&str) -> f32) -> (Vec<String>, f32) {
+    let widest = name.split_whitespace().map(&width).fold(0.0, f32::max);
+    let scale = if widest * 2.0 > SKILL_NAME_W { SKILL_NAME_W / widest } else { 2.0 };
+    (wrap(name, SKILL_NAME_W, |text| width(text) * scale), scale)
+}
 const PROFILE_W: f32 = 820.0;
 
 /// the next of a kind of layer, or the only one at once
@@ -1237,8 +1246,9 @@ mod tests {
                 let [large, small] = heading_fit(name, says);
                 assert!(name * large + says * small + 24.0 <= DETAILS_W, "{}", texts.skill_name(id));
             }
-            let lines = wrap(&texts.skill_name(id), SKILL_NAME_W, |text| eng(text) * 2.0);
-            assert!(lines.len() <= 3 && lines.iter().all(|line| eng(line) * 2.0 <= SKILL_NAME_W), "{lines:?}");
+            let (lines, scale) = skill_lines(&texts.skill_name(id), eng);
+            assert!(lines.len() <= 3 && lines.iter().all(|line| eng(line) * scale <= SKILL_NAME_W), "{lines:?}");
+            assert!((1.5..=2.0).contains(&scale), "{lines:?} at {scale}");
         }
     }
 }
