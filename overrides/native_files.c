@@ -25,6 +25,11 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <sys/stat.h>
+#include <sys/types.h>
+#define _fseeki64(f, at, from) fseeko(f, (off_t)(at), from)
+#define _ftelli64(f) ftello(f)
 #endif
 
 #include "overrides.h"
@@ -61,9 +66,8 @@ static int is_dir(const char *path) {
     DWORD a = GetFileAttributesA(path);
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 #else
-    FILE *f = fopen(path, "rb");
-    if (f) fclose(f);
-    return f != NULL;
+    struct stat s;
+    return !stat(path, &s) && S_ISDIR(s.st_mode);
 #endif
 }
 
@@ -109,7 +113,9 @@ static int host_path(Context *ctx, uint32_t path, char *out, size_t cap) {
     if (strncmp(guest, "rom:/", 5) != 0) return 0;
     int len = snprintf(out, cap, "%s%s", root, guest + 4);
     if (len < 0 || (size_t)len >= cap) return 0;
+#ifdef _WIN32
     for (char *p = out; *p; p++) if (*p == '/') *p = '\\';
+#endif
     return 1;
 }
 

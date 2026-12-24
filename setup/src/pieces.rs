@@ -18,7 +18,18 @@ pub const CODE_SHA256: &str = "374f6878d5c032c9a40be8cd9d138aab4c47a5a70f5202c0e
 pub const ROMFS_MADE: [&str; 2] = ["rem3d-romfs 1", "rem3d-setup 0.1.0"];
 const CODE_MADE: &str = "rem3d-code 1";
 /// package.ps1's list of the release: its version, its compiler's hash and its overrides
-const PIECES: &str = r"link\pieces.txt";
+const PIECES: &str = if cfg!(windows) { r"link\pieces.txt" } else { "link/pieces.txt" };
+/// the functions the program exports to the game's code: the import library made of them, or the
+/// list of them where a library needs none
+const EXPORTS: &str = if cfg!(windows) { r"link\librem3d.a" } else { "link/exports.txt" };
+/// the game's code in game\, a library the program loads
+pub const LIBRARY: &str = if cfg!(windows) {
+    "rem3d_game.dll"
+} else if cfg!(target_os = "macos") {
+    "librem3d_game.dylib"
+} else {
+    "librem3d_game.so"
+};
 
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -63,9 +74,9 @@ pub fn read(root: &Path) -> Result<Pieces, String> {
     for name in &overrides {
         let file = root.join("overrides").join(name);
         part(&mut hash, name.as_bytes());
-        part(&mut hash, &std::fs::read(&file).map_err(|e| format!("overrides\\{name} can't be read ({e}). {again}"))?);
+        part(&mut hash, &std::fs::read(&file).map_err(|e| format!("{} can't be read ({e}). {again}", Path::new("overrides").join(name).display()))?);
     }
-    part(&mut hash, &std::fs::read(root.join(r"link\librem3d.a")).map_err(|e| format!("link\\librem3d.a can't be read ({e}). {again}"))?);
+    part(&mut hash, &std::fs::read(root.join(EXPORTS)).map_err(|e| format!("{EXPORTS} can't be read ({e}). {again}"))?);
     Ok(Pieces { overrides, id: hex(&hash.finalize()) })
 }
 
@@ -78,10 +89,10 @@ pub fn code_marker(id: &str, dll: &[u8]) -> String {
     format!("{CODE_MADE}\nid {id}\nsize {}\nsha256 {}\n", dll.len(), hex(&Sha256::digest(dll)))
 }
 
-/// is game\rem3d_game.dll the code the release needs; whole also reads all of it, to find damage
+/// is game\'s LIBRARY the code the release needs; whole also reads all of it, to find damage
 pub fn code_made(out: &Path, id: &str, whole: bool) -> bool {
     let Ok(marker) = std::fs::read_to_string(out.join("code.version")) else { return false };
-    let dll = out.join("rem3d_game.dll");
+    let dll = out.join(LIBRARY);
     if whole {
         return std::fs::read(&dll).is_ok_and(|dll| marker == code_marker(id, &dll));
     }

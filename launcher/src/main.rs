@@ -2,8 +2,9 @@
 //! patches to it (overrides/), and zakuro underneath for graphics, sound and the console's
 //! services, shown as the game itself.
 //!
-//! - Settings and saves live in %APPDATA%\REM3D (the first run copies zakuro's saves over), or in
-//!   the folder `--data <dir>` names (zakuro's own option; RecompLauncher passes its data folder).
+//! - Settings and saves live in %APPDATA%\REM3D (places.rs has the other systems'; the first run
+//!   copies zakuro's saves over), or in the folder `--data <dir>` names (zakuro's own option;
+//!   RecompLauncher passes its data folder).
 //! - The game is found by itself: the path given on the command line, the one remembered from
 //!   last time, a .cci/.3ds beside the program or in a File folder above it, or one picked once.
 //! - Its own options (widescreen, HUD) come first in the settings, Esc opens the menu.
@@ -12,7 +13,8 @@
 //!   fullscreen|windowed`, `--resolution auto|1-8`, `--frame-rate 30|60` and `--volume 0-100` set
 //!   them for one run.
 //! - The release (feature `dll`) holds nothing of the game: it loads the code from
-//!   game\rem3d_game.dll beside it, which rem3d-setup.exe (setup/) compiles on the player's PC.
+//!   game\rem3d_game.dll beside it (places.rs, library.rs: other systems), which rem3d-setup.exe
+//!   (setup/) compiles on the player's PC.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -21,7 +23,10 @@ mod graphics;
 mod menus;
 mod focus;
 mod labels;
+#[cfg(feature = "dll")]
+mod library;
 mod pad;
+mod places;
 mod recomp;
 
 #[cfg(not(feature = "dll"))]
@@ -151,7 +156,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let folder = app_folder();
+    let folder = places::start(cli_value("--data"));
     if let Some(folder) = &folder {
         bring_zakuro_saves(folder);
     }
@@ -175,6 +180,11 @@ fn main() {
         return;
     }
 
+    // the overrides look for the data files beside the program only (overrides/native_files.c)
+    #[cfg(not(windows))]
+    if let Some(romfs) = assets::romfs() {
+        std::env::set_var("REM3D_ROMFS", romfs);
+    }
     // before our menus read their pictures
     let textures = graphics::start(folder.as_deref(), asked);
     let own_menus = std::env::var_os("REM3D_OWN_MENUS").is_none_or(|value| value != "0");
@@ -292,8 +302,7 @@ fn main() {
 /// the player's copy (game\icon.rgba)
 fn window_icon() -> Option<(Vec<u8>, u32, u32)> {
     let icon = if ICON.is_empty() {
-        let exe = std::env::current_exe().ok()?;
-        std::fs::read(exe.parent()?.join("game").join("icon.rgba")).ok()?
+        places::made().iter().find_map(|dir| std::fs::read(dir.join("icon.rgba")).ok())?
     } else {
         ICON.to_vec()
     };
@@ -310,17 +319,9 @@ mod pieces;
 #[cfg(feature = "dll")]
 mod release {
     use std::ffi::c_void;
-    use std::os::windows::ffi::OsStrExt;
     use std::path::PathBuf;
 
-    use super::{pieces, NAME, TITLE_ID};
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn LoadLibraryW(name: *const u16) -> *mut c_void;
-        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *const c_void;
-        fn GetLastError() -> u32;
-    }
+    use super::{library::Library, pieces, places, NAME, TITLE_ID};
 
     fn root_dir() -> Option<PathBuf> {
         Some(std::env::current_exe().ok()?.parent()?.to_path_buf())
@@ -331,30 +332,21 @@ mod release {
     pub fn load() -> Result<zakuro::Linked, String> {
         let root = root_dir().ok_or("this program's folder is unknown")?;
         let needs = pieces::read(&root)?;
-        let dir = root.join("game");
-        let dll = dir.join("rem3d_game.dll");
+        let made = places::made();
         // the setup writes setup.version last
+        let dir = made.iter().find(|dir| dir.join("setup.version").is_file()).or(made.first()).ok_or("this program's folder is unknown")?;
+        let dll = dir.join(pieces::LIBRARY);
         if !dll.is_file() || !dir.join("setup.version").is_file() {
             return Err(format!("{NAME} isn't set up yet, or its setup didn't finish."));
         }
-        if !pieces::romfs_made(&dir) || !pieces::code_made(&dir, &needs.id, false) {
+        if !pieces::romfs_made(dir) || !pieces::code_made(dir, &needs.id, false) {
             return Err("This version of the port needs the setup to run again. It makes only what changed.".to_owned());
         }
-        let wide: Vec<u16> = dll.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: a DLL rem3d-setup compiled from 3dsrecomp's C and overrides\, kept loaded for good
         unsafe {
-            let module = LoadLibraryW(wide.as_ptr());
-            if module.is_null() {
-                return Err(format!("{} couldn't be loaded (error {}); setting the game up again may fix it.", dll.display(), GetLastError()));
-            }
+            let code = Library::open(&dll).map_err(|why| format!("{} couldn't be loaded ({why}); setting the game up again may fix it.", dll.display()))?;
             let symbol = |name: &str| -> Result<*const c_void, String> {
-                let name = format!("{name}\0");
-                let at = GetProcAddress(module, name.as_ptr());
-                if at.is_null() {
-                    Err(format!("{} has no {}; set the game up again.", dll.display(), name.trim_end_matches('\0')))
-                } else {
-                    Ok(at)
-                }
+                code.find(name).ok_or_else(|| format!("{} has no {name}; set the game up again.", dll.display()))
             };
             let number = |name: &str| symbol(name).map(|at| *(at as *const u32));
             Ok(zakuro::Linked::new(
@@ -377,6 +369,18 @@ mod release {
             eprintln!("[rem3d] {why}");
             std::process::exit(1);
         }
+        // the script that starts the packages of the other systems asks, and runs the setup
+        #[cfg(not(windows))]
+        {
+            eprintln!("[rem3d] {why}");
+            std::process::exit(1);
+        }
+        #[cfg(windows)]
+        ask(why);
+    }
+
+    #[cfg(windows)]
+    fn ask(why: &str) {
         let setup = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("rem3d-setup.exe")));
         let text = format!(
             "{why}\n\nThe setup recompiles the game on this PC from your own copy of it (a decrypted .cci or .3ds of RE: The Mercenaries 3D, USA, Rev 1). The first time it takes about 10 minutes, after an update usually about a minute.\n\nRun the setup now?"
@@ -440,23 +444,10 @@ fn rom_on_command_line() -> bool {
     false
 }
 
-/// %APPDATA%\REM3D, or the folder `--data` names (where zakuro then keeps the saves too)
-fn app_folder() -> Option<PathBuf> {
-    if let Some(dir) = cli_value("--data").filter(|dir| !dir.is_empty()) {
-        let folder = PathBuf::from(dir);
-        std::fs::create_dir_all(&folder).ok()?;
-        return Some(folder);
-    }
-    let base = std::env::var_os("APPDATA").filter(|value| !value.is_empty()).map(PathBuf::from)?;
-    let folder = base.join("REM3D");
-    std::fs::create_dir_all(&folder).ok()?;
-    Some(folder)
-}
-
 /// saves made while playing through zakuro itself, copied the first time, the old ones left as they are
 fn bring_zakuro_saves(folder: &Path) {
     let ours = folder.join("user");
-    let Some(theirs) = std::env::var_os("APPDATA").map(|base| PathBuf::from(base).join("zakuro").join("user")) else { return };
+    let Some(theirs) = zakuro::data_home().map(|home| home.join("zakuro").join("user")) else { return };
     if ours.exists() || !theirs.is_dir() {
         return;
     }
@@ -498,6 +489,7 @@ fn find_game(folder: Option<&Path>) -> Option<PathBuf> {
         places.push(dir.join("File"));
         places.push(dir.join("game"));
     }
+    places.extend(places::made());
     let found = places.iter().find_map(|dir| game_in(dir)).or_else(|| {
         rfd::FileDialog::new()
             .set_title("Where is RE: The Mercenaries 3D?")

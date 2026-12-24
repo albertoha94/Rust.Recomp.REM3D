@@ -852,6 +852,26 @@ per mock 1; the game's own logic still runs them.
 
 ## Releases
 
+- **Mac and Linux / Steam Deck: what every system shares (2026-12-23, for the next release).** Not a package yet: the setup is
+  still Windows only.
+  - The Mac's graphics work (M1 Air, macOS, zakuro on MoltenVK 1.4.2; hidden runs of the dev build): title, hub and six missions look
+    as on Windows. Speed: mission 1 47 fps at 3x and 29 at 4x; stage 10 60 at 2x and 40 at 3x. Auto picked 8x for the 1600 pixel
+    screen, 5 to 7 fps, so **Auto stops at 2x on an Apple GPU** (`auto_resolution`, zakuro); 3x to 8x can still be chosen.
+    zakuro's GPU tests there: 192 pass, 6 fail (not looked into).
+  - Overrides: clocks in milliseconds everywhere (`widescreen.c` counted whole seconds off Windows), `native_files.c` with POSIX
+    calls and `/` kept, `type_c.c` without windows.h. The three give the same machine code as before on Windows.
+  - Folders (`launcher/src/places.rs`): settings and saves in %APPDATA%\REM3D, ~/Library/Application Support/REM3D or
+    $XDG_DATA_HOME/REM3D (~/.local/share), or where `--data` says. Off Windows an app or AppImage can't be written to, so the setup's
+    `game/` is looked for beside the program, then in that folder; the launcher hands the overrides its romfs (REM3D_ROMFS).
+  - The game's code (`library.rs`): `rem3d_game.dll`, `librem3d_game.dylib` or `librem3d_game.so`; dlopen finds every function at once, so a
+    missing one is told at the start. `launcher/build.rs` exports zakuro's functions on each system. There is no import library
+    there: the code's id reads `link/exports.txt`, their list, which the packages have to bring. Without a set-up game it says why and
+    ends with 1: the packages' start script is to ask and run the setup.
+  - Hidden runs on a Mac take no focus and have no Dock icon (zakuro).
+  - Checked in WSL: launcher with `dll` builds; it loaded a library of all the overrides (the game's functions made up) from a folder
+    with a space, from `--data` and from XDG_DATA_HOME, and refused one that calls a function it lacks. The Mac's export options only
+    with LLVM's linker. Not run on a Mac or a Deck since these changes.
+  - Next: the setup on both systems (`setup/src/code.rs`: names in `__asm__` need a leading `_` on the Mac), then the packages.
 - **Controllers: PS5, Switch and Steam Deck (2026-12-23, for the next release).** Spec `docs/DESIGN-CONTROLLERS.md`, mock 20.
   - zakuro reads the controllers with SDL3 (`sdl3-sys`, built from source by CMake, controllers only: winit keeps the window,
     the keys and the mouse). `ZAKURO_PADS=gilrs` is the old reader; one reader at a time, never both.

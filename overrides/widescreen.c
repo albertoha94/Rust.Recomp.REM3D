@@ -164,7 +164,11 @@ static void log_layers(void) {
 static uint64_t now_ms(void) { return GetTickCount64(); }
 #else
 #include <time.h>
-static uint64_t now_ms(void) { return (uint64_t)time(NULL) * 1000; }
+static uint64_t now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
+}
 #endif
 
 /* an object of the current layer is about to be drawn: note where */

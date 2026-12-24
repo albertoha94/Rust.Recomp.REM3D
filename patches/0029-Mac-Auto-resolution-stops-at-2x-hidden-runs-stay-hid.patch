@@ -1,0 +1,113 @@
+From 9d5d09695291381fac625dd858aca6f756bc00c9 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Thu, 24 Dec 2026 16:39:20 -0600
+Subject: [PATCH 29/30] Mac: Auto resolution stops at 2x, hidden runs stay
+ hidden
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/zakuro/src/lib.rs      | 39 +++++++++++++++++++++++++++++------
+ crates/zakuro/src/settings.rs |  9 +++++++-
+ 2 files changed, 41 insertions(+), 7 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 3d76b80..2adc202 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -432,7 +432,15 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+     };
+     app.apply_volume();
+ 
+-    let event_loop = EventLoop::new().expect("create an event loop");
++    #[allow(unused_mut)]
++    let mut builder = EventLoop::builder();
++    // a background run on a Mac has no Dock icon and never comes in front of what the user does
++    #[cfg(target_os = "macos")]
++    if frontend().is_some_and(|frontend| frontend.background) {
++        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
++        builder.with_activation_policy(ActivationPolicy::Accessory).with_activate_ignoring_other_apps(false);
++    }
++    let event_loop = builder.build().expect("create an event loop");
+     event_loop.set_control_flow(ControlFlow::Poll);
+     if let Err(error) = event_loop.run_app(&mut app) {
+         eprintln!("zakuro: {error}");
+@@ -457,15 +465,20 @@ fn show_folder(folder: &Path) {
+ 
+ /// the system's place for a program's data
+ fn default_data_dir() -> Option<PathBuf> {
++    data_home().map(|dir| dir.join("zakuro"))
++}
++
++/// the system's place for programs' data, in which each has a folder of its own: %APPDATA%,
++/// ~/Library/Application Support, or $XDG_DATA_HOME (~/.local/share when it isn't set)
++pub fn data_home() -> Option<PathBuf> {
+     let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+-    let dir = if cfg!(windows) {
++    if cfg!(windows) {
+         var("APPDATA")
+     } else if cfg!(target_os = "macos") {
+         var("HOME").map(|home| home.join("Library/Application Support"))
+     } else {
+         var("XDG_DATA_HOME").or_else(|| var("HOME").map(|home| home.join(".local/share")))
+-    };
+-    dir.map(|dir| dir.join("zakuro"))
++    }
+ }
+ 
+ /// how long ago a state was saved, like a person would say it
+@@ -828,6 +841,11 @@ impl ApplicationHandler for App {
+                 use winit::platform::windows::WindowAttributesExtWindows;
+                 attributes = attributes.with_skip_taskbar(true);
+             }
++            // AppKit moves a window with a title bar back onto a screen
++            #[cfg(target_os = "macos")]
++            {
++                attributes = attributes.with_decorations(false);
++            }
+         }
+         let renderer = self.options.renderer.unwrap_or(match self.settings.renderer {
+             Renderer::Vulkan => RendererKind::Vulkan,
+@@ -3105,9 +3123,18 @@ pub fn change_setting(change: Change) {
+ }
+ 
+ /// the resolution Auto picks for a screen this many pixels high: the console's 240 lines
+-/// scaled to at least its height, at most 8 times
++/// scaled to at least its height, at most AUTO_MOST times
+ pub fn auto_resolution(height: u32) -> u32 {
+-    height.div_ceil(240).clamp(1, 8)
++    fitting_resolution(height, AUTO_MOST)
++}
++
++/// how high Auto goes. An Apple GPU (every arm64 Mac's) holds RE: The Mercenaries 3D's 60 fps at 2x
++/// only: an M1 fell to 40 at 3x and 5 to 7 at the 8x its screen's height asks for (2026-12-23). A
++/// player can still choose more
++const AUTO_MOST: u32 = if cfg!(all(target_os = "macos", target_arch = "aarch64")) { 2 } else { 8 };
++
++pub(crate) fn fitting_resolution(height: u32, most: u32) -> u32 {
++    height.div_ceil(240).clamp(1, most)
+ }
+ 
+ /// quits as zakuro's own Quit does, at the next frame
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 130f09d..e2f3f9c 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -978,7 +978,14 @@ mod tests {
+         let mut chosen = Settings { resolution: 5, ..Settings::default() };
+         assert!(chosen.apply_resolution_update("auto", 3));
+         assert_eq!(chosen.resolution, 5);
+-        assert_eq!([480, 720, 1080, 1200, 1440, 2160, 4320].map(crate::auto_resolution), [2, 3, 5, 5, 6, 8, 8]);
++        assert_eq!([480, 720, 1080, 1200, 1440, 2160, 4320].map(|height| crate::fitting_resolution(height, 8)), [2, 3, 5, 5, 6, 8, 8]);
++    }
++
++    #[test]
++    fn auto_stops_at_2x_on_an_apple_gpu_only() {
++        assert_eq!([200, 480, 1600, 2160].map(|height| crate::fitting_resolution(height, 2)), [1, 2, 2, 2]);
++        let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
++        assert_eq!(crate::auto_resolution(1600), if apple { 2 } else { 7 });
+     }
+ 
+     #[test]
+-- 
+2.35.1.windows.2
+

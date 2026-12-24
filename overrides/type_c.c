@@ -18,12 +18,23 @@
  * REM3D_WEAPON_LOG=<file> logs, in any type, each change of the weapon held,
  * the health and the type, and each press of these controls.
  */
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+static uint64_t now_ms(void) { return GetTickCount64(); }
+#else
+#include <time.h>
+static uint64_t now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
+}
+#endif
 
 #include "overrides.h"
 
@@ -71,7 +82,7 @@ void type_c_frame(Context *ctx, int in_play) {
     int on = in_play && pad && type == TYPE_C;
     pressed = zakuro_extras(on);
     if (pressed & (WEAPON_PREVIOUS | WEAPON_NEXT)) weapon = pressed & WEAPON_NEXT ? WEAPON_NEXT : WEAPON_PREVIOUS;
-    else if (!on || GetTickCount64() - change_ms > CHANGE_MS) weapon = 0;
+    else if (!on || now_ms() - change_ms > CHANGE_MS) weapon = 0;
     game_frame++;
     if (!in_play) log_player = 0; /* it may go */
     log_weapon(ctx, type);
@@ -83,7 +94,7 @@ static int asks(Context *ctx, uint32_t which) {
     if (!((weapon | (pressed & USE_HERB)) & which) || ctx->r[1] || !mem_read8(ctx, pad + 0x2A8) || mem_read8(ctx, pad + 0x145) != TYPE_C) return 0;
     if (which != USE_HERB) {
         weapon = 0;
-        change_ms = GetTickCount64();
+        change_ms = now_ms();
     }
     return 1;
 }

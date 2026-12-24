@@ -11,7 +11,7 @@ fn main() {
     let dll = var("CARGO_FEATURE_DLL").is_ok();
     if dll {
         // game\rem3d_game.dll links against rem3d.exe's exports (an import library tools\package.ps1
-        // makes from them): every #[no_mangle] function of zakuro's
+        // makes from them), on other systems against nothing, its calls found when it's loaded: every #[no_mangle] function of zakuro's
         let src = format!("{dir}/../zakuro/crates/zakuro/src");
         println!("cargo:rerun-if-changed={src}");
         let mut names = Vec::new();
@@ -31,9 +31,17 @@ fn main() {
         }
         names.sort();
         assert!(!names.is_empty(), "no #[no_mangle] functions found in {src}");
-        assert!(env == "msvc", "the release (feature dll) is built for the MSVC target only");
+        // -u takes each out of zakuro's library too, where nothing of the program itself calls it
+        let os = var("CARGO_CFG_TARGET_OS").unwrap_or_default();
         for name in &names {
-            println!("cargo:rustc-link-arg-bins=/EXPORT:{name}");
+            match os.as_str() {
+                "windows" => {
+                    assert!(env == "msvc", "the release (feature dll) is built for the MSVC target on Windows");
+                    println!("cargo:rustc-link-arg-bins=/EXPORT:{name}");
+                }
+                "macos" => println!("cargo:rustc-link-arg-bins=-Wl,-exported_symbol,_{name},-u,_{name}"),
+                _ => println!("cargo:rustc-link-arg-bins=-Wl,--export-dynamic-symbol={name},-u,{name}"),
+            }
         }
     } else {
         let code = format!("{dir}/../port/code");

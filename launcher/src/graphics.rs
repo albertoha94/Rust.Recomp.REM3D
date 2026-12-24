@@ -34,7 +34,7 @@ pub fn asked(value: Option<&str>) -> Result<Option<bool>, String> {
     }
 }
 
-/// where the setup's textures can be: %REM3D_TEXTURES%, game\ beside the program, or build\ in the
+/// where the setup's textures can be: %REM3D_TEXTURES%, the setup's game\ (places.rs), or build\ in the
 /// dev layout (launcher\target\release), as assets::romfs looks for the data files
 fn place() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("REM3D_TEXTURES").filter(|dir| !dir.is_empty()) {
@@ -42,7 +42,7 @@ fn place() -> Option<PathBuf> {
     }
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
-    [dir.join("game"), dir.join("../../../build")].into_iter().find(|dir| dir.join(texture_set::MARKER).is_file())
+    crate::places::made().into_iter().chain([dir.join("../../../build")]).find(|dir| dir.join(texture_set::MARKER).is_file())
 }
 
 /// the setup made a whole set (Recomp settings' GRAPHICS can't be Upscaled w/o one)
