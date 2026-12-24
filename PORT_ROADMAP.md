@@ -645,8 +645,11 @@ per mock 1; the game's own logic still runs them.
     (`rem3d_touch_skips`, asked by `widescreen.c`): the panel behind the pause is plain black.
   - zakuro: `zakuro_touch_popup_level(0 to 1)`; the touch screen takes no touches under a front
     end's own menu, since the popup is now up behind our options.
-- Open: the intro's
-  MT Framework logo still pops the touch screen up (title states 5-7, as before).
+- The intro plays full screen, no touch screen popup (2026-12-23, the user's choice). The MT Framework
+  logo is only on the touch screen, and its popup covered CAPCOM's animation and then, black, the safety
+  text ("For user safety, please take a break..."). `title_hides_touch` (`overrides/menus.c`) now keeps the
+  title's touch screen down in every state, so the MT Framework logo isn't shown. The save dialogs before
+  the intro are another unit (uGUI_Save, 0x87DE2C) and still come up.
 - Inventory grid on Tab and the mission's "F1 Help" prompt (2026-12-20, mocks 12 v2 and 11,
   keyboard and mouse only; docs/DESIGN-CONTROLS.md has the rules). `overrides/inventory.c` hands
   the player's cBioItemPack (uPlayer +0xDDC: slots 0-2 weapons, 3 herb, 4-5 grenades, counts at

@@ -359,11 +359,13 @@ static int title_menu(Context *ctx, uint32_t unit) {
     return own_menus && mem_read32(ctx, unit) == TITLE_VTABLE && title_view(ctx, unit) != VIEW_NONE;
 }
 
-/* the title's touch screen stays down from its fade in (state 8) on: its menus
- * are ours, the rest is backdrop; other units' popups (save data, options)
- * still come up */
+/* the title's touch screen stays down. In the intro (states 0-7) it only has the MT Framework
+ * logo, then nothing, while the top screen plays CAPCOM's and shows the safety text, which the
+ * popup covered: the logo isn't shown (the user, 2026-12-23). From the fade in (state 8) on its
+ * menus are ours, the rest is backdrop. Other units' popups (save data, options) still come up */
 static int title_hides_touch(Context *ctx, uint32_t unit) {
-    return title_menu(ctx, unit) || (own_menus && mem_read32(ctx, unit) == TITLE_VTABLE && mem_read8(ctx, unit + 0x17C) >= 8);
+    if (mem_read32(ctx, unit) != TITLE_VTABLE) return 0;
+    return title_menu(ctx, unit) || own_menus || mem_read8(ctx, unit + 0x17C) < 8;
 }
 
 /* the title's states that play a pick before the next screen (14 after NEW GAME /
