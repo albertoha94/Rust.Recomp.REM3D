@@ -56,8 +56,8 @@ static uint32_t as_bits(float f) { uint32_t b; memcpy(&b, &f, 4); return b; }
  * to be right before it is written: the function is rewritten here, the same
  * as the game's ARM code apart from one step. Along the 400-pixel axis, scale
  * and offset are multiplied by 5:3 / wide, which keeps the HUD centred and
- * unstretched once zakuro widens the screen. Full-screen 2D (fades, menu
- * backdrops) narrows the same way, leaving thin bars at the sides.
+ * unstretched once zakuro widens the screen. Pieces as wide as the 3DS's
+ * screen (bands, fades) go without that step, see "Full-width pieces" below.
  *
  *   this+0xF0   object whose +0x68 bits 1-2 pick the layer's depth source
  *   this+0xF4   the GUI instance drawn after, this+0x158 flags, +0x15C its layer
@@ -122,6 +122,8 @@ typedef struct {
     int count, last_count;            /* objects drawn this time and last time */
     float lo, hi, last_lo, last_hi;   /* object origins along the 400-pixel axis */
     float scale_lo, scale_hi;         /* object matrix scale along it, for the log */
+    uint32_t narrow, full;            /* this frame's transform blocks: the layer's, and one not narrowed (0: none) */
+    uint32_t moved, block_size;       /* the last one made for a piece at a full-width one's end; a block's size */
 } Layer;
 static Layer layers[MAX_LAYERS];
 static int layer_count, anchoring = -1, gui_log;
@@ -199,11 +201,216 @@ static void note_object(Context *ctx, uint32_t obj, uint32_t arg) {
     l->count++;
 }
 
+/* Full-width pieces. The band behind MISSION START, the death screen's dark and
+ * the pause's bar are as wide as the 3DS's screen, so narrowed they end before
+ * the edges. Such a piece is drawn with the layer's transform as the game has
+ * it, which zakuro then widens to the whole screen.
+ *
+ * It is a texture or a polygon 400 pixels wide, alone or as a row: pieces of one
+ * parent side by side at the same height (MISSION START's band is two). A texture
+ * that is nearly as tall as the screen is a picture, and keeps its shape. Where it
+ * is doesn't matter, so one that slides in is wide from its first frame. The
+ * width has to be the same as in the frame before: the death screen's blood
+ * shrinks through 400 on its way to 380 and stays narrow.
+ *
+ *   object+8    matrix, +0x4C bit 21: times the layer's, bit 0: shown
+ *   object+0x68 first child, +0x6C next one of the same parent, +0x70 parent
+ *   object+0xA0 pivot: bits 0-1 along x, bits 2-3 along y (start, middle, end)
+ *   object+0xB4 width, +0xB8 height
+ *   instance    a unit's (+0xF4) are a tree too, same links; +0xDC the root of its objects
+ */
+#define TEXTURE_VT 0x0085AFE8u
+#define POLYGON_VT 0x0085AF9Cu
+#define ANIMATION_VT 0x0085C3ECu /* cGUIInstAnimation; its two kinds: */
+#define VARIABLE_VT 0x0085D0BCu
+#define CONTROL_VT 0x0085CBC8u
+typedef struct { float lo, hi, top, bottom; } Extent; /* along the 400-pixel axis, and across it */
+
+static int extent_of(Context *ctx, uint32_t obj, uint32_t arg, int axis, Extent *e) {
+    uint32_t vt = mem_read32(ctx, obj);
+    if (vt != TEXTURE_VT && vt != POLYGON_VT) return 0;
+    int through = (mem_read32(ctx, obj + 0x4C) & 0x200000) != 0;
+    uint32_t pivot = mem_read32(ctx, obj + 0xA0);
+    float w = as_float(mem_read32(ctx, obj + 0xB4)), h = as_float(mem_read32(ctx, obj + 0xB8));
+    float x = -0.5f * w * (float)(pivot & 3), y = -0.5f * h * (float)(pivot >> 2 & 3);
+    float lo[2], hi[2];
+    for (int corner = 0; corner < 4; corner++) {
+        float in[4] = {corner & 1 ? x + w : x, corner & 2 ? y + h : y, 0.0f, 1.0f}, out[4];
+        if (through) in[1] = -in[1];
+        for (int pass = 0; pass <= through; pass++) {
+            uint32_t m = pass ? arg + 0x38 : obj + 8;
+            for (uint32_t c = 0; c < 4; c++) {
+                out[c] = 0.0f;
+                for (uint32_t i = 0; i < 4; i++) out[c] += in[i] * as_float(mem_read32(ctx, m + i * 16 + c * 4));
+            }
+            memcpy(in, out, sizeof in);
+        }
+        for (uint32_t c = 0; c < 2; c++) {
+            if (through) out[c] += as_float(mem_read32(ctx, mem_read32(ctx, arg + 4) + 0xE0 + c * 4));
+            if (!(fabsf(out[c]) < 1e6f)) return 0; /* NaN too */
+            if (!corner || out[c] < lo[c]) lo[c] = out[c];
+            if (!corner || out[c] > hi[c]) hi[c] = out[c];
+        }
+    }
+    e->lo = lo[axis], e->hi = hi[axis], e->top = lo[1 - axis], e->bottom = hi[1 - axis];
+    return 1;
+}
+
+#define PICTURE_HEIGHT 200.0f /* of the screen's 240 */
+
+static int near_to(float a, float b) { return fabsf(a - b) < 0.5f; }
+
+/* how wide the row is that the piece is in */
+static float row_width(Context *ctx, uint32_t obj, uint32_t arg, int axis) {
+    Extent row, e;
+    if (!extent_of(ctx, obj, arg, axis, &row)) return 0.0f;
+    if (row.hi - row.lo < 40.0f) return 0.0f; /* letters, icons */
+    if (mem_read32(ctx, obj) == TEXTURE_VT && row.bottom - row.top >= PICTURE_HEIGHT) return 0.0f;
+    uint32_t parent = mem_read32(ctx, obj + 0x70);
+    if (!parent) return row.hi - row.lo;
+    for (int found = 1, rounds = 0; found && rounds < 8 && row.hi - row.lo < 399.5f; rounds++) {
+        uint32_t o = mem_read32(ctx, parent + 0x68);
+        found = 0;
+        for (int i = 0; o && i < 64; i++, o = mem_read32(ctx, o + 0x6C)) {
+            if (o == obj || !(mem_read32(ctx, o + 0x4C) & 1) || !extent_of(ctx, o, arg, axis, &e)) continue;
+            if (!near_to(e.top, row.top) || !near_to(e.bottom, row.bottom)) continue;
+            if (near_to(e.lo, row.hi) && e.hi > row.hi) row.hi = e.hi, found = 1;
+            else if (near_to(e.hi, row.lo) && e.lo < row.lo) row.lo = e.lo, found = 1;
+        }
+    }
+    return row.hi - row.lo;
+}
+
+/* one of the instances from this one down has the object tree */
+static int has_objects(Context *ctx, uint32_t instance, uint32_t root, int depth) {
+    if (!instance || depth > 8) return 0;
+    uint32_t vt = mem_read32(ctx, instance);
+    if ((vt == ANIMATION_VT || vt == VARIABLE_VT || vt == CONTROL_VT) && mem_read32(ctx, instance + 0xDC) == root) return 1;
+    uint32_t child = mem_read32(ctx, instance + 0x68);
+    for (int i = 0; child && i < 256; i++, child = mem_read32(ctx, child + 0x6C))
+        if (has_objects(ctx, child, root, depth + 1)) return 1;
+    return 0;
+}
+
+/* the widths of the wide pieces, from one frame to the next */
+#define MAX_PIECES 64
+static struct { uint32_t obj, self; int use, steady; float width; } pieces[MAX_PIECES];
+static int next_piece;
+
+static int full_width(Context *ctx, uint32_t obj, uint32_t arg) {
+    const Layer *l = current;
+    float width = row_width(ctx, obj, arg, l->axis);
+    if (width < 300.0f) return 0;
+    /* units placed in the stage draw their objects without the layer's function */
+    uint32_t root = obj;
+    for (int i = 0; i < 16 && mem_read32(ctx, root + 0x70); i++) root = mem_read32(ctx, root + 0x70);
+    if (!has_objects(ctx, mem_read32(ctx, l->self + 0xF4), root, 0)) return 0;
+    int i = 0, steady = 1; /* drawn for the first time: nothing to compare with */
+    while (i < MAX_PIECES && (pieces[i].obj != obj || pieces[i].self != l->self)) i++;
+    if (i == MAX_PIECES) {
+        i = next_piece;
+        next_piece = (next_piece + 1) % MAX_PIECES;
+        pieces[i].obj = obj, pieces[i].self = l->self;
+    } else if (pieces[i].use == l->uses) steady = pieces[i].steady;
+    else if (pieces[i].use == l->uses - 1) steady = fabsf(pieces[i].width - width) < 0.1f;
+    pieces[i].use = l->uses, pieces[i].width = width, pieces[i].steady = steady;
+    return steady && near_to(width, 400.0f);
+}
+
+/* The pause's bar has an arrowhead past each end (out of the 3DS's screen but for the slide).
+ * One goes with the end it is at: is the piece next to a full-width one of the same height,
+ * and which edge do they share? */
+static int at_the_end(Context *ctx, uint32_t obj, uint32_t arg, float *edge) {
+    int axis = current->axis;
+    uint32_t vt = mem_read32(ctx, obj), parent = mem_read32(ctx, obj + 0x70), height = mem_read32(ctx, obj + 0xB8);
+    if ((vt != TEXTURE_VT && vt != POLYGON_VT) || !parent) return 0;
+    uint32_t o = mem_read32(ctx, parent + 0x68);
+    for (int i = 0; o && i < 64; i++, o = mem_read32(ctx, o + 0x6C)) {
+        Extent a, b;
+        if (o == obj || mem_read32(ctx, o + 0xB8) != height || !(mem_read32(ctx, o + 0x4C) & 1)) continue;
+        if (!extent_of(ctx, o, arg, axis, &b) || b.hi - b.lo < 40.0f || !extent_of(ctx, obj, arg, axis, &a)) continue;
+        if (!near_to(a.top, b.top) || !near_to(a.bottom, b.bottom)) continue;
+        if (!near_to(a.hi, b.lo) && !near_to(a.lo, b.hi)) continue;
+        if (!full_width(ctx, o, arg)) continue;
+        *edge = near_to(a.hi, b.lo) ? b.lo : b.hi;
+        return 1;
+    }
+    return 0;
+}
+
+/* the layer's transform moved so that `edge` is where the full-width piece has it */
+static uint32_t moved_block(Context *ctx, uint32_t draw, float edge) {
+    const Layer *l = current;
+    uint32_t size = l->block_size, axis = (uint32_t)l->axis * 4;
+    if (mem_read32(ctx, draw + 0x14) + size > mem_read32(ctx, draw + 0x18)) gui_grow(ctx, draw);
+    uint32_t block = mem_read32(ctx, draw + 0x14);
+    if (!block) return l->narrow;
+    for (uint32_t i = 0; i < size; i += 4) mem_write32(ctx, block + i, mem_read32(ctx, l->narrow + i));
+    float by = (as_float(mem_read32(ctx, l->full + axis)) - as_float(mem_read32(ctx, l->narrow + axis))) * edge;
+    mem_write32(ctx, block + 8 + axis, as_bits(as_float(mem_read32(ctx, l->full + 8 + axis)) + by));
+    mem_write32(ctx, draw + 0x14, block + size);
+    return block;
+}
+
+/* A sniper scope's dark surround is one texture set, whose tiles go a little past both edges of
+ * the 3DS's screen (-208..208 from the middle) and round the scope's rings, which must keep their
+ * shape. So only the edges past the screen's move out, to where they are without the narrowing.
+ * They stay there (a set's tiles are vertices the GPU reads later); moved, they are past the
+ * whole screen's edges and aren't moved again.
+ *
+ *   object+0xE0 tiles, +0xE8 where they start in the vertex buffer at +0xEC (+0x18 its data)
+ *   tile        0x34 bytes, x0, y0, x1, y1 first
+ */
+#define MAX_TILES 64
+
+static void widen_set(Context *ctx, uint32_t obj) {
+    int axis = current->axis;
+    uint32_t count = mem_read32(ctx, obj + 0xE0), buffer = mem_read32(ctx, obj + 0xEC), m = obj + 8;
+    if (!buffer || count == 0 || count > MAX_TILES || (mem_read32(ctx, obj + 0x4C) & 0x200000)) return;
+    uint32_t data = mem_read32(ctx, buffer + 0x18);
+    if (!data) return;
+    data += mem_read32(ctx, obj + 0xE8);
+    /* neither turned nor scaled: a tile's x runs along the 400 pixels */
+    float along = as_float(mem_read32(ctx, m + (uint32_t)axis * 4)), across = as_float(mem_read32(ctx, m + 0x10 + (uint32_t)axis * 4));
+    if (fabsf(along - 1.0f) > 0.001f || fabsf(across) > 0.001f) return;
+    float at = as_float(mem_read32(ctx, m + 0x30 + (uint32_t)axis * 4)), lo = 200.0f, hi = 200.0f;
+    for (uint32_t i = 0; i < count * 2; i++) {
+        float x = at + as_float(mem_read32(ctx, data + i / 2 * 0x34 + i % 2 * 8));
+        if (x < lo) lo = x;
+        if (x > hi) hi = x;
+    }
+    if (!(lo < 0.0f && hi > 400.0f)) return;
+    float out = wide / (5.0f / 3.0f); /* how much wider the screen is */
+    for (uint32_t i = 0; i < count * 2; i++) {
+        uint32_t edge = data + i / 2 * 0x34 + i % 2 * 8;
+        float x = at + as_float(mem_read32(ctx, edge)) - 200.0f;
+        if (fabsf(x) > 200.0f && fabsf(x) < 200.0f * out) mem_write32(ctx, edge, as_bits(200.0f + x * out - at));
+    }
+}
+
+enum { PLAIN, PIECE, SET };
+
+static void before_draw(Context *ctx, int kind) {
+    uint32_t obj = ctx->r[0], arg = ctx->r[1];
+    note_object(ctx, obj, arg);
+    Layer *l = current;
+    if (!l || !l->full) return;
+    uint32_t draw = mem_read32(ctx, arg + 4), at = draw + 0x720, block = mem_read32(ctx, at);
+    if (block != l->narrow && block != l->full && block != l->moved) return;
+    /* every object's draw has the context send its blocks again */
+    float edge;
+    block = l->narrow;
+    if (kind == PIECE && full_width(ctx, obj, arg)) block = l->full;
+    else if (kind == PIECE && at_the_end(ctx, obj, arg, &edge)) block = l->moved = moved_block(ctx, draw, edge);
+    mem_write32(ctx, at, block);
+    if (kind == SET) widen_set(ctx, obj);
+}
+
 /* cGUIObjTexture, cGUIObjTextureSet, cGUIObjPolygon, cGUIObjMessage ::vf10, the draws: (object, arg) */
-RECOMP_OVERRIDE(0x002292E4) { note_object(ctx, ctx->r[0], ctx->r[1]); TAIL_CALL(RECOMP_ORIGINAL(0x002292E4)); }
-RECOMP_OVERRIDE(0x002697A8) { note_object(ctx, ctx->r[0], ctx->r[1]); TAIL_CALL(RECOMP_ORIGINAL(0x002697A8)); }
-RECOMP_OVERRIDE(0x002285B8) { note_object(ctx, ctx->r[0], ctx->r[1]); TAIL_CALL(RECOMP_ORIGINAL(0x002285B8)); }
-RECOMP_OVERRIDE(0x00227278) { note_object(ctx, ctx->r[0], ctx->r[1]); TAIL_CALL(RECOMP_ORIGINAL(0x00227278)); }
+RECOMP_OVERRIDE(0x002292E4) { before_draw(ctx, PIECE); TAIL_CALL(RECOMP_ORIGINAL(0x002292E4)); }
+RECOMP_OVERRIDE(0x002697A8) { before_draw(ctx, SET); TAIL_CALL(RECOMP_ORIGINAL(0x002697A8)); }
+RECOMP_OVERRIDE(0x002285B8) { before_draw(ctx, PIECE); TAIL_CALL(RECOMP_ORIGINAL(0x002285B8)); }
+RECOMP_OVERRIDE(0x00227278) { before_draw(ctx, PLAIN); TAIL_CALL(RECOMP_ORIGINAL(0x00227278)); }
 
 RECOMP_OVERRIDE(0x00475DB8) {
     if (wide < 0) pick_aspect();
@@ -272,10 +479,20 @@ RECOMP_OVERRIDE(0x00475DB8) {
         l->last_count = l->count, l->last_lo = l->lo, l->last_hi = l->hi;
         l->count = 0;
         l->anchor = pick_anchor(l);
+        l->narrow = block, l->full = l->moved = 0, l->block_size = size;
         current = l;
         if (bottom && l->last_count > 0) rem3d_touch_unit_drawn(ctx, self);
         if (wide > 0 && axis >= 0) {
             float k = (5.0f / 3.0f) / wide;
+            /* the transform before the step, for the full-width pieces */
+            if (mem_read32(ctx, draw + 0x14) + size > mem_read32(ctx, draw + 0x18)) gui_grow(ctx, draw);
+            uint32_t full = mem_read32(ctx, draw + 0x14);
+            if (full) {
+                for (int i = 0; i < 4; i++) mem_write32(ctx, full + 4u * (uint32_t)i, as_bits(v[i]));
+                mem_write32(ctx, full + 0x10, (mem_read32(ctx, draw + 0x1D4) & 0x80) ? 1 : 0);
+                mem_write32(ctx, draw + 0x14, full + size);
+                l->full = full;
+            }
             float edge = l->anchor == LEFT ? v[axis + 2] : l->anchor == RIGHT ? v[axis] * 400.0f + v[axis + 2] : 0.0f;
             v[axis] *= k;
             v[axis + 2] = v[axis + 2] * k + (1.0f - k) * edge;

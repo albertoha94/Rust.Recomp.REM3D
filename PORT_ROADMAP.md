@@ -116,7 +116,14 @@ translating the GPU:
    that edge, measured from the object draws (`REM3D_HUD_ANCHOR=0` turns this off,
    `REM3D_GUI_LOG=1` logs each layer to the console, `REM3D_GUI_LOG=<file>` to a file).
    Full-screen 2D (title, main menu, medals, pause, results, fades) was checked in game on
-   2026-12-06 and already fills the 16:9 width: nothing to do there.
+   2026-12-06 and taken to fill the 16:9 width. Some didn't, see the next note.
+   **Full-width pieces 2026-12-24.** The band behind MISSION START / MISSION OVER, the dark behind
+   the death screen and "Continue?" and the bar behind the pause are 400 pixels wide on the 3DS,
+   so narrowed they ended 3 % before the edges (14 % at 21:9). A piece, or a row of pieces side by
+   side, that is 400 wide now gets the layer's transform without the narrowing. Full-screen
+   textures (title, safety text) are pictures and keep their shape. The sniper scope's dark is a
+   texture set round the rings: only its outer edges move out. The arrowheads at the pause bar's
+   ends move with them, so they are off the screen again but for the slide.
 2. **Single-screen HUD**: put the touch-screen information on the top screen through the GUI code.
    **Done 2026-12-05.** `overrides/single_screen.c` has zakuro draw the touch screen's minimap
    (top right) and skill slots (under the score) over the top screen, with faded edges, while
