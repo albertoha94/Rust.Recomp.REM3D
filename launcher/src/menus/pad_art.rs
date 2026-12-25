@@ -105,7 +105,7 @@ fn index(kind: PadKind) -> usize {
 }
 
 /// a PNG of ours: RGBA, `dense` pixels for each unit of its places
-fn read(png: &[u8], dense: f32) -> Image {
+pub(super) fn read(png: &[u8], dense: f32) -> Image {
     let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().expect("a PNG of ours");
     let mut pixels = vec![0; reader.output_buffer_size().expect("a small one")];
     let info = reader.next_frame(&mut pixels).expect("a whole one");

@@ -89,6 +89,8 @@ pub(super) struct Art {
     locked: Picture,
     items: Picture,
     no_use: Picture,
+    /// the results': the letters S, A, B, C, D, the lines behind them, HIGH SCORE, the gains' signs
+    ranks: [Picture; 8],
     stages: Vec<Option<Picture>>,
     backs: Vec<Option<Picture>>,
     weapons: Vec<Option<Picture>>,
@@ -112,6 +114,33 @@ pub(super) struct Lists {
     pub plate: TextureHandle,
     pub skills: TextureHandle,
 }
+
+/// what the results are drawn from
+pub(super) struct Ranks {
+    /// S, A, B, C, D
+    letters: [TextureHandle; 5],
+    /// the game's lines behind the rank, white
+    pub lines: TextureHandle,
+    pub high_score: TextureHandle,
+    /// the gains' signs, 72 wide each: level up, a new skill, character, weapon set
+    pub signs: TextureHandle,
+}
+
+impl Ranks {
+    pub(super) fn letter(&self, letter: char) -> &TextureHandle {
+        &self.letters["SABCD".find(letter).unwrap_or(4)]
+    }
+}
+
+/// the ranks S, A and B in the results' sheet; C and D are small there, so those are drawings of ours
+const LETTERS: [[usize; 4]; 3] = [[0, 57, 24, 35], [27, 57, 25, 35], [0, 92, 24, 35]];
+const RANK_C: &[u8] = include_bytes!("../../../art/rank_C.png");
+const RANK_D: &[u8] = include_bytes!("../../../art/rank_D.png");
+const RANK_LINES: [usize; 4] = [119, 58, 99, 23];
+/// the badge, in English
+const HIGH_SCORE: [usize; 4] = [69, 96, 50, 10];
+/// the gains' signs in the buttons' sheet, 18 wide each
+const GAIN_SIGNS: [usize; 4] = [18, 54, 72, 18];
 
 /// a portrait's place in Lists::tiles: 0-15 the characters, the second outfits from 8 on,
 /// SPECIAL, UNKNOWN
@@ -139,6 +168,19 @@ impl Art {
         let read = |name: &str| assets::texture(&romfs.join("id_merce").join(name));
         let wireframe = read("30_menu/tex/tex_bg_ID_HQ.tex")?;
         let lines = read("04_loading/tex/loading_ID_GSM.tex")?;
+        let result = Arc::new(read("60_result/tex/result_ID_HQ.tex")?);
+        let signs = Arc::new(read("00_font/BTN_00_ID_HQ.tex")?);
+        let made = |i: usize| {
+            let (result, signs) = (result.clone(), signs.clone());
+            Picture::new(format!("rem3d rank {i}"), move || match i {
+                0..=2 => rank_letter(&crop(&result, LETTERS[i])),
+                3 => super::super::pad_art::read(RANK_C, 1.0),
+                4 => super::super::pad_art::read(RANK_D, 1.0),
+                5 => super::super::white(enlarge(&crop(&result, RANK_LINES), 4, false)),
+                6 => enlarge(&crop(&result, HIGH_SCORE), 4, true),
+                _ => enlarge(&crop(&signs, GAIN_SIGNS), 4, true),
+            })
+        };
         let sheets = Arc::new(Sheets {
             stage: read("02_icon/tex/stage_00_ID_HQ.tex")?,
             item: read("02_icon/tex/item_00_ID_HQ.tex")?,
@@ -160,6 +202,7 @@ impl Art {
             locked: Picture::new("rem3d hub locked".into(), move || enlarge(&grey(crop(&locked.tiles, LOCKED)), 4, true)),
             items: Picture::new("rem3d hub items".into(), move || enlarge(&items.item, 4, true)),
             no_use: Picture::new("rem3d hub no use".into(), move || enlarge(&crop(&no_use.cockpit, NO_USE), 4, true)),
+            ranks: std::array::from_fn(made),
             stages: none(STAGES),
             backs: none(STAGES),
             weapons: none(10),
@@ -219,6 +262,16 @@ impl Art {
     pub(super) fn inventory(&mut self, ctx: &egui::Context, set: usize) -> Option<(TextureHandle, TextureHandle, TextureHandle, TextureHandle)> {
         let ready = self.items.ready() && self.no_use.ready() && self.skills.ready() && self.weapons_ready(set.min(8));
         ready.then(|| (self.items.get(ctx).clone(), self.no_use.get(ctx).clone(), self.skills.get(ctx).clone(), self.weapons(ctx, set.min(8))))
+    }
+
+    /// whether the results' own pictures are made
+    pub(super) fn results_ready(&self) -> bool {
+        self.ranks.iter().all(Picture::ready) && self.tiles.ready()
+    }
+
+    pub(super) fn ranks(&mut self, ctx: &egui::Context) -> Ranks {
+        let [s, a, b, c, d, lines, high_score, signs] = self.ranks.each_mut().map(|picture| picture.get(ctx).clone());
+        Ranks { letters: [s, a, b, c, d], lines, high_score, signs }
     }
 
     /// MEDAL's sheet at 4x
@@ -440,9 +493,167 @@ fn toned(image: &Image) -> Image {
     bytes(&soft)
 }
 
+/// one channel of a picture while a letter is worked on
+struct Mask {
+    width: usize,
+    height: usize,
+    values: Vec<f32>,
+}
+
+impl Mask {
+    fn through(&self, across: &Weights, down: &Weights) -> Mask {
+        let pixels = self.values.iter().map(|&v| [v, 0.0, 0.0, 0.0]).collect();
+        let out = filter(&Floats { width: self.width, height: self.height, pixels }, across, down);
+        Mask { width: out.width, height: out.height, values: out.pixels.into_iter().map(|p| p[0]).collect() }
+    }
+
+    fn soft(&self, radius: f32) -> Mask {
+        self.through(&gaussian(self.width, radius), &gaussian(self.height, radius))
+    }
+
+    fn map(mut self, f: impl Fn(f32) -> f32) -> Mask {
+        self.values.iter_mut().for_each(|v| *v = f(*v).clamp(0.0, 1.0));
+        self
+    }
+
+    /// 0 outside
+    fn at(&self, x: isize, y: isize) -> f32 {
+        if x < 0 || y < 0 || x >= self.width as isize || y >= self.height as isize { 0.0 } else { self.values[y as usize * self.width + x as usize] }
+    }
+
+    /// its shape alone, w/ `pad` clear around it
+    fn trimmed(&self, pad: usize) -> Mask {
+        let inside = |x: usize, y: usize| self.values[y * self.width + x] > 0.5;
+        let columns: Vec<usize> = (0..self.width).filter(|&x| (0..self.height).any(|y| inside(x, y))).collect();
+        let rows: Vec<usize> = (0..self.height).filter(|&y| (0..self.width).any(|x| inside(x, y))).collect();
+        let (Some((&left, &right)), Some((&top, &bottom))) = (columns.first().zip(columns.last()), rows.first().zip(rows.last())) else {
+            return Mask { width: 1 + 2 * pad, height: 1 + 2 * pad, values: vec![0.0; (1 + 2 * pad) * (1 + 2 * pad)] };
+        };
+        let (width, height, pad_by) = (right - left + 1 + 2 * pad, bottom - top + 1 + 2 * pad, pad as isize);
+        let place = |i: usize| ((i % width) as isize - pad_by, (i / width) as isize - pad_by);
+        let values = (0..width * height)
+            .map(|i| match place(i) {
+                (x, y) if x < 0 || y < 0 || x > (right - left) as isize || y > (bottom - top) as isize => 0.0,
+                (x, y) => self.at(x + left as isize, y + top as isize),
+            })
+            .collect();
+        Mask { width, height, values }
+    }
+
+    /// grown by `by` each way, square
+    fn grown(&self, by: usize) -> Mask {
+        let line = |values: &[f32]| -> Vec<f32> { (0..values.len()).map(|i| values[i.saturating_sub(by)..(i + by + 1).min(values.len())].iter().fold(0.0f32, |a, &b| a.max(b))).collect() };
+        let rows: Vec<f32> = self.values.chunks_exact(self.width).flat_map(line).collect();
+        let mut values = vec![0.0; rows.len()];
+        for x in 0..self.width {
+            let column: Vec<f32> = (0..self.height).map(|y| rows[y * self.width + x]).collect();
+            line(&column).into_iter().enumerate().for_each(|(y, v)| values[y * self.width + x] = v);
+        }
+        Mask { width: self.width, height: self.height, values }
+    }
+}
+
+/// how high a letter is made, and the clear edge around it (6 %)
+const LETTER: usize = 500;
+const LETTER_PAD: usize = 30;
+
+/// a rank's letter from the game's sheet, its metal's shape drawn again large in the menus' orange
+/// (the mock's make_rank_letters.py, at half its size)
+fn rank_letter(part: &Image) -> Image {
+    // the upscaled sheet's has the finer edge
+    let upscaled = part.big.is_some();
+    let part = part.big.as_deref().unwrap_or(part);
+    // the metal is bright, its outline dark
+    let light = |p: &[u8]| (p[0] as f32 * 0.299 + p[1] as f32 * 0.587 + p[2] as f32 * 0.114) / 255.0 * p[3] as f32 / 255.0;
+    let mut small = Mask { width: part.width, height: part.height, values: part.pixels.chunks_exact(4).map(light).collect() };
+    if upscaled {
+        small = small.map(|v| v * 1.6);
+    } else {
+        // the metal darkens downwards: each row by its own brightest, so what an edge's pixels say of
+        // where it is stays
+        let brightest: Vec<f32> = small.values.chunks_exact(small.width).map(|row| row.iter().fold(0.0f32, |a, &b| a.max(b))).collect();
+        for (y, row) in small.values.chunks_exact_mut(part.width).enumerate() {
+            let near = &brightest[y.saturating_sub(2)..(y + 3).min(brightest.len())];
+            let most = near.iter().sum::<f32>() / near.len() as f32;
+            row.iter_mut().for_each(|v| *v = (*v / most.max(0.05)).min(1.0));
+        }
+    }
+    let k = (1100 / part.height).max(1);
+    let big = small.through(&lanczos(part.width, part.width * k), &lanczos(part.height, part.height * k)).soft(if upscaled { 6.4 } else { k as f32 * 0.9 });
+    let shape = big.map(|v| if v > 118.0 / 255.0 { 1.0 } else { 0.0 }).trimmed(0);
+    let width = (shape.width as f32 * LETTER as f32 / shape.height as f32).round().max(1.0) as usize;
+    let resized = shape.through(&shrink(shape.width, width), &shrink(shape.height, LETTER));
+    let padded = Mask { width: resized.width, height: resized.height, values: resized.values }.trimmed(25);
+    let smooth = padded.soft(5.5).map(|v| (v - 0.5) * 12.0 + 0.5).trimmed(LETTER_PAD);
+    let outline = smooth.grown(12).soft(1.0);
+    let edge = |dx: isize, dy: isize| {
+        let values = (0..smooth.values.len()).map(|i| (smooth.values[i] - smooth.at((i % smooth.width) as isize - dx, (i / smooth.width) as isize - dy)).max(0.0)).collect();
+        Mask { width: smooth.width, height: smooth.height, values }.soft(1.5)
+    };
+    // lit from the upper left
+    let (lit, dark) = (edge(4, 5), edge(-4, -5));
+    let tones = [(0.0, [255.0, 176.0, 60.0]), (0.45, [255.0, 128.0, 0.0]), (1.0, [150.0, 62.0, 0.0])];
+    let mut pixels = Vec::with_capacity(smooth.values.len() * 4);
+    for i in 0..smooth.values.len() {
+        let down = (((i / smooth.width) as f32 - LETTER_PAD as f32) / LETTER as f32).clamp(0.0, 1.0);
+        let [(from, a), (to, b)] = if down < 0.45 { [tones[0], tones[1]] } else { [tones[1], tones[2]] };
+        let (inside, around) = (smooth.values[i].clamp(0.0, 1.0), outline.values[i].clamp(0.0, 1.0));
+        for c in 0..3 {
+            let mut tone = a[c] + (b[c] - a[c]) * (down - from) / (to - from);
+            tone += ([255.0, 250.0, 240.0][c] - tone) * lit.values[i].clamp(0.0, 1.0) * 0.55;
+            tone += ([30.0, 10.0, 0.0][c] - tone) * dark.values[i].clamp(0.0, 1.0) * 0.45;
+            pixels.push((([14.0, 8.0, 5.0][c] * (1.0 - inside)) + tone * inside).round().clamp(0.0, 255.0) as u8);
+        }
+        pixels.push((around.max(inside) * 255.0).round() as u8);
+    }
+    Image { width: smooth.width, height: smooth.height, pixels, big: None }
+}
+
+/// from `from` pixels to fewer (or more), each the average of those it covers
+fn shrink(from: usize, to: usize) -> Weights {
+    if to >= from {
+        return lanczos(from, to);
+    }
+    let scale = from as f32 / to as f32;
+    (0..to)
+        .map(|i| {
+            let (start, end) = (i as f32 * scale, (i as f32 + 1.0) * scale);
+            let (first, last) = (start as usize, (end.ceil() as usize).min(from));
+            let weights: Vec<f32> = (first..last).map(|j| (end.min(j as f32 + 1.0) - start.max(j as f32)).max(0.0) / scale).collect();
+            (first, weights)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_letter_is_made_from_the_sheet_and_the_upscaled_one() {
+        // a bright bar in a dark outline, as big as in the game's sheet and 4x that
+        let bar = |k: usize| {
+            let mut pixels = vec![0u8; 24 * k * 35 * k * 4];
+            for y in 2 * k..33 * k {
+                for x in 5 * k..19 * k {
+                    let metal = (6 * k..18 * k).contains(&x) && (3 * k..32 * k).contains(&y);
+                    pixels[(y * 24 * k + x) * 4..][..4].copy_from_slice(&if metal { [220, 220, 220, 255] } else { [10, 10, 10, 255] });
+                }
+            }
+            Image { width: 24 * k, height: 35 * k, pixels, big: None }
+        };
+        let upscaled = Image { big: Some(Box::new(bar(4))), ..bar(1) };
+        for (name, part) in [("the game's", bar(1)), ("upscaled", upscaled)] {
+            let letter = rank_letter(&part);
+            assert!(letter.height.abs_diff(LETTER + 2 * LETTER_PAD) <= 6, "{name}: {}", letter.height);
+            let at = |x: usize, y: usize| &letter.pixels[(y * letter.width + x) * 4..][..4];
+            let middle = at(letter.width / 2, letter.height / 2);
+            assert!(middle[0] > 200 && middle[2] < 20 && middle[3] == 255, "{name}: {middle:?}");
+            assert_eq!(at(0, 0)[3], 0, "{name}: clear around it");
+            let outline = at(LETTER_PAD - 6, letter.height / 2);
+            assert!(outline[0] < 40 && outline[3] > 200, "{name}: {outline:?}");
+        }
+    }
 
     #[test]
     fn enlarging_keeps_flat_colours_and_clear_edges() {

@@ -877,6 +877,19 @@ per mock 1; the game's own logic still runs them.
   asked for the action, keeps it only while its prompt waits (2 s before, 0.5 s after), and fills
   the action's slot from Jump Down's / Resuscitate's own asks, so E shows from the first prompt.
 
+- **Mission results** (2026-12-24, mock 22 version B; `docs/DESIGN-RESULTS.md`, "As built"): `overrides/results.c` hands the
+  game's numbers over and gives it the one OK, `hub/results.rs` draws them and keeps the clock and the presses. Found on the way:
+  - The skill points go in full to each skill in use, and a level's points count from 0 again (0x4C09AC, 0x5ABB4C).
+  - 5-5's first clear saved only after 200 s of credits. Now it saves first; the credits follow and can be skipped. The save is byte
+    for byte the one the game wrote after them (one run each way, 8,400 bytes, same start and forced score).
+  - `result_ID_HQ.tex` is 256 x 128, the upscaled one 4x that: a rank's letter comes from 24 x 35 pixels, so each row is
+    scaled by its own brightest pixel before it is enlarged, or slanted edges come out wavy.
+  - The result window lives on under the save's messages. Its update must not touch the pad once OK went through, or those get no A.
+  - Limit, also in 0.2.0: buttons are read once a frame, so a tap shorter than a stall of the picture (a load, a screenshot) is missed.
+  - `REM3D_TEST_RESULTS` forces results for a test run (`test_set_up`). The gains' flags have to be set after 0x5CE044, which works
+    them out anew.
+  - Checks and what is untested: the end of `docs/DESIGN-RESULTS.md`'s acceptance list. OK to the hub takes 5.3 s, the game's own way 6.0 s.
+
 ## Releases
 
 - **Mac and Linux / Steam Deck: the setup and the packages' scripts (2026-12-23, for the next release).** Not run on a Mac or a

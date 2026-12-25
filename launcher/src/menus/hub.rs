@@ -23,6 +23,7 @@ mod inventory;
 mod loading;
 mod medal;
 mod person;
+mod results;
 mod saves;
 mod select;
 
@@ -33,6 +34,7 @@ use inventory::Inventory;
 use loading::Loading;
 use medal::Medals;
 use person::Person;
+use results::Results;
 use saves::Saves;
 use select::Select;
 
@@ -324,6 +326,8 @@ pub(super) struct HubMenu {
     /// the loading screen, and what the save says
     loading: Loading,
     saves: Saves,
+    /// a mission's results, and the medals won
+    results: Results,
     /// the message that a level was opened, and which, held while it fades out
     notice: Fade,
     notice_level: usize,
@@ -356,6 +360,7 @@ impl HubMenu {
             inventory: Inventory::new(),
             loading: Loading::new(&messages),
             saves: Saves::new(&messages),
+            results: Results::new(&messages),
             notice: Fade::default(),
             notice_level: 0,
             messages,
@@ -453,16 +458,25 @@ impl HubMenu {
         self.inventory.paint(canvas, textures, &mut self.art, &self.messages, now);
     }
 
-    /// the loading screen and the save's messages, over every other screen; whether either shows
+    /// the results, over them the loading screen and the save's messages, over every other screen;
+    /// whether any shows
     pub(super) fn covers(&mut self, ctx: &egui::Context, now: Instant, canvas: &Canvas, mouse: Mouse) -> bool {
+        let results = self.results.update(now, &self.messages, &mut self.art, mouse);
         let loading = self.loading.update(now, &self.messages, &mut self.art, ctx);
-        self.saves.update(now, &self.messages, canvas, mouse) || loading
+        self.saves.update(now, &self.messages, canvas, mouse) || loading || results
     }
 
     pub(super) fn paint_covers(&mut self, canvas: &Canvas, textures: &Textures, now: Instant, scheme: Scheme) {
+        self.results.upload(canvas.painter.ctx(), &mut self.art);
+        self.results.paint(canvas, textures, &mut self.art, now, scheme);
         self.loading.paint(canvas, textures, &mut self.art, now);
         let (wireframe, _) = self.art.loading(canvas.painter.ctx());
         self.saves.paint(canvas, textures, wireframe.as_ref(), now, scheme);
+    }
+
+    /// what goes over those too: a medal won, the credits' bar
+    pub(super) fn paint_over(&mut self, canvas: &Canvas, textures: &Textures, now: Instant, scheme: Scheme) {
+        self.results.paint_over(canvas, textures, &mut self.art, now, scheme);
     }
 
     /// the main menu waits for the player, w/o a message over it: the help screen opens there

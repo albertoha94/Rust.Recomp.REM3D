@@ -452,8 +452,13 @@ fn turn(canvas: &Canvas, textures: &Textures, [x, y, w, _]: Place, page: usize, 
     }
 }
 
+/// a won medal's place in the sheet, by its number from 0
+pub(super) fn picture(medal: usize) -> [u8; 2] {
+    CELLS[KINDS[medal.min(MEDALS - 1)] as usize]
+}
+
 /// a medal of the game's sheet, at 4x; shine: how far on the rayed ones' is
-fn star(canvas: &Canvas, sheet: &TextureHandle, cell: [u8; 2], [x, y, w, h]: Place, shine: f32) {
+pub(super) fn star(canvas: &Canvas, sheet: &TextureHandle, cell: [u8; 2], [x, y, w, h]: Place, shine: f32) {
     let [sx, sy] = cell.map(|i| (i as f32 * 35.0 + 1.0) * 4.0);
     canvas.part(sheet, [sx, sy, 132.0, 132.0], x, y, w, h, Color32::WHITE);
     if cell != RAYED {

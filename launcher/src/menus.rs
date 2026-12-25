@@ -306,7 +306,8 @@ pub struct TitleMenu {
     scheme_changed: Option<Instant>,
     /// what the notice says: the scheme changed, or a controller was unplugged
     notice_text: &'static str,
-    /// the loading screen or a message of the save's is over it all: the notice goes on top of that
+    /// the results, the loading screen or a message of the save's is over it all: the notice goes on
+    /// top of that
     covered: bool,
     /// a screen of ours drew the notice this frame (the title's, the hub's, OPTIONS); else it's
     /// drawn over everything (a mission)
@@ -389,7 +390,7 @@ impl TitleMenu {
             self.last_used.mouse(now, mouse, None);
             zakuro::take_menu_presses();
         }
-        // the loading screen and the save's messages have the mouse
+        // the results, the loading screen and the save's messages have the mouse
         self.covered = self.hub.covers(ctx, now, &Canvas::new(ctx), mouse);
         if self.covered {
             self.last_used.mouse(now, mouse, None);
@@ -407,6 +408,7 @@ impl TitleMenu {
         if self.covered {
             self.hub.paint_covers(&Canvas::new(ctx), textures, now, scheme);
         }
+        self.hub.paint_over(&Canvas::new(ctx), textures, now, scheme);
         // in a mission (play, its pages, the pause, help, the grid, the wheel, "Continue?"...): the
         // notice in the window's top corners over everything (the user: "Always on top, if its
         // necessary it should overlap."; mock 18), never on its own at a mission's start
@@ -956,6 +958,8 @@ enum Prompt {
     Buttons(Vec<&'static str>),
     /// the D-pad's left and right
     DPadLeftRight,
+    /// its up and down
+    DPadUpDown,
     /// the whole D-pad
     DPad,
 }
@@ -1493,6 +1497,7 @@ impl Canvas {
                 w
             }
             Prompt::DPadLeftRight => self.dpad(x, y, size, "leftright"),
+            Prompt::DPadUpDown => self.dpad(x, y, size, "updown"),
             Prompt::DPad => self.dpad(x, y, size, ""),
         }
     }
@@ -1546,7 +1551,7 @@ impl Canvas {
         let width = |prompt: &Prompt| match prompt {
             Prompt::Button(letter) => button(letter),
             Prompt::Buttons(letters) => letters.iter().map(|letter| button(letter) + PT).sum::<f32>() - PT,
-            Prompt::DPadLeftRight | Prompt::DPad => disc,
+            Prompt::DPadLeftRight | Prompt::DPadUpDown | Prompt::DPad => disc,
             Prompt::Key(name) => key(name),
             Prompt::Keys(names) => names.iter().map(|name| key(name) + PT).sum::<f32>() - PT,
         };

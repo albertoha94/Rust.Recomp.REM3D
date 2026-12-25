@@ -1,6 +1,6 @@
 # Mission results: design notes (RE:M3D)
 
-Written 2026-12-23. Not built; no mock yet. Facts checked by dev-recomp 2026-12-24 in hidden runs, results forced in a test build
+Written 2026-12-23; mock 22 (version B) approved and built 2026-12-24: where the proposals below differ from "As built", that one holds. Facts checked by dev-recomp 2026-12-24 in hidden runs, results forced in a test build
 (numbers, rank, gains, stage), unless said; the frames are the game's at 60 fps, from the first results frame (0) unless said.
 
 How sure each thing is:
@@ -23,11 +23,38 @@ How sure each thing is:
 | 2026-12-22 | The control scheme notice is always on top |
 | 2026-12-23 | Button signs follow the controller in use (`DESIGN-CONTROLLERS.md`) |
 | 2026-12-23 | "Saved." goes by itself after 1 s; a failed auto save is tried again, with no way on without saving (`DESIGN-LOADING.md`) |
+| 2026-12-24 | Mock 22, **version B**: numbers, rank, gains, and the three skills in use with level and progress before and after |
+| 2026-12-24 | The numbers count up; one press shows everything |
+| 2026-12-24 | No "Time bonus" line |
+| 2026-12-24 | 5-5's special way out: the save comes **before** the credits, and the credits can be skipped ("Skip" in the bar) |
 | standing | 16:9, 16:10, 21:9; controller, keyboard and mouse |
 | standing | It must look integrated: an earlier hub mock was "too basic" |
 | standing | The user approves a mock before anything is built |
 
 DUO is off. This is the solo screen; "DUO later" keeps the way open.
+
+## As built (2026-12-24)
+Mock: `screenshots/mock/m7/22_results.html`. Code: `overrides/results.c` (what the game hands over and is asked for) and
+`launcher/src/menus/hub/results.rs` (the screen, the clock, the presses).
+
+- **The order in time** is the table under "In which order". It ends with the last gain; without gains 0.2 s after the badge starts, or
+  as the rank has landed.
+- **HIGH SCORE's sound** (0x42): the game plays it at 1.8 s, our badge lands at 2.6 s. The game's is left out and the same sound is asked for as
+  the badge lands, or at the skip; once.
+- **Skills:** without one in use the screen is the mock's version A (no panel, larger rows). A level's points count from 0 again, so a bar that
+  goes up a level starts over with what was left.
+- **Medals** no longer hold back OK. The notice is ours from the results on, over the save, the loading, the hub or the credits, until a
+  mission is played again; in play it is still the game's.
+- **5-5:** as OK is pressed "credits seen" is set and the game sent its normal way, so its own save and its questions (a failed save
+  too) come first; where that goes on to the hub, the credits come instead. They start as the first time ("ALL MISSIONS CLEARED!"), without
+  the second save, and end in the title. The title's CREDITS can be skipped as before and shows the same bar.
+- **Rank letters:** S, A and B are made from the player's own copy when the game starts; C and D, small there, are our drawings
+  (`launcher/art/rank_C.png`, `rank_D.png`).
+- **Not known** (a second player, a gain or a mission without words): the game's own screen for those results, one line on stderr.
+- **After OK** the results' window is still there under the save's messages: from then on it leaves the pad alone. It once took A away from
+  "Overwrite save data?" (AUTO SAVE off) and from "Failed to save game.".
+- **16:10** has the missions' dark bands above and below: the game's picture is only 16:9 or 21:9 here. The mock fills them.
+- **For tests:** `REM3D_TEST_RESULTS` (see `test_set_up` in `results.c`).
 
 ## What the game does today
 
@@ -247,7 +274,8 @@ Forced in a test build unless said. Everything asked is answered; what wasn't re
 7. **Skills: can be read, so version B can be built.** sSkill `*0x8D58A4`, 12 bytes a skill: owned +0x1C, points +0x20, level +0x24; the
    equipped ones near +0x190. Points needed: table 0x8179C8 by the skill's type (0x8179E8): 9,000 / 16,000, 4,000 / 10,000,
    15,000 / 22,000, 17,000 / 32,000 for levels 2 / 3. The game adds the points in 0x4C09AC as the results open, so "before" must be read
-   ahead of it. Which of the three went up: `uGUI_ResultMain` +0x188..+0x18A.
+   ahead of it. **Each of the three gets the full Skill Points** (0x4C0E40); only with Infinity 7 (skill 29) in use that one alone gets them, and
+   no time bonus is added. The points are kept a level at a time, 0 at LV.3. Which of the three went up: `uGUI_ResultMain` +0x188..+0x18A.
 8. **Animation:** the bars' slide is all. No count, no shine; nothing worth keeping but the moving picture behind.
 9. **The special way out:** +0x18C is set for stage 5-5, rank B or better, while the flag "credits seen" (`0x92CD08`) isn't. Then: steps
    above. Seen in full once: results OK at 12 s, credits 12.8 to 213.3 s, saved as they end, the title at 218 s. No press skips them.
@@ -259,8 +287,7 @@ Forced in a test build unless said. Everything asked is answered; what wasn't re
 12. **A held button:** stays "held" (sPad +0x8C) from play into the results and gives no press (+0x94) there until it was let go and
     pressed again. Tested with the left mouse button and Enter. A click beside the game's OK does nothing.
 13. **Units:** `uGUI_ResultMain`'s class 0x87C5D4 (top, `*0x8B5C88`), `uGUI_ResultSub`'s 0x87C364 (touch). **Free slots:** 95 and 99-127.
-14. **A repeatable test:** done with hooks in a test build (environment settings for score, rank, gains, stage, time); not in the project. It
-    must be added as a test-only switch when the screen is built.
+14. **A repeatable test:** `REM3D_TEST_RESULTS` in `overrides/results.c`: ends a mission by itself and sets stage, score, kills, combo, time and gains.
 
 **Not reached:** a medal's notice in the middle of play; real play to a rank (all results were forced, but the rank for a given score is the
 game's own); DUO.
@@ -326,6 +353,13 @@ Hidden and muted, one instance at a time, on a copy of the save folder; no commi
 19. Time from OK to the hub: no longer than the game's own beyond the spread of five runs.
 20. An unknown gain (forced): the game's own screen, one log line.
 21. Repeated screen grabs differ while it counts.
+
+**Run on 2026-12-24** (hidden, on a copy of the save, results forced; 0.3.0's code with this screen): 1-9, 11, 12, 14-16, 18-21 as asked, with
+these limits: 1's save is byte for byte the game's own for one set with all kinds of gains, the ranks were checked by their thresholds;
+16's TYPE B-D only as OK works there, printed A by a simulated pad. 10: score and medals after a restart, the NEW marks only by the save's bytes.
+13: goes to the title as the game's, same save, also after a failed one and when closed during the credits. 17: the focus coming
+back was tested by messages, not by a real click. 19: 5.3 s from OK to the hub's menu, the game's own 6.0 s (five runs each).
+A real controller, real play to a rank, macOS, Linux and the Steam Deck are untested.
 
 **No real screenshot exists, so look at these in the build:** ranks C and D large, a medal's notice, the scheme notice, a full list,
 5-5's way out, a time up with points.

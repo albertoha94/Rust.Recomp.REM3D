@@ -50,6 +50,7 @@ int zakuro_save_lost(void);
 /* loading.c */
 int rem3d_unit_hidden(Context *ctx, uint32_t unit);
 int rem3d_save_sound(Context *ctx);
+int rem3d_results_sound(Context *ctx); /* results.c */
 int rem3d_save_retries(void);
 void rem3d_save_messages(Context *ctx, uint32_t manager, uint64_t now, int busy);
 void rem3d_new_game_asks(Context *ctx, uint32_t box);
@@ -635,6 +636,11 @@ static uint32_t unit_sound(Context *ctx, uint32_t at, uint32_t unit, uint32_t id
     if (back == RECOMP_STOPPED) return RECOMP_STOPPED;
     sound_call_back(ctx);
     return 0;
+}
+
+/* results.c */
+uint32_t rem3d_unit_sound(Context *ctx, uint32_t at, uint32_t unit, uint32_t id) {
+    return sound_call.at || !mem_read32(ctx, SOUND_PTR) ? 0 : unit_sound(ctx, at, unit, id);
 }
 
 /* one of the sounds the launcher's dialog asked for, the rest next time */
@@ -2200,6 +2206,6 @@ RECOMP_OVERRIDE(0x005AC1D8) {
     case 0x004CAD3C: case 0x004C4FA8: hub_back_ms = now_ms(); break;
     case 0x004AF8E0: case 0x004AF9E0: continue_answered = 1; /* "Continue?", by itself or by the player */
     }
-    if (rem3d_save_sound(ctx)) RETURN_TO(ctx->r[14]);
+    if (rem3d_save_sound(ctx) || rem3d_results_sound(ctx)) RETURN_TO(ctx->r[14]);
     TAIL_CALL(RECOMP_ORIGINAL(0x005AC1D8));
 }

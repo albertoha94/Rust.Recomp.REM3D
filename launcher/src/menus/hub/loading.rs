@@ -121,7 +121,7 @@ impl Loading {
     }
 }
 
-fn hot(messages: &HashMap<String, String>, view: &View) -> bool {
+pub(super) fn hot(messages: &HashMap<String, String>, view: &View) -> bool {
     messages.get(&format!("mission_name_{}{}", view.level + 1, view.number + 1)).is_some_and(|name| super::select::coloured(name).1)
 }
 

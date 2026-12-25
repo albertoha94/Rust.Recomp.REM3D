@@ -63,6 +63,7 @@ void menu_buttons_frame(int in_menu); /* menus.c */
 void help_frame(Context *ctx, int playing, int takes);
 void continue_frame(Context *ctx);      /* menus.c */
 void loading_frame(Context *ctx);       /* loading.c */
+void results_frame(Context *ctx, int in_play); /* results.c */
 void hud_pieces_frame(void);            /* single_screen.c */
 void pause_frame(Context *ctx);         /* menus.c */
 void focus_pause_frame(int stepping, int in_play, unsigned takes, unsigned acts); /* focus_pause.c */
@@ -265,6 +266,7 @@ void aim_game_frame(Context *ctx) {
     keyboard_frame(ctx, in_play && takes);
     continue_frame(ctx);
     loading_frame(ctx);
+    results_frame(ctx, in_play && takes && !hub_is_up());
     pause_frame(ctx);
     focus_pause_frame((int)stepping, in_play, takes, acts);
     signal_wheel_frame(ctx, in_play && takes && !hub_is_up(), acts);
