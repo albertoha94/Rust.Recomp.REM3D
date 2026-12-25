@@ -7,8 +7,8 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 
 | System | Status |
 |---|---|
-| Windows | ✅ Runs: release `.zip` (0.2.0), or built from source |
-| Linux / macOS | ❌ The build script is Windows only |
+| Windows | ✅ Runs: release `.zip` (0.3.0), or built from source |
+| Linux / macOS | ❌ Not yet: the release and the build script are Windows only; Mac and Steam Deck versions are in the works |
 
 **This repository contains no part of the game.** You need your own decrypted dump: see "Download and play" below.
 
@@ -36,11 +36,15 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | Saves and settings in `%APPDATA%\REM3D` | ✅ Tested |
 | Upscaled textures: the setup makes the game's textures and menu pictures 4 times as wide and high, on your PC, from your copy; `--graphics original` turns them off | ✅ Tested |
 | RECOMP SETTINGS (OPTIONS, from the title and the pause): window, upscaled or original graphics, resolution (Auto fits your screen), 30 or 60 fps, overall volume | ✅ Tested |
+| A failed save keeps the old one, and the game says so instead of hanging | ✅ Tested |
 
 ### Menus
 
 | Feature | Status |
 |---|---|
+| Our own loading screen: the mission, its stage and who goes with which weapons and skills; loads take no longer | ✅ Tested |
+| Our own save messages, in one window with PC wording; a notice such as "Saved." goes by itself after 1 s | ✅ Tested |
+| The intro plays full screen, without the touch screen's popup | ✅ Tested |
 | Our own title menu, drawn from the game's art: PRESS START, NEW GAME / CONTINUE, THE MERCENARIES / OPTIONS | ✅ Tested |
 | Our own options menu: CONTROL (with Details showing your keys), GAME, AUDIO, DEFAULT; from the title and the pause menu | ✅ Tested |
 | Screens fade in and out, never pop | ✅ Tested |
@@ -53,7 +57,7 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | The game's prompts show the controller button that answers them, with your bindings: A for the action in TYPE A, the swapped Xbox letter in TYPE B and D and after an F2 rebind, L / R and the D-pad in TYPE C | ✅ Tested in TYPE A; ⚠️ TYPE B, C and D not tested yet |
 | On the keyboard the game's prompts show the key instead, drawn in the game's disc style in the disc's place: E for the action (pick up, time bonus, jump down, the item panel) and for a grab's Y, the bound key or mouse button for other grab letters (Q, R, T), Shift and 1-4 in TYPE C; on the controller the item panel's fixed Y shows the button that picks up (A in TYPE A) | ✅ Tested in TYPE A; ⚠️ TYPE B, C and D not tested yet |
 | Signal wheel in TYPE A: hold B (keyboard: T) a moment in a mission to see which D-pad direction (1 2 3 4) sends which signal | ✅ Tested |
-| "Control scheme changed." and "Control disconnected" in the top corners in missions too, over everything, with the icon of the controller you use; one of another kind counts as a change; any controller unplugged shows it (only the one in use pauses), and with none left the prompts switch to the keyboard | ✅ Tested in 0.2.0; ⚠️ other controllers' icons not tested on real ones yet |
+| "Control scheme changed." and "Control disconnected" in the top corners in missions too, over everything, with the icon of the controller you use; one of another kind counts as a change; any controller unplugged shows it (only the one in use pauses), and with none left the prompts switch to the keyboard | ✅ Tested in 0.2.0; ⚠️ other controllers' icons only with simulated ones |
 | Inventory grid on Tab in a mission: weapons, herb, grenades and skills; equip or use with E or a click; on the controller Y in TYPE A, A selects | ✅ Tested |
 | "F1 Help" shown for 8 s when a mission starts (keyboard and mouse) | ⚠️ Not tested yet |
 
@@ -61,8 +65,9 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 
 | Feature | Status |
 |---|---|
-| Xbox controller | ✅ Tested in 0.2.0; ⚠️ now read through SDL3, not tested on a real one yet |
-| PS5, Switch Pro and Steam Deck controllers, built from source for now: each shows its own buttons in every bar, on the help screen and in the game's prompts; on a Switch controller A (right) selects and B (bottom) goes back | ⚠️ Not tested on real ones yet |
+| Xbox controller | ✅ Tested |
+| PS5 and Switch Pro controllers: each shows its own buttons in every bar, on the help screen and in the game's prompts; on a Switch controller A (right) selects and B (bottom) goes back | ⚠️ Only tested with simulated ones |
+| Switch 2 Pro controller, by USB cable only, with Steam closed | ⚠️ Not tested yet |
 | Keyboard and mouse: W A S D, mouse buttons, rebindable (F2) | ✅ Tested |
 | Mouse aiming: hold the right button and the mouse aims, the same at 30 and 60 fps; the game's AIM SPEED applies | ✅ Tested |
 | In missions the pointer is hidden and held in the window, so a click never leaves the game; it comes back on pause, menus and Alt+Tab | ✅ Tested |
@@ -70,10 +75,11 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 
 ## Download and play
 
-For Windows 10 and 11, 64-bit. **0.2.0 has been tested with CONTROL TYPE A, on keyboard and mouse and on an Xbox
-controller;** TYPE B, C and D on a controller haven't been tested with it yet. Please report what you find.
+For Windows 10 and 11, 64-bit. **0.3.0 has been tested with CONTROL TYPE A, on keyboard and mouse and on an Xbox
+controller;** PS5 and Switch controllers only with simulated ones, and TYPE B, C and D on a controller not by hand yet.
+Please report what you find.
 
-1. **Download** `Rust.Recomp.REM3D-v0.2.0-windows-x64.zip` from
+1. **Download** `Rust.Recomp.REM3D-v0.3.0-windows-x64.zip` from
    [Releases](https://github.com/albertoha94/Rust.Recomp.REM3D/releases) and unzip it into a folder of its own (in
    Downloads, for example). It holds no part of the game.
 2. **Set it up, once:** double-click `rem3d-setup.exe` and pick your game file when it asks, or put the file beside
@@ -96,7 +102,7 @@ controller;** TYPE B, C and D on a controller haven't been tested with it yet. P
 3. **Play:** start `rem3d.exe`. Without a set-up game it offers to run the setup.
 
 **Updating:** unzip the new version over the old folder, replacing its files, and keep the `game` folder. Start
-`rem3d.exe`: if the new version needs it, it offers to run the setup, which makes only what changed, usually in about a minute.
+`rem3d.exe`: if the new version needs it, it offers to run the setup, which makes only what changed, usually in a minute or two.
 Updating from 0.1.0 takes the 10 minutes one last time, because 0.1.0 didn't keep what the setup needs for this.
 The upscaled textures come with the setup too: if the game starts without them, run `rem3d-setup.exe` once.
 `rem3d-setup.exe --force` makes everything again.
@@ -308,7 +314,8 @@ How the port works and what comes next: [PORT_ROADMAP.md](PORT_ROADMAP.md).
 - Built at compile time, not stored here: the crates in `launcher/Cargo.lock` and `setup/Cargo.lock`, under their own
   licences.
 - [SDL3](https://github.com/libsdl-org/SDL) (zlib licence) reads the controllers; it's built from source into `rem3d.exe`.
-  [libusb](https://github.com/libusb/libusb) (LGPL-2.1) is optional, a DLL of its own beside it.
+  [libusb](https://github.com/libusb/libusb) (LGPL-2.1) is a DLL of its own beside it in the release zip, for a
+  Switch 2 Pro controller over USB; another build of it can take its place, and the game runs without it.
 - The PS5, Switch and Steam Deck pictures (`launcher/art/`) are drawings of ours. PlayStation, Nintendo Switch, Xbox and
   Steam Deck belong to their owners, who have nothing to do with this project.
 - The release zip also holds clang and lld from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (Apache-2.0 with

@@ -19,6 +19,10 @@ lld go into the zip, trimmed (tools\release\trim-llvm-mingw.py). Its folder: -Ll
 -RealEsrgan: the unzipped portable realesrgan-ncnn-vulkan for Windows (v0.2.5.0,
 https://github.com/xinntao/Real-ESRGAN/releases), else %REALESRGAN%, else C:\tools\realesrgan. Only
 what the setup runs goes into the zip, each file checked by its SHA-256.
+
+libusb-1.0.dll, for a Switch 2 Pro controller over USB: libusb's Windows release (1.0.30,
+https://github.com/libusb/libusb/releases) unpacked into build\libusb before building rem3d.exe
+(.cargo\config.toml), checked by its SHA-256.
 #>
 param(
     [string]$LlvmMingw = $env:LLVM_MINGW,
@@ -66,6 +70,11 @@ foreach ($file in $upscaler.Keys) {
         throw "$RealEsrgan\$file is missing or isn't the expected one: give the folder of the portable realesrgan-ncnn-vulkan (v0.2.5.0) with -RealEsrgan"
     }
 }
+# what SDL loads beside rem3d.exe for a Switch 2 Pro over USB: the DLL of libusb 1.0.30's release
+$libusb = "$root\build\libusb\VS2022\MS64\dll\libusb-1.0.dll"
+if (-not (Test-Path -LiteralPath $libusb) -or (Get-FileHash -Algorithm SHA256 -LiteralPath $libusb).Hash -ne '7cbf37e76dae9c840c7e8dbf7348ee8897dcc86c8ba45e46ada60b89411569f7') {
+    throw "$libusb is missing or isn't the expected one: unpack libusb-1.0.30.7z (https://github.com/libusb/libusb/releases/tag/v1.0.30) into build\libusb"
+}
 $python = "$root\.venv\Scripts\python.exe"
 if (-not (Test-Path -LiteralPath $python)) { $python = 'python' }
 
@@ -75,11 +84,21 @@ $stage = "$out\$name"
 $zip = "$out\$name-windows-x64.zip"
 New-Item -ItemType Directory -Force $out | Out-Null
 
-# 1. the programs: rem3d.exe without the game linked in, and the setup
-Push-Location -LiteralPath "$root\launcher"
-try { Invoke-Step 'build rem3d.exe (feature dll)' { cargo build --release --features dll --target-dir "$out\target" } } finally { Pop-Location }
-Push-Location -LiteralPath "$root\setup"
-try { Invoke-Step 'build rem3d-setup.exe' { cargo build --release --target-dir "$out\target" } } finally { Pop-Location }
+# 1. the programs: rem3d.exe without the game linked in, and the setup. Error messages in them name
+# source files: without this PC's folders (and so the user's name), only what comes after them
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }
+$before = $env:CARGO_ENCODED_RUSTFLAGS, $env:CFLAGS, $env:CXXFLAGS
+# of two that fit, rustc takes the later one
+$env:CARGO_ENCODED_RUSTFLAGS = @("$env:USERPROFILE=~", "$cargoHome=cargo", "$root=rem3d" | ForEach-Object { "--remap-path-prefix=$_" }) -join [char]0x1f
+# the same for SDL's C: the function's name instead of the file's (SDL_assert.h leaves SDL_FILE
+# to us; Visual Studio's projects take C's flags from C++'s too)
+$env:CFLAGS = $env:CXXFLAGS = '/DSDL_FILE=__FUNCTION__'
+try {
+    Push-Location -LiteralPath "$root\launcher"
+    try { Invoke-Step 'build rem3d.exe (feature dll)' { cargo build --release --features dll --target-dir "$out\target" } } finally { Pop-Location }
+    Push-Location -LiteralPath "$root\setup"
+    try { Invoke-Step 'build rem3d-setup.exe' { cargo build --release --target-dir "$out\target" } } finally { Pop-Location }
+} finally { $env:CARGO_ENCODED_RUSTFLAGS, $env:CFLAGS, $env:CXXFLAGS = $before }
 $exe = "$out\target\release\rem3d.exe"
 $setup = "$out\target\release\rem3d-setup.exe"
 
@@ -100,8 +119,9 @@ if (Test-Path -LiteralPath $stage) { Remove-Item -Recurse -Force -LiteralPath $s
 New-Item -ItemType Directory -Force "$stage\overrides", "$stage\link" | Out-Null
 Copy-Item -LiteralPath $exe, $setup -Destination $stage
 Copy-Item -LiteralPath "$root\README.md", "$root\LICENSE" -Destination $stage
-# RecompLauncher's file (its Easy Setup runs rem3d-setup.exe, then rem3d.exe)
-Copy-Item -LiteralPath "$root\tools\release\recomplauncher.json" -Destination $stage
+Copy-Item -LiteralPath $libusb -Destination $stage
+# RecompLauncher's file (its Easy Setup runs rem3d-setup.exe, then rem3d.exe), with its Windows parts only
+Invoke-Step 'make recomplauncher.json for Windows' { & $python -I "$root\tools\release\windows-manifest.py" "$root\tools\release\recomplauncher.json" "$stage\recomplauncher.json" }
 Copy-Item -LiteralPath "$link\librem3d.a" -Destination "$stage\link"
 Copy-Item -Path "$root\overrides\*.c" -Destination "$stage\overrides"
 Copy-Item -Recurse -LiteralPath "$out\clang" -Destination "$stage\clang"
@@ -131,6 +151,7 @@ $fonts = [pscustomobject]@{ version = $fonts[0]; manifest_path = $fonts[1] }
 New-Item -ItemType Directory -Force "$stage\licenses\egui-fonts" | Out-Null
 Copy-Item -Path (Join-Path (Split-Path $fonts.manifest_path) 'fonts\*.txt') -Destination "$stage\licenses\egui-fonts"
 Copy-Item -LiteralPath (Join-Path (Split-Path $sdl.manifest_path) 'SDL\LICENSE.txt') -Destination "$stage\licenses\SDL3.txt"
+Copy-Item -LiteralPath "$root\tools\release\libusb-license.txt" -Destination "$stage\licenses\libusb.txt"
 @"
 Third-party software in this release
 =====================================
@@ -160,6 +181,10 @@ rem3d.exe         includes zakuro (https://github.com/fearkov/zakuro, MIT), with
                   - egui's built-in fonts, $($fonts.version): Ubuntu Light (Ubuntu Font Licence 1.0),
                     Noto Emoji (SIL OFL 1.1), Hack (MIT/Bitstream Vera) and emoji-icon-font (MIT);
                     licences in licenses\egui-fonts\.
+libusb-1.0.dll    libusb 1.0.30 (LGPL-2.1, licenses\libusb.txt), unchanged from its official release
+                  (https://github.com/libusb/libusb/releases/tag/v1.0.30, where its source is too);
+                  SDL loads it for a Switch 2 Pro controller over USB. Any compatible
+                  libusb-1.0.dll can take its place.
 link\librem3d.a   the list of functions rem3d.exe gives the game's code (made from rem3d.exe).
 link\pieces.txt   the list the setup tells this release's parts by.
 
@@ -172,7 +197,7 @@ $(Get-Content -Raw -LiteralPath "$root\zakuro\LICENSE")
 $allowed = @(
     '^rem3d\.exe$', '^rem3d-setup\.exe$', '^README\.md$', '^LICENSE$', '^THIRD-PARTY\.txt$', '^recomplauncher\.json$',
     '^realesrgan\\(realesrgan-ncnn-vulkan\.exe|vcomp140\.dll|LICENSE\.txt|models\\realesrgan-x4plus\.(bin|param))$',
-    '^link\\librem3d\.a$', '^link\\pieces\.txt$', '^overrides\\[a-z_]+\.c$', '^licenses\\egui-fonts\\[\w.-]+\.txt$', '^licenses\\SDL3\.txt$',
+    '^link\\librem3d\.a$', '^link\\pieces\.txt$', '^overrides\\[a-z_]+\.c$', '^licenses\\egui-fonts\\[\w.-]+\.txt$', '^licenses\\(SDL3|libusb)\.txt$', '^libusb-1\.0\.dll$',
     '^clang\\LICENSE\.TXT$', '^clang\\licenses-mingw-w64\\COPYING[\w.-]*$',
     '^clang\\bin\\[\w.+-]+\.(exe|dll|cfg)$',
     '^clang\\include\\[\w\\/.+-]+\.(h|inl)$', '^clang\\x86_64-w64-mingw32\\(include\\[\w\\/.+-]+\.(h|inl)|lib\\[\w.+-]+\.(a|o))$',
@@ -189,6 +214,13 @@ foreach ($overrideFile in Get-ChildItem -LiteralPath "$stage\overrides") {
 $bytes = [IO.File]::ReadAllBytes("$stage\rem3d.exe")
 $text = [Text.Encoding]::ASCII.GetString($bytes)
 if (-not $text.Contains('rem3d_game.dll')) { throw 'rem3d.exe is not the dll build' }
+if (-not $text.Contains('libusb-1.0.dll')) { throw "rem3d.exe was built without libusb: delete $out\target and run this again" }
+foreach ($program in 'rem3d.exe', 'rem3d-setup.exe') {
+    $strings = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$stage\$program")).Replace('/', '\')
+    foreach ($folder in $env:USERPROFILE, $cargoHome, $root) {
+        if ($strings.IndexOf($folder, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$program names this PC's folder ${folder}: delete $out\target and run this again" }
+    }
+}
 $resources = (& $readobj --coff-resources "$stage\rem3d.exe") -join "`n"
 if ($resources -match 'ICON') { throw 'rem3d.exe has an icon in it, which would be the game''s' }
 

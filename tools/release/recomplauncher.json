@@ -24,7 +24,7 @@
     "program": [
       "rem3d-setup.exe",
       "RE The Mercenaries 3D.app",
-      "Rust.Recomp.REM3D-v0.2.0-linux-x86_64.AppImage"
+      "Rust.Recomp.REM3D-v0.3.0-linux-x86_64.AppImage"
     ],
     "args": [
       "{input:game}",
@@ -43,7 +43,7 @@
     "program": [
       "rem3d.exe",
       "RE The Mercenaries 3D.app",
-      "Rust.Recomp.REM3D-v0.2.0-linux-x86_64.AppImage"
+      "Rust.Recomp.REM3D-v0.3.0-linux-x86_64.AppImage"
     ],
     "args": [
       "--data",

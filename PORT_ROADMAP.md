@@ -1061,6 +1061,21 @@ per mock 1; the game's own logic still runs them.
     says "set up already". The updated folder started and loaded the texture pack.
   - Notes to publish with it: TYPE A tested by hand on keyboard and mouse and an Xbox controller; TYPE B/C/D on a
     controller, other controllers, 16:10 and RecompLauncher's own settings page not.
+- **0.3.0, Windows x64 (2026-12-24).** `package.ps1 -Out build\release-0.3.0` makes
+  `Rust.Recomp.REM3D-v0.3.0-windows-x64.zip` (92.1 MB, 379 files): 0.2.0's files plus `libusb-1.0.dll` (1.0.30,
+  checked by SHA-256) and its licence, SDL3's licence and `overrides\loading.c`. Nothing of the game. Windows only
+  (the user): the zip's `recomplauncher.json` is made without the Mac and Linux parts
+  (`tools/release/windows-manifest.py`). The programs no longer name the build PC's folders, as 0.1.0's and 0.2.0's
+  did; `package.ps1` stops if they do.
+  - Fresh unzip, PATH only Windows' folders, APPDATA empty: 14:16 (code 7:39 for 360 files, textures 6:16 for 617).
+  - Update over a set-up 0.2.0: 1:11, 16 of 360 files compiled and 30 textures upscaled again; code, textures and data
+    are then the same as the fresh install's. Run again it says "set up already". Before the setup `rem3d.exe` says it
+    has to run and ends with 1.
+  - Hidden runs: an empty save to the first mission; 3-4 to its time up, results, auto save and on to the next try;
+    "You Are Dead" and "Continue?" (Yes and No) in both graphics, and "MISSION START" / "MISSION OVER" upscaled, in the
+    right colours; a write-protected save (the message, the old save unchanged); simulated Xbox, PS5 and Switch
+    controllers; the menus without `libusb-1.0.dll`.
+  - Not tested: real PS5 and Switch controllers, TYPE B/C/D on a controller, Windows 10, RecompLauncher itself.
 
 ## What stays 3DS-shaped, and why
 
