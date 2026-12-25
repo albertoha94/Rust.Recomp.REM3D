@@ -111,8 +111,9 @@ fn plain(format: u8) -> Option<(usize, fn(&[u8]) -> [u8; 4])> {
     Some(match format {
         3 => (4, rgba8),
         17 => (3, rgb8),
-        1 => (2, rgba5551),
-        2 => (2, rgba4444),
+        // (the game's own table, 0x84008C in its code)
+        1 => (2, rgba4444),
+        2 => (2, rgba5551),
         4 => (2, rgb565),
         16 => (1, la4),
         _ => return None,

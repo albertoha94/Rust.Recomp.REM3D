@@ -35,8 +35,11 @@ use crate::system::{self, free_space, whole_file, EndsWithUs, UPSCALER as PROGRA
 use crate::{log, say, step, Progress, Step};
 
 /// goes up when what is made changes, here or in pictures.rs: the next setup then makes all of it
-/// again
-const METHOD: &str = "1";
+/// again, but for what `still_right` keeps
+const METHOD: &str = "2";
+/// 0.2.0's. It read two pairs of format numbers the wrong way round (the death screens and mission
+/// messages came out blue)
+const METHOD_BEFORE: &str = "1";
 const MODEL: &str = "realesrgan-x4plus";
 /// a picture in the pack is at most this wide or high; the few textures it halves are 1024 wide
 const LARGEST: i32 = 2048;
@@ -151,11 +154,13 @@ fn try_make(romfs: &Path, upscaler: &Path, out: &Path) -> Result<String, String>
 
     // what an earlier run finished, if it was made the same way and is still whole
     let _ = std::fs::remove_dir_all(&work);
-    let earlier = noted(out, &dir, &id);
+    let earlier = match noted(out, &dir, &id) {
+        None => noted(out, &dir, &id_by(&upscaler, METHOD_BEFORE)?),
+        now => now,
+    };
     if earlier.is_none() {
         forget(out);
     }
-    let _ = std::fs::remove_file(out.join(MARKER));
     for part in ["pack", "menu", "work/trial"] {
         std::fs::create_dir_all(dir.join(part)).map_err(|e| format!("could not create {}: {e}", dir.join(part).display()))?;
     }
@@ -163,7 +168,10 @@ fn try_make(romfs: &Path, upscaler: &Path, out: &Path) -> Result<String, String>
         earlier.unwrap_or_default().into_par_iter().filter(|(file, (_, noted))| sum(&texture_set::place(out, file)).as_ref() == Some(noted)).collect();
 
     let (jobs, menus) = jobs(romfs)?;
+    still_right(&mut noted, &jobs);
     let mut list = List::new(&dir, &id, &noted)?;
+    // not sooner: made.txt now says what is there
+    let _ = std::fs::remove_file(out.join(MARKER));
     let (done, todo): (Vec<&Job>, Vec<&Job>) = jobs.iter().partition(|job| job.files().iter().all(|file| noted.contains_key(file)));
     if !done.is_empty() {
         say(&format!("Textures: {} of {} there already.", done.len(), jobs.len()));
@@ -427,8 +435,12 @@ fn sum(path: &Path) -> Option<String> {
 
 /// what a set is made with: this method, and the upscaler's program and model
 fn id(upscaler: &Path) -> Result<String, String> {
+    id_by(upscaler, METHOD)
+}
+
+fn id_by(upscaler: &Path, method: &str) -> Result<String, String> {
     let mut hash = Sha256::new();
-    part(&mut hash, METHOD.as_bytes());
+    part(&mut hash, method.as_bytes());
     for name in [PROGRAM.to_owned(), format!("models/{MODEL}.param"), format!("models/{MODEL}.bin")] {
         part(&mut hash, name.as_bytes());
         part(&mut hash, &std::fs::read(upscaler.join(&name)).map_err(|e| format!("{name} can't be read ({e})"))?);
@@ -458,6 +470,14 @@ impl List {
         }
         Ok(())
     }
+}
+
+/// leaves of an earlier run's files the ones to keep. Not one that is no longer made: the ones
+/// METHOD_BEFORE read as another format have the same hash as their new ones, and Zakuro takes the
+/// first it finds
+fn still_right(noted: &mut Noted, jobs: &[Job]) {
+    let keep: HashSet<String> = jobs.iter().flat_map(|job| job.files()).collect();
+    noted.retain(|file, _| keep.contains(file));
 }
 
 /// the files an earlier run noted: from made.txt if it was cut short, from its marker otherwise;
@@ -667,16 +687,16 @@ fn texture(path: &str, data: &[u8]) -> Option<Job> {
     }
     let (sizes, what) = (word(data, 8)?, word(data, 12)?);
     let (width, height, images) = (sizes >> 6 & 0x1FFF, sizes >> 19 & 0x1FFF, what & 0xFF);
-    // the engine's format numbers, as the console's
+    // the engine's format numbers, as the console's: the game's own table (0x84008C in its code)
     let number = match what >> 8 & 0xFF {
         3 => 0,
         17 => 1,
-        1 => 2,
+        2 => 2,
         4 => 3,
-        2 => 4,
+        1 => 4,
         16 => 9,
-        14 => 10,
-        15 => 11,
+        15 => 10,
+        14 => 11,
         11 => 12,
         12 => 13,
         _ => return None,
@@ -761,6 +781,38 @@ mod tests {
         assert!(noted(&out, &dir, "x") == Some(noted_now));
         assert!(noted(&out, &dir, "y").is_none());
         std::fs::remove_dir_all(&out).unwrap();
+    }
+
+    /// a .tex file of one flat 64 x 64 picture
+    fn tex(number: u32, texel: &[u8]) -> Vec<u8> {
+        let words = [0x20A4, 64 << 6 | 64 << 19 | 1, number << 8 | 1];
+        let mut data = b"TEX\0".to_vec();
+        words.iter().for_each(|word: &u32| data.extend_from_slice(&word.to_le_bytes()));
+        data.extend(texel.iter().copied().cycle().take(64 * 64 * texel.len()));
+        data
+    }
+
+    #[test]
+    fn formats_are_read_as_the_game_reads_them() {
+        let first = |number, texel: &[u8]| texture("a", &tex(number, texel)).unwrap().picture().pixels[0];
+        // "You Are Dead" and the black behind "Continue?" (they came out purple and blue)
+        assert_eq!(first(1, &[0x1F, 0x71]), [0x77, 0x11, 0x11, 0xFF]);
+        assert_eq!(first(1, &[0x0F, 0x00]), [0, 0, 0, 0xFF]);
+        assert_eq!(first(2, &[0xFE, 0xFF]), [0xFF, 0xFF, 0xFF, 0]);
+        assert_eq!(first(4, &[0x00, 0xF8]), [0xFF, 0, 0, 0xFF]);
+        assert_eq!(first(3, &[4, 3, 2, 1]), [1, 2, 3, 4]);
+        assert!(texture("a", &tex(1, &[0x0F, 0x00])).unwrap().name.ends_with("_4"));
+    }
+
+    #[test]
+    fn an_update_keeps_what_was_right() {
+        let jobs = [1, 2].map(|texel| texture("a", &tex(1, &[texel, 0])).unwrap());
+        let mut noted: Noted = jobs.iter().flat_map(|job| job.files()).map(|file| (file, (1, String::new()))).collect();
+        // read as another format then: the same hash, another name
+        let wrong = jobs[0].files()[0].replace("_4.png", "_2.png");
+        noted.insert(wrong.clone(), (1, String::new()));
+        still_right(&mut noted, &jobs);
+        assert!(noted.len() == 2 && !noted.contains_key(&wrong));
     }
 
     /// the 617 textures the user approved the samples of, from this PC's extracted files

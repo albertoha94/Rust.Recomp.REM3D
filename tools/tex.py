@@ -6,7 +6,7 @@ follow at 0x10, first mip first, in the 3DS GPU's layout: 8x8 tiles in rows,
 pixels in Morton order inside a tile, rows top first as the GUI uses them
 (textures for 3D planes, such as the title logo, come out upside down).
 
-Formats seen: 3 RGBA8, 17 RGB8, 1/2/4 16-bit (RGBA5551, RGBA4444, RGB565),
+Formats seen: 3 RGBA8, 17 RGB8, 1/2/4 16-bit (RGBA4444, RGBA5551, RGB565),
 16 LA4 (the fonts: alpha in the low nibble), 11 ETC1, 12 ETC1 with 4-bit alpha.
 
 usage: python tools/tex.py <file.tex or folder> <out folder>
@@ -49,7 +49,7 @@ def _565(b, i):
     return ((v >> 11) * 255 // 31, ((v >> 5) & 63) * 255 // 63, (v & 31) * 255 // 31, 255)
 
 
-PLAIN = {3: (4, _rgba8), 17: (3, _rgb8), 1: (2, _5551), 2: (2, _4444), 4: (2, _565), 16: (1, _la4)}
+PLAIN = {3: (4, _rgba8), 17: (3, _rgb8), 1: (2, _4444), 2: (2, _5551), 4: (2, _565), 16: (1, _la4)}
 
 ETC_TABLES = [(2, 8), (5, 17), (9, 29), (13, 42), (18, 60), (24, 80), (33, 106), (47, 183)]
 

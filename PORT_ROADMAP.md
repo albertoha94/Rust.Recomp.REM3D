@@ -963,6 +963,13 @@ per mock 1; the game's own logic still runs them.
   - A `_BM` texture's alpha is a shine mask, not a shape. zakuro weighs colours by alpha when it makes the smaller
     copies, which changed far surfaces by 6 of 255 on average (33 at most). Our `pack.json` lists these textures in
     `data_alpha` and they get plain averages; packs without that list work as before.
+  - Wrong pictures in 0.2.0, fixed 2026-12-24 (`METHOD` 2; only `setup/src` matters to players, zakuro was right):
+    - The engine's formats 1 and 2 were swapped (1 is RGBA4, 2 is RGBA5551), and 14 and 15 (14 is A4, 15 is L4). The
+      game's own table is at 0x84008C in its code, by engine number: 0 4 2 0 3 8 7 5 0 0 6 12 13 0 11 10 9 1. 11 of
+      the 617: "You Are Dead" / "Continue?" (`dead_*_ID_MQ`) and the mission messages (`mission_*_ID_MQ`) in five
+      languages, blue and purple instead of red and black, and `Gothic_AM_NOMIP`.
+    - An update from 0.2.0 makes only the wrong ones again (`still_right`) and removes the 11 with the old names: they
+      have the same hash, and zakuro takes the first it finds.
   - Our menus draw the upscaled pictures too: `Image::big`, with places still in the original's units
     (`menus::size`), and copies at 1/2, 1/4 and 1/8 chosen by the size on screen, since egui has no mipmaps. The
     (R) by the title's logo comes from the plain enlargement; the upscaler garbles it.
