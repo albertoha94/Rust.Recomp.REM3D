@@ -1,0 +1,184 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Thu, 24 Dec 2026 21:10:00 -0600
+Subject: [PATCH 31/31] OpenGL draws pieces of the bottom screen over the top one
+
+The Vulkan presenter shows pieces of the bottom screen over the top one (a map
+a game asks for), dims the top screen behind the touch screen when it is
+called up and fades both; the OpenGL one did none of that. It draws them the
+same way now: part of a screen image, blended, or black for the dimming.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/zakuro-gpu/src/backend/gl.rs | 70 ++++++++++++++++++++++++++---
+ 1 file changed, 63 insertions(+), 7 deletions(-)
+
+diff --git a/crates/zakuro-gpu/src/backend/gl.rs b/crates/zakuro-gpu/src/backend/gl.rs
+index 57b6c42..1f70c3c 100644
+--- a/crates/zakuro-gpu/src/backend/gl.rs
++++ b/crates/zakuro-gpu/src/backend/gl.rs
+@@ -4,12 +4,14 @@ use std::collections::HashMap;
+ 
+ use glow::HasContext;
+ 
+-use super::{place, Overlay, OverlayVertex, PresentError, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
++use super::{place, popup_level, Overlay, OverlayMark, OverlayVertex, PresentError, POPUP_DIM, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
+ 
+ const VERTEX_SHADER: &str = r#"#version 330 core
+ // a single oversized triangle covers the viewport with no vertex buffer.
+ out vec2 uv;
+ uniform int orientation;
++// the part of the image shown: left, top, width, height
++uniform vec4 crop;
+ void main() {
+     vec2 position = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+     uv = vec2(position.x, 1.0 - position.y);
+@@ -20,6 +22,7 @@ void main() {
+     } else if (orientation == 270) {
+         uv = vec2(1.0 - uv.y, uv.x);
+     }
++    uv = crop.xy + uv * crop.zw;
+     gl_Position = vec4(position * 2.0 - 1.0, 0.0, 1.0);
+ }
+ "#;
+@@ -62,8 +65,11 @@ vec3 shown(sampler2D image) {
+ "#;
+ 
+ const SCREEN_MAIN: &str = r#"
++// how much of the picture is left of its colour, and how opaque it's drawn when blended
++uniform float light;
++uniform float opacity;
+ void main() {
+-    color = vec4(shown(screen), 1.0);
++    color = vec4(shown(screen) * light, opacity);
+ }
+ "#;
+ 
+@@ -145,8 +151,13 @@ pub struct GlPresenter {
+     filter: ScreenFilter,
+     integer: bool,
+     stereo: Stereo,
++    /// whether the game still asks for its pieces of the bottom screen over the top one
++    overlay_mark: OverlayMark,
+ }
+ 
++/// a whole screen image
++const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
++
+ impl GlPresenter {
+     /// loader resolves OpenGL function names, like the windowing library provides
+     ///
+@@ -214,6 +225,7 @@ impl GlPresenter {
+             filter: ScreenFilter::default(),
+             integer: false,
+             stereo: Stereo::default(),
++            overlay_mark: OverlayMark::default(),
+         })
+     }
+ 
+@@ -250,8 +262,8 @@ impl GlPresenter {
+         }
+     }
+ 
+-    /// the program, plus the uniforms both programs share
+-    fn use_program(&self, program: glow::Program) {
++    /// the program, plus the uniforms both programs share; crop is the part of the image shown
++    fn use_program(&self, program: glow::Program, crop: [f32; 4]) {
+         let gl = &self.gl;
+         unsafe {
+             gl.use_program(Some(program));
+@@ -264,6 +276,9 @@ impl GlPresenter {
+             if let Some(location) = gl.get_uniform_location(program, "orientation") {
+                 gl.uniform_1_i32(Some(&location), self.orientation.clockwise_angle());
+             }
++            if let Some(location) = gl.get_uniform_location(program, "crop") {
++                gl.uniform_4_f32(Some(&location), crop[0], crop[1], crop[2], crop[3]);
++            }
+         }
+     }
+ 
+@@ -274,13 +289,34 @@ impl GlPresenter {
+     }
+ 
+     fn draw_screen(&self, index: usize, viewport: Viewport) {
++        self.draw_part(index, viewport, WHOLE, 1.0, 1.0);
++    }
++
++    /// part of a screen image, its colours times light (0: black), blended over what's there when
++    /// it isn't opaque
++    fn draw_part(&self, index: usize, viewport: Viewport, crop: [f32; 4], light: f32, opacity: f32) {
+         let gl = &self.gl;
+-        self.use_program(self.program);
++        self.use_program(self.program, crop);
+         self.set_viewport(viewport);
+         unsafe {
++            for (name, value) in [("light", light), ("opacity", opacity)] {
++                if let Some(location) = gl.get_uniform_location(self.program, name) {
++                    gl.uniform_1_f32(Some(&location), value);
++                }
++            }
+             gl.active_texture(glow::TEXTURE0);
+             gl.bind_texture(glow::TEXTURE_2D, Some(self.textures[index]));
++            let blended = opacity < 1.0;
++            if blended {
++                gl.enable(glow::BLEND);
++                gl.blend_equation(glow::FUNC_ADD);
++                // the window itself stays opaque
++                gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
++            }
+             gl.draw_arrays(glow::TRIANGLES, 0, 3);
++            if blended {
++                gl.disable(glow::BLEND);
++            }
+         }
+     }
+ 
+@@ -288,7 +324,7 @@ impl GlPresenter {
+     fn draw_both(&self, viewport: Viewport) {
+         let gl = &self.gl;
+         let program = self.stereo_program;
+-        self.use_program(program);
++        self.use_program(program, WHOLE);
+         self.set_viewport(viewport);
+         unsafe {
+             let set = |name: &str, value: i32| {
+@@ -342,8 +378,18 @@ impl Presenter for GlPresenter {
+             gl.bind_vertex_array(Some(self.vertex_array));
+         }
+ 
+-        for (viewport, shown) in place(self.window.0, self.window.1, self.arrangement, self.orientation, self.top_width, self.integer, self.stereo, has_right) {
++        let places = place(self.window.0, self.window.1, self.arrangement, self.orientation, self.top_width, self.integer, self.stereo, has_right);
++        for &(viewport, shown) in &places {
+             match shown {
++                // the touch screen called up over the top one: the top screen dimmed behind it, and
++                // it partly see-through while it fades, as in the Vulkan presenter
++                Shown::Bottom if !bottom.is_empty() && self.arrangement == ScreenLayout::TopPopup => {
++                    let level = popup_level();
++                    for (top, _) in places.iter().filter(|(_, shown)| *shown != Shown::Bottom) {
++                        self.draw_part(1, *top, WHOLE, 0.0, POPUP_DIM * level);
++                    }
++                    self.draw_part(1, viewport, WHOLE, 1.0, level);
++                }
+                 Shown::Top if !top.is_empty() => self.draw_screen(0, viewport),
+                 Shown::Bottom if !bottom.is_empty() => self.draw_screen(1, viewport),
+                 Shown::Right => self.draw_screen(2, viewport),
+@@ -352,6 +398,16 @@ impl Presenter for GlPresenter {
+             }
+         }
+ 
++        // pieces of the bottom screen over the top one, when the game asks for them
++        let pieces = self.overlay_mark.take();
++        if !bottom.is_empty() && self.orientation == ScreenOrientation::North {
++            for (top, _) in places.iter().filter(|(_, shown)| *shown != Shown::Bottom) {
++                for (viewport, crop, opacity) in pieces.iter().flat_map(|piece| piece.layers(*top, self.top_width, WHOLE)) {
++                    self.draw_part(1, viewport, crop, 1.0, opacity);
++                }
++            }
++        }
++
+         unsafe {
+             self.gl.bind_vertex_array(None);
+             self.overlay.draw(&self.gl, overlay, self.window);
+-- 
+2.35.1.windows.2
+
