@@ -968,6 +968,10 @@ per mock 1; the game's own logic still runs them.
       game's own table is at 0x84008C in its code, by engine number: 0 4 2 0 3 8 7 5 0 0 6 12 13 0 11 10 9 1. 11 of
       the 617: "You Are Dead" / "Continue?" (`dead_*_ID_MQ`) and the mission messages (`mission_*_ID_MQ`) in five
       languages, blue and purple instead of red and black, and `Gothic_AM_NOMIP`.
+    - 19 textures (18 of the stages', and the hourglass) have alpha 0 over a tenth or more of a real picture (worst:
+      `s0050_03/05/06/07/11_obj00`). The setup took that for cut away and painted it over, but the game draws some of it
+      solid: a door frame in stage s0050 came out too dark. `Kind::Sheet` keeps the game's colours there;
+      `pictured_where_clear` finds them.
     - An update from 0.2.0 makes only the wrong ones again (`still_right`) and removes the 11 with the old names: they
       have the same hash, and zakuro takes the first it finds.
   - Our menus draw the upscaled pictures too: `Image::big`, with places still in the original's units

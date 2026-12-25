@@ -38,7 +38,7 @@ use crate::{log, say, step, Progress, Step};
 /// again, but for what `still_right` keeps
 const METHOD: &str = "2";
 /// 0.2.0's. It read two pairs of format numbers the wrong way round (the death screens and mission
-/// messages came out blue)
+/// messages came out blue), and painted over the part of a Kind::Sheet that is clear
 const METHOD_BEFORE: &str = "1";
 const MODEL: &str = "realesrgan-x4plus";
 /// a picture in the pack is at most this wide or high; the few textures it halves are 1024 wide
@@ -81,9 +81,14 @@ struct Job {
 }
 
 impl Job {
-    fn picture(&self) -> Picture {
+    /// as the game has it
+    fn raw(&self) -> Picture {
         let pixels = (0..self.height).flat_map(|y| (0..self.width).map(move |x| sample_texel(&self.data, self.format, self.width, x, y))).collect();
-        pictures::prepared(Picture { width: self.width as i32, height: self.height as i32, pixels }, self.kind)
+        Picture { width: self.width as i32, height: self.height as i32, pixels }
+    }
+
+    fn picture(&self) -> Picture {
+        pictures::prepared(self.raw(), self.kind)
     }
 
     fn area(&self) -> u64 {
@@ -154,9 +159,9 @@ fn try_make(romfs: &Path, upscaler: &Path, out: &Path) -> Result<String, String>
 
     // what an earlier run finished, if it was made the same way and is still whole
     let _ = std::fs::remove_dir_all(&work);
-    let earlier = match noted(out, &dir, &id) {
-        None => noted(out, &dir, &id_by(&upscaler, METHOD_BEFORE)?),
-        now => now,
+    let (earlier, before) = match noted(out, &dir, &id) {
+        None => (noted(out, &dir, &id_by(&upscaler, METHOD_BEFORE)?), true),
+        now => (now, false),
     };
     if earlier.is_none() {
         forget(out);
@@ -168,7 +173,7 @@ fn try_make(romfs: &Path, upscaler: &Path, out: &Path) -> Result<String, String>
         earlier.unwrap_or_default().into_par_iter().filter(|(file, (_, noted))| sum(&texture_set::place(out, file)).as_ref() == Some(noted)).collect();
 
     let (jobs, menus) = jobs(romfs)?;
-    still_right(&mut noted, &jobs);
+    still_right(&mut noted, &jobs, before);
     let mut list = List::new(&dir, &id, &noted)?;
     // not sooner: made.txt now says what is there
     let _ = std::fs::remove_file(out.join(MARKER));
@@ -287,8 +292,8 @@ fn try_make(romfs: &Path, upscaler: &Path, out: &Path) -> Result<String, String>
     }
     log(&format!("  the furthest an upscaled picture was from its texture: {worst:.1} of 255"));
 
-    // pack.json: how the names were made, and the textures whose alpha is a shine
-    let shines: Vec<String> = jobs.iter().filter(|job| job.kind == Kind::Shine).filter_map(|job| Some(format!("\"{}\"", job.name.split('_').nth(2)?))).collect();
+    // pack.json: how the names were made, and the textures whose colour shows where they're clear
+    let shines: Vec<String> = jobs.iter().filter(|job| job.kind.shows_clear()).filter_map(|job| Some(format!("\"{}\"", job.name.split('_').nth(2)?))).collect();
     let json = format!("{{\n  \"options\": {{ \"use_new_hash\": true, \"flip_png_files\": true }},\n  \"data_alpha\": [{}]\n}}\n", shines.join(", "));
     let json = write_whole(&dir, "pack/pack.json", json.as_bytes())?;
     list.note(&mut noted, vec![json])?;
@@ -474,9 +479,9 @@ impl List {
 
 /// leaves of an earlier run's files the ones to keep. Not one that is no longer made: the ones
 /// METHOD_BEFORE read as another format have the same hash as their new ones, and Zakuro takes the
-/// first it finds
-fn still_right(noted: &mut Noted, jobs: &[Job]) {
-    let keep: HashSet<String> = jobs.iter().flat_map(|job| job.files()).collect();
+/// first it finds. Nor, from METHOD_BEFORE, the sheets
+fn still_right(noted: &mut Noted, jobs: &[Job], before: bool) {
+    let keep: HashSet<String> = jobs.iter().filter(|job| !(before && job.kind == Kind::Sheet)).flat_map(|job| job.files()).collect();
     noted.retain(|file, _| keep.contains(file));
 }
 
@@ -616,6 +621,9 @@ fn jobs(romfs: &Path) -> Result<(Vec<Job>, HashMap<String, String>), String> {
         let done = *seen.entry(job.name.clone()).or_insert_with(|| {
             let Some((kind, wrap)) = treatment(&path, &names, job.format, job.width.max(job.height)) else { return false };
             (job.kind, job.wrap) = (kind, wrap);
+            if kind == Kind::Model && job.raw().pictured_where_clear() {
+                job.kind = Kind::Sheet;
+            }
             true
         });
         if !done {
@@ -794,7 +802,7 @@ mod tests {
 
     #[test]
     fn formats_are_read_as_the_game_reads_them() {
-        let first = |number, texel: &[u8]| texture("a", &tex(number, texel)).unwrap().picture().pixels[0];
+        let first = |number, texel: &[u8]| texture("a", &tex(number, texel)).unwrap().raw().pixels[0];
         // "You Are Dead" and the black behind "Continue?" (they came out purple and blue)
         assert_eq!(first(1, &[0x1F, 0x71]), [0x77, 0x11, 0x11, 0xFF]);
         assert_eq!(first(1, &[0x0F, 0x00]), [0, 0, 0, 0xFF]);
@@ -806,13 +814,21 @@ mod tests {
 
     #[test]
     fn an_update_keeps_what_was_right() {
-        let jobs = [1, 2].map(|texel| texture("a", &tex(1, &[texel, 0])).unwrap());
+        let job = |path: &str, kind| {
+            let mut job = texture(path, &tex(1, &[path.len() as u8, 0])).unwrap();
+            job.kind = kind;
+            job
+        };
+        let jobs = [job("a", Kind::Model), job("ab", Kind::Sheet), job("abc", Kind::Flat)];
         let mut noted: Noted = jobs.iter().flat_map(|job| job.files()).map(|file| (file, (1, String::new()))).collect();
         // read as another format then: the same hash, another name
-        let wrong = jobs[0].files()[0].replace("_4.png", "_2.png");
+        let wrong = jobs[2].files()[0].replace("_4.png", "_2.png");
         noted.insert(wrong.clone(), (1, String::new()));
-        still_right(&mut noted, &jobs);
-        assert!(noted.len() == 2 && !noted.contains_key(&wrong));
+        let mut now: Noted = noted.clone();
+        still_right(&mut noted, &jobs, true);
+        assert!(noted.len() == 2 && !noted.contains_key(&jobs[1].files()[0]) && !noted.contains_key(&wrong));
+        still_right(&mut now, &jobs, false);
+        assert!(now.len() == 3 && !now.contains_key(&wrong));
     }
 
     /// the 617 textures the user approved the samples of, from this PC's extracted files
@@ -826,6 +842,7 @@ mod tests {
                 Kind::Flat => "flat",
                 Kind::Font => "font",
                 Kind::Model => "model",
+                Kind::Sheet => "sheet",
                 Kind::Shine => "mask",
             };
             format!("{} {kind}{} {} {}", job.name, if job.wrap { "+wrap" } else { "" }, if job.small { "plain" } else { "x4" }, job.path)

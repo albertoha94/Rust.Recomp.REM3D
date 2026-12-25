@@ -27,13 +27,39 @@ pub enum Kind {
     Font,
     /// on a model, alpha cuts things out of it
     Model,
+    /// the same for one part of it (a chain); the rest (planks, a wall) is clear too but the game
+    /// draws it solid, so its colour counts
+    Sheet,
     /// on a model, alpha is how much it shines: the colour under none of it shows too
     Shine,
+}
+
+impl Kind {
+    /// the colour of clear texels shows
+    pub fn shows_clear(self) -> bool {
+        matches!(self, Kind::Shine | Kind::Sheet)
+    }
 }
 
 impl Picture {
     pub fn opaque(&self) -> bool {
         self.pixels.iter().all(|pixel| pixel[3] == 255)
+    }
+
+    /// whether a tenth of it or more is a picture although it's clear: texels clear like all 8 around
+    /// them, and of another colour than the next ones. What's meant to be clear is flat
+    pub fn pictured_where_clear(&self) -> bool {
+        const DIFFERENT: u32 = 24;
+        let at = |x: i32, y: i32| &self.pixels[(y * self.width + x) as usize];
+        let differ = |a: &[u8; 4], b: &[u8; 4]| (0..3).map(|c| a[c].abs_diff(b[c]) as u32).sum::<u32>();
+        let mut count = 0;
+        for y in 1..self.height - 1 {
+            for x in 1..self.width - 1 {
+                let clear = (0..9).all(|i| at(x + i % 3 - 1, y + i / 3 - 1)[3] < SEEN);
+                count += (clear && differ(at(x, y), at(x + 1, y)) + differ(at(x, y), at(x, y + 1)) > DIFFERENT) as usize;
+            }
+        }
+        count * 10 >= self.pixels.len()
     }
 
     /// is a channel, or the colour (0..3), the same everywhere
@@ -97,7 +123,7 @@ impl Picture {
             for x in 0..width {
                 let four = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(i, j)| self.pixels[((y * 2 + j) * self.width + x * 2 + i) as usize].map(u32::from));
                 let alpha: u32 = four.iter().map(|pixel| pixel[3]).sum();
-                let weigh = kind != Kind::Shine && alpha > 0;
+                let weigh = !kind.shows_clear() && alpha > 0;
                 let colour = |c: usize| {
                     if weigh {
                         (four.iter().map(|pixel| pixel[c] * pixel[3]).sum::<u32>() + alpha / 2) / alpha
@@ -114,7 +140,7 @@ impl Picture {
 
 /// the picture as it goes to the upscaler and as the result is compared with
 pub fn prepared(mut picture: Picture, kind: Kind) -> Picture {
-    if kind != Kind::Shine && !picture.opaque() {
+    if !kind.shows_clear() && !picture.opaque() {
         picture.bleed();
     }
     picture
@@ -369,6 +395,18 @@ mod tests {
         let edge = picture(2, 2, |x, _| if x == 0 { [200, 0, 0, 255] } else { [0, 0, 0, 0] });
         assert_eq!(edge.halved(Kind::Flat).pixels[0], [200, 0, 0, 128]);
         assert_eq!(edge.halved(Kind::Shine).pixels[0], [100, 0, 0, 128]);
+    }
+
+    #[test]
+    fn a_picture_under_clear_texels_is_told_from_a_flat_colour() {
+        // a chain in the first rows, planks below it
+        let sheet = |planks: bool| picture(32, 32, |x, y| if y < 8 { [90, 90, 90, 255] } else { [if planks { (x * 37 % 200) as u8 } else { 140 }, 60, 30, 0] });
+        assert!(sheet(true).pictured_where_clear());
+        assert!(!sheet(false).pictured_where_clear());
+        let kept = prepared(sheet(true), Kind::Sheet);
+        assert!(kept.pixels == sheet(true).pixels);
+        // cut out like any model's
+        assert_eq!(finished(&picture(4, 4, |_, _| [9, 9, 9, 3]), Kind::Sheet, false, None, None).pixels[0], [9, 9, 9, 0]);
     }
 
     #[test]
