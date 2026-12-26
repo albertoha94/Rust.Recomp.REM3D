@@ -414,8 +414,41 @@ static float task_slide(Context *ctx, uint32_t obj) {
     return (out > 1.0f ? 1.0f : out) * 200.0f * (wide / (5.0f / 3.0f) - 1.0f);
 }
 
-/* the layer's transform, its pieces this many pixels further along */
-static uint32_t slid_block(Context *ctx, uint32_t draw, float by) {
+/* "COMBO TIME", "n COMBO" and the points are in the 3DS's top right corner, where the port shows the
+ * map. While it's there they are under the task at the right (approved mock 27 A), all by the same
+ * way: their right end in line with the task's and the map's. REM3D_SINGLE_SCREEN=0, no map: they stay.
+ *
+ * uGUI_CockpitMain's instances (its 0x4B97D0 runs them): "n COMBO", the two rows of points, "COMBO TIME".
+ * The points grow to the right, the combo's count to the left: a row of points goes back by as much as it is longer
+ * than four figures, which is where it ends in line with the rest. */
+#define COCKPIT_MAIN_VT 0x0087BF58u
+#define COMBO_ALONG 16.9f  /* 76 of the 1080 picture's pixels */
+#define COMBO_DOWN 89.8f   /* 404 */
+#define FIGURE 11.5f       /* from one figure to the next */
+int rem3d_map_on_top(void); /* single_screen.c */
+
+static uint32_t figures[2] = {4, 4}; /* the points', a row each */
+
+/* lessons.c: a message object gets a text this long, from here */
+void rem3d_text_set(uint32_t from, uint32_t length) {
+    if (from == 0x004B9CC8u) figures[0] = length;
+    else if (from == 0x004B9D20u) figures[1] = length;
+}
+
+/* how far along the piece goes, 0: none of the combo's */
+static float combo_along(Context *ctx, uint32_t obj) {
+    static const uint32_t parts[] = {0x2CC, 0x2D8, 0x2D0, 0x2D4};
+    if (current->vtable != COCKPIT_MAIN_VT || !rem3d_map_on_top()) return 0.0f;
+    uint32_t root = obj;
+    for (int i = 0; i < 16 && mem_read32(ctx, root + 0x70); i++) root = mem_read32(ctx, root + 0x70);
+    for (int i = 0; i < 4; i++) if (has_objects(ctx, mem_read32(ctx, current->self + parts[i]), root, 0))
+            return COMBO_ALONG + (i < 2 ? 0.0f : (4.0f - (float)figures[i - 2]) * FIGURE);
+    return 0.0f;
+}
+
+/* the layer's transform, its pieces this many pixels further along, and across: down is less there on the 3DS's
+ * screen, which stands on its side */
+static uint32_t slid_block(Context *ctx, uint32_t draw, float by, float across) {
     const Layer *l = current;
     uint32_t size = l->block_size, axis = (uint32_t)l->axis * 4;
     if (mem_read32(ctx, draw + 0x14) + size > mem_read32(ctx, draw + 0x18)) gui_grow(ctx, draw);
@@ -423,6 +456,8 @@ static uint32_t slid_block(Context *ctx, uint32_t draw, float by) {
     if (!block) return l->narrow;
     for (uint32_t i = 0; i < size; i += 4) mem_write32(ctx, block + i, mem_read32(ctx, l->narrow + i));
     mem_write32(ctx, block + 8 + axis, as_bits(as_float(mem_read32(ctx, block + 8 + axis)) + as_float(mem_read32(ctx, block + axis)) * by));
+    axis = 4 - axis;
+    mem_write32(ctx, block + 8 + axis, as_bits(as_float(mem_read32(ctx, block + 8 + axis)) + as_float(mem_read32(ctx, block + axis)) * across));
     mem_write32(ctx, draw + 0x14, block + size);
     return block;
 }
@@ -437,9 +472,10 @@ static void before_draw(Context *ctx, int kind) {
     uint32_t draw = mem_read32(ctx, arg + 4), at = draw + 0x720, block = mem_read32(ctx, at);
     if (block != l->narrow && block != l->full && block != l->moved) return;
     /* every object's draw has the context send its blocks again */
-    float edge, slide = task_slide(ctx, obj);
+    float edge, slide = task_slide(ctx, obj), along = combo_along(ctx, obj);
     block = l->narrow;
-    if (slide > 0.0f) block = l->moved = slid_block(ctx, draw, slide);
+    if (slide > 0.0f) block = l->moved = slid_block(ctx, draw, slide, 0.0f);
+    else if (along != 0.0f) block = l->moved = slid_block(ctx, draw, along, l->axis ? -COMBO_DOWN : COMBO_DOWN);
     else if (kind == PIECE && full_width(ctx, obj, arg)) block = l->full;
     else if (kind == PIECE && at_the_end(ctx, obj, arg, &edge)) block = l->moved = moved_block(ctx, draw, edge);
     mem_write32(ctx, at, block);

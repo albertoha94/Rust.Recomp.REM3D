@@ -122,6 +122,8 @@ RECOMP_OVERRIDE(0x004BA890) {
     TAIL_CALL(RECOMP_ORIGINAL(0x004BA890));
 }
 
+void rem3d_text_set(uint32_t from, uint32_t length); /* widescreen.c */
+
 /* a message object gets a text: r1 the text, r2 its length */
 RECOMP_OVERRIDE(0x00226260) {
     if (sign_at && ctx->r[14] == 0x004BA904u) {
@@ -129,6 +131,7 @@ RECOMP_OVERRIDE(0x00226260) {
         ctx->r[2] = sizeof SIGN - 1;
         sign_at = 0;
     }
+    rem3d_text_set(ctx->r[14], ctx->r[2]);
     TAIL_CALL(RECOMP_ORIGINAL(0x00226260));
 }
 

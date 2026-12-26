@@ -33,7 +33,8 @@
  * What isn't known here (a second player, a gain or a mission we have no words for) leaves that
  * mission's results to the game, told once on stderr.
  *
- * REM3D_TEST_RESULTS makes results for a test run, see test_set_up; REM3D_TEST_MEDALS medals in a mission, see test_medals. */
+ * REM3D_TEST_RESULTS makes results for a test run, see test_set_up; REM3D_TEST_MEDALS medals in a mission, see test_medals;
+ * REM3D_TEST_COMBO a combo, see test_combo. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -387,11 +388,36 @@ static void test_medals(Context *ctx, int in_play) {
     text = "";
 }
 
+/* REM3D_TEST_COMBO="5000,12,3400": this many ms into play a combo of 12 runs, 9 s till its end tells 3400 points, and
+ * "COMBO TIME" (a combo bonus item's) for the first 5. The mission's object: the points +0x80, the count +0x88, the
+ * seconds left +0x94, the item's +0x9C and its bonus +0xA4 */
+static void test_combo(Context *ctx, int in_play) {
+    static const char *text;
+    static uint64_t since;
+    if (!text) text = getenv("REM3D_TEST_COMBO") ? getenv("REM3D_TEST_COMBO") : "";
+    if (!*text || !in_play) return;
+    if (!since) since = now_ms();
+    uint32_t mission = mem_read32(ctx, MISSION_PTR);
+    unsigned after, count, points;
+    if (sscanf(text, "%u,%u,%u", &after, &count, &points) != 3) return;
+    if (!mission || now_ms() - since < after) return;
+    float left[2] = {9.0f, 5.0f};
+    uint32_t bits[2];
+    memcpy(bits, left, 8);
+    mem_write32(ctx, mission + 0x80, points);
+    mem_write32(ctx, mission + 0x88, count);
+    mem_write32(ctx, mission + 0x94, bits[0]);
+    mem_write32(ctx, mission + 0x9C, bits[1]);
+    mem_write32(ctx, mission + 0xA4, 100);
+    text = "";
+}
+
 /* every game frame (aim.c's aim_game_frame) */
 void results_frame(Context *ctx, int in_play) {
     static uint32_t other;
     test_frame(ctx, in_play);
     test_medals(ctx, in_play);
+    test_combo(ctx, in_play);
     if (in_play) medals_ours = 0, medals_play = rem3d_own_menus();
     else if (hub_is_up()) medals_play = 0;
     if (!mem_read32(ctx, MAIN_PTR)) {

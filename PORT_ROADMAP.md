@@ -940,6 +940,12 @@ per mock 1; the game's own logic still runs them.
   - uGUI_Trofy counts the medals from 0 (its name is message 0x117 + it, trophy_name_01 the first). Our notice at the results took it from 1
     and told the medal before the one won, and never "Newcomer".
   - Tests: `REM3D_TEST_MEDALS=<ms>,<medal>,...` tells medals in play, `REM3D_TEST_LINE=<file>` puts a line in the box.
+- The combo (2026-12-26, approved mock 27 A): "COMBO TIME" (a combo bonus item's), "n COMBO" and the points were drawn
+  under the map. While the map is on the top screen they stand under the task text, 76 and 404 of the 1080 picture's
+  pixels further (`overrides/widescreen.c`, `combo_along`); with "Map on the top screen" off they are where the game has
+  them. They are instances of uGUI_CockpitMain (0x87BF58): +0x2CC, +0x2D0 and +0x2D4 (points), +0x2D8, run by 0x4B97D0.
+  The count grows to the left; the points to the right, 11.5 of the 400 pixels a figure, so they go back by that.
+  Test: `REM3D_TEST_COMBO=<ms>,<count>,<points>`.
 
 ## Releases
 

@@ -51,6 +51,12 @@ static void place(float opacity) {
     zakuro_screen_overlay_set(1, 201.6f, 1.5f, 117.1f, 37.1f, 36.7f, 29.8f, 53.3f, 16.9f, 0.0f);
 }
 
+/* widescreen.c: the map is a part of the top screen */
+int rem3d_map_on_top(void) {
+    if (!state) set_up();
+    return state > 0;
+}
+
 /* menus.c: a unit other than the mission's HUD drew objects on the touch screen */
 void rem3d_hud_covered(void) {
     covered_idle = 0;
