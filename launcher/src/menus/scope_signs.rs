@@ -12,14 +12,15 @@
 //!
 //! The same for the two signs in the instructor's line about it, mission 3-1's "Use (A) and (X) with the rifle at the ready
 //! position." (mock 24, version A; the user, 2026-12-25: "Approve mouse sign A"): a small mouse with an arrow for the
-//! wheel's way, the D-pad, or the letters. A zooms out and X in, in TYPE C's line the D-pad up in and down out. scope.c
-//! says while that line is up (SLOT_HINT); the game's other lines have the same signs and keep them.
+//! wheel's way, the D-pad, or the letters. A zooms out and X in, in TYPE C's line the D-pad up in and down out.
+//! overrides/lessons.c says while that line is up (SLOT_HINT); the lessons, the other lines with signs, are lessons.rs's.
 
 use std::sync::Mutex;
 
 use zakuro::texture_watch::{inside, Put, Seen, Watched};
 use zakuro::{PadKind, Scheme};
 
+use super::lessons::{self, Games};
 use super::prompt_keys::{picture, Place};
 use super::prompt_sign::Sign;
 use crate::pad;
@@ -35,8 +36,22 @@ const X: u32 = 2;
 const UP: u32 = 1;
 const DOWN: u32 = 2;
 
-/// overrides/scope.c: 1 while the instructor's box has the rifle's line
+/// overrides/lessons.c: the line in the instructor's box: SCOPE_LINE, or a lesson (lessons.rs), 0 any other
 const SLOT_HINT: usize = 5;
+const SCOPE_LINE: u32 = 1;
+
+/// the signs in the lessons, by their column and row
+const LESSONS: [((u32, u32), Games); 9] = [
+    ((A, 0), Games::Face(0)),
+    ((1, 0), Games::Face(1)),
+    ((X, 0), Games::Face(2)),
+    ((3, 0), Games::Face(3)),
+    ((4, 0), Games::L),
+    ((5, 0), Games::R),
+    ((3, 1), Games::DpadLeft),
+    ((6, 1), Games::DpadUpDown),
+    ((0, 2), Games::Pad),
+];
 
 /// a cell's texture coordinates, by its column and row from the top
 const fn cell(column: u32, row: u32) -> [f32; 4] {
@@ -55,10 +70,12 @@ const DISC: f32 = 18.0;
 const HINT_ACROSS: f32 = 150.0;
 const HINT_DOWN: [f32; 2] = [185.0, 235.0];
 const HINT: f32 = 14.0;
+/// half the box
+const BOX_ACROSS: f32 = 195.0;
 
 pub(super) fn watched() -> Watched {
     let (width, height, bytes, fingerprint) = SHEET;
-    Watched { width, height, bytes, fingerprint, cells: vec![cell(A, 0), cell(X, 0), cell(UP, 1), cell(DOWN, 1)], decide }
+    Watched { width, height, bytes, fingerprint, cells: LESSONS.iter().map(|&(at, _)| at).chain([(UP, 1), (DOWN, 1)]).map(|(column, row)| cell(column, row)).collect(), decide }
 }
 
 /// what the signs are to show
@@ -99,7 +116,10 @@ fn decide(seen: &Seen, before: &[Seen], scale: u32) -> Put {
     let chosen = if let Some(button) = disc(seen, width) {
         let other = before.iter().rev().find(|before| disc(before, width).is_some_and(|other| other != button));
         chosen(seen, button, other, shows(0, other.is_none()))
-    } else if let Some(sign) = hint(seen, width).filter(|_| zakuro::frontend_value(SLOT_HINT) != 0) {
+    } else if zakuro::frontend_value(SLOT_HINT) > SCOPE_LINE {
+        let games = in_the_box(seen, width).then(|| LESSONS.iter().find(|(at, _)| inside(seen.uv, cell(at.0, at.1)))).flatten();
+        return games.map_or(Put::Own, |&(_, games)| lessons::decide(seen, zakuro::frontend_value(SLOT_HINT), games, width, scale));
+    } else if let Some(sign) = hint(seen, width).filter(|_| zakuro::frontend_value(SLOT_HINT) == SCOPE_LINE) {
         let drawn = |zooms_in: bool| before.iter().any(|before| hint(before, width).is_some_and(|other| other.zooms_in == zooms_in));
         if drawn(sign.zooms_in) {
             return Put::Own; // the line has one of each, this is something else's
@@ -156,6 +176,12 @@ fn chosen(seen: &Seen, button: u32, other: Option<&Seen>, shows: Shows) -> Chose
 struct Hint {
     cell: (u32, u32),
     zooms_in: bool,
+}
+
+/// a sign in the instructor's box
+fn in_the_box(seen: &Seen, width: f32) -> bool {
+    let [x, y] = middle(seen);
+    ((x - 200.0) * width / 400.0).abs() < BOX_ACROSS && y > HINT_DOWN[0] && y < HINT_DOWN[1]
 }
 
 fn hint(seen: &Seen, width: f32) -> Option<Hint> {

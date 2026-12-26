@@ -499,6 +499,11 @@ impl HubMenu {
         self.saves.paint(canvas, textures, wireframe.as_ref(), now, scheme);
     }
 
+    /// a medal won in a mission, part of its HUD: under the pause and every other screen of ours
+    pub(super) fn medal_paint(&mut self, canvas: &Canvas, textures: &Textures, now: Instant) {
+        self.results.paint_medal_in_play(canvas, textures, &mut self.art, now);
+    }
+
     /// what goes over those too: a medal won, the credits' bar
     pub(super) fn paint_over(&mut self, canvas: &Canvas, textures: &Textures, now: Instant, scheme: Scheme) {
         self.results.paint_over(canvas, textures, &mut self.art, now, scheme);

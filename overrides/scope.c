@@ -28,8 +28,7 @@
  * where X and A are drawn (menus/scope_signs.rs).
  *
  * The instructor's line about it, in mission 3-1 only: "Use (A) and (X) with the rifle at the ready position.", in TYPE C
- * with the D-pad's signs. The mission's script gives uGUI_CockpitTutorial its texts through 0x4BA890; while one of the
- * two is up, SLOT_HINT tells the launcher, which swaps the signs of that line only (mock 24).
+ * with the D-pad's signs, is lessons.c's to tell; the launcher swaps the signs of that line (mock 24).
  */
 #include <math.h>
 #include <stdint.h>
@@ -51,20 +50,12 @@ static uint64_t now_ms(void) {
 #include "overrides.h"
 
 uint32_t zakuro_frontend_get(uint32_t slot);
-void zakuro_frontend_set(uint32_t slot, uint32_t value);
 #define SLOT_INV_FLAGS 80 /* the launcher's: INV_KEYBOARD, the keyboard and mouse used last */
 #define INV_KEYBOARD 1u
 #define SLOT_PAD_LAYER 86 /* the launcher's: PAD_LAYER_ON, its TYPE A controller layout is on */
 #define PAD_LAYER_ON 1u
 #define SLOT_PROMPT_LETTERS 91 /* the launcher's: PROMPT_LAYOUT, that layout has its bindings (on or not now) */
 #define PROMPT_LAYOUT 0x40000000u
-
-#define SLOT_HINT 5 /* to the launcher: 1 the rifle's line is in the instructor's box */
-
-#define TUTORIAL_VTABLE 0x0087C100u /* uGUI_CockpitTutorial, the instructor's box and the task at the right */
-#define MESSAGES_PTR 0x008B5CA8u    /* +0x9C the archive MER_MSG: +0x78 how many, +0x88 the texts */
-#define HINT_BUTTONS 0x26Du         /* tutorial_mes_31_06, with A and X; the next has the D-pad's */
-#define HINT_AFTER_MS 250
 
 #define GAMEPAD_PTR 0x008BE7D8u /* -> sGamePad */
 #define PAD_UP 0x10u
@@ -163,38 +154,6 @@ RECOMP_OVERRIDE(0x006F8A20) {
     }
     ctx->vfp[0] = as_bits(axis);
     RETURN_TO(ctx->r[14]);
-}
-
-static uint32_t hint_box; /* the instructor's box while it has the line, 0 with any other text or none */
-
-/* the instructor's box gets a text, 0 none: r0 uGUI_CockpitTutorial, r1 the text. With +0x194 set it takes none */
-RECOMP_OVERRIDE(0x004BA890) {
-    uint32_t box = ctx->r[0], text = ctx->r[1];
-    if (!mem_read8(ctx, box + 0x194)) {
-        uint32_t messages = mem_read32(ctx, MESSAGES_PTR), archive = messages ? mem_read32(ctx, messages + 0x9C) : 0;
-        hint_box = 0;
-        if (text && archive && mem_read32(ctx, archive + 0x78) > HINT_BUTTONS + 1) {
-            uint32_t texts = mem_read32(ctx, archive + 0x88);
-            if (text == mem_read32(ctx, texts + 4 * HINT_BUTTONS) || text == mem_read32(ctx, texts + 4 * (HINT_BUTTONS + 1))) hint_box = box;
-        }
-    }
-    TAIL_CALL(RECOMP_ORIGINAL(0x004BA890));
-}
-
-/* a GUI unit is drawn (single_screen.c). The slot is cleared a while after the line's last frame, since pictures are
- * still being drawn then; the box's next texts have no signs */
-void scope_hint_unit(Context *ctx, uint32_t unit) {
-    static uint64_t seen;
-    static int shown;
-    if (hint_box && unit == hint_box && mem_read32(ctx, unit) == TUTORIAL_VTABLE) {
-        seen = now_ms();
-        if (!shown) zakuro_frontend_set(SLOT_HINT, 1);
-        shown = 1;
-    }
-    if (shown && now_ms() - seen > HINT_AFTER_MS) {
-        zakuro_frontend_set(SLOT_HINT, 0);
-        shown = 0;
-    }
 }
 
 /* the control type (r0 sGamePad, r1 the player), as the scope's signs ask it: TYPE C's have the D-pad */

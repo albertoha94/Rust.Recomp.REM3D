@@ -17,6 +17,7 @@ use super::super::screens::Fade;
 use super::super::{circle_keys, keys, rgba, size, Canvas, FontTex, Mouse, Prompt, Textures, ACCENT, ACCENT_HI, BLACK, MOUSE_WHEEL, WHITE};
 use super::art::{self, Art, Pictures, Ranks};
 use super::draw::{cut_by, Layout, Point, Scene, GAP};
+use super::inventory::on_picture;
 use super::person::{one_line, SOFT};
 use super::{loading, low, medal, saves, smooth, Button, Skill, Texts, View};
 
@@ -308,6 +309,8 @@ pub(super) struct Results {
     asks: u32,
     medal: Fade,
     medal_shows: Option<(usize, String, Instant)>,
+    /// a mission's in play
+    play: InPlay,
     credits: Fade,
 }
 
@@ -321,7 +324,7 @@ impl Results {
             rank: text("rank"),
             medal: text("trophy"),
         };
-        Results { labels, last: 0, shown: None, asks: 0, medal: Fade::default(), medal_shows: None, credits: Fade::default() }
+        Results { labels, last: 0, shown: None, asks: 0, medal: Fade::default(), medal_shows: None, play: InPlay::default(), credits: Fade::default() }
     }
 
     /// whether the results are up
@@ -350,8 +353,17 @@ impl Results {
     fn others(&mut self, now: Instant, messages: &HashMap<String, String>, mouse: Mouse) {
         let other = zakuro::frontend_value(SLOT_OTHER);
         let number = (other & 0xFF) as usize;
+        let name = |number: usize| one_line(messages, &format!("trophy_name_{number:02}"));
+        let in_play = other >> 9 & 1 != 0;
+        self.play.update(now, if in_play { number } else { 0 }, name);
+        self.play.black = if in_play { (other >> 16 & 0xFF) as f32 / 255.0 } else { 0.0 };
+        // one still told as the mission ends isn't told again at the results
+        if in_play || number != self.play.over {
+            self.play.over = if in_play { number } else { 0 };
+        }
+        let number = if in_play || number == self.play.over { 0 } else { number };
         if number != 0 && (self.medal.opacity(now) == 0.0 || self.medal_shows.as_ref().is_none_or(|(shown, ..)| *shown != number)) {
-            self.medal_shows = Some((number, one_line(messages, &format!("trophy_name_{number:02}")), now));
+            self.medal_shows = Some((number, name(number), now));
             self.medal = Fade::default();
         }
         self.medal.set(now, number != 0);
@@ -385,6 +397,18 @@ impl Results {
         }
     }
 
+    /// a medal won in a mission: the same plate at the left, under the score (mock 26)
+    pub(super) fn paint_medal_in_play(&self, canvas: &Canvas, textures: &Textures, art: &mut Art, now: Instant) {
+        let Some((plate, (medal, opacity))) = self.play.opacities(now) else { return };
+        let (layout, own) = Layout::new(canvas);
+        let own = on_picture(&layout, &own).faded(smooth(plate) * (1.0 - self.play.black));
+        let sheet = art.medals(own.painter.ctx());
+        let place = Notice { x: PLAY_AT[0] + LEAN * NOTICE_H, y: PLAY_AT[1], most: PLAY_WIDE - LEAN * NOTICE_H };
+        let shine = now.saturating_duration_since(medal.since).as_secs_f32();
+        place.plate(&own, textures, &medal.name);
+        place.contents(&own.faded(smooth(opacity)), textures, &sheet, medal::picture(medal.number - 1), [&self.labels.medal, &medal.name], shine);
+    }
+
     /// what goes over every screen
     pub(super) fn paint_over(&self, canvas: &Canvas, textures: &Textures, art: &mut Art, now: Instant, scheme: Scheme) {
         let (layout, own) = Layout::new(canvas);
@@ -396,7 +420,10 @@ impl Results {
         if let (true, Some((number, name, since))) = (opacity > 0.0, &self.medal_shows) {
             let sheet = art.medals(own.painter.ctx());
             let shine = now.saturating_duration_since(*since).as_secs_f32();
-            notice(&own.faded(smooth(opacity)), &layout, textures, &sheet, medal::picture(*number - 1), [&self.labels.medal, name], shine);
+            let x = layout.line(24.0) + 48.0;
+            let (place, own) = (Notice { x, y: 24.0, most: layout.w - 40.0 - x }, own.faded(smooth(opacity)));
+            place.plate(&own, textures, name);
+            place.contents(&own, textures, &sheet, medal::picture(*number - 1), [&self.labels.medal, name], shine);
         }
     }
 }
@@ -876,17 +903,112 @@ fn sweep(canvas: &Canvas, texture: &TextureHandle, [x, y, w, h]: [f32; 4], shine
     }
 }
 
-/// a medal won, at the top over the character
-fn notice(canvas: &Canvas, layout: &Layout, textures: &Textures, sheet: &TextureHandle, picture: [u8; 2], [title, name]: [&str; 2], shine: f32) {
-    let (x, y, h) = (layout.line(24.0) + 48.0, 24.0, 88.0);
-    let scale = fit(&textures.eng, name, 2.6, layout.w - 40.0 - 148.0 - x);
-    let w = 148.0 + textures.eng.font.width(name) * scale;
-    let points = [[x, y], [x + w, y], [x + w - LEAN * h, y + h], [x - LEAN * h, y + h]];
-    canvas.shade(&points, &[(y, rgba([46, 20, 8], 0.96)), (y + h, rgba([14, 6, 2], 0.96))], None);
-    canvas.outline(&points, 3.0, rgba(ACCENT_HI, 0.9));
-    medal::star(canvas, sheet, picture, [x + 6.0, y - 6.0, 98.0, 98.0], shine);
-    canvas.say(&textures.opt, title, x + 112.0, y + 8.0, 1.5, rgba(ACCENT_HI, 1.0));
-    canvas.say(&textures.eng, name, x + 112.0, y + 35.0, scale, rgba(WHITE, 1.0));
+const NOTICE_H: f32 = 88.0;
+/// what's in it but the name
+const NOTICE_ROOM: f32 = 148.0;
+/// in a mission: its left end and its top on the game's picture, and at most this wide from end to end
+const PLAY_AT: [f32; 2] = [108.0, 210.0];
+const PLAY_WIDE: f32 = 640.0;
+
+/// a medal won: its plate's top left, and how wide the top may be
+struct Notice {
+    x: f32,
+    y: f32,
+    most: f32,
+}
+
+impl Notice {
+    fn scale(&self, textures: &Textures, name: &str) -> f32 {
+        fit(&textures.eng, name, 2.6, self.most - NOTICE_ROOM)
+    }
+
+    fn plate(&self, canvas: &Canvas, textures: &Textures, name: &str) {
+        let (x, y, h) = (self.x, self.y, NOTICE_H);
+        let w = NOTICE_ROOM + textures.eng.font.width(name) * self.scale(textures, name);
+        let points = [[x, y], [x + w, y], [x + w - LEAN * h, y + h], [x - LEAN * h, y + h]];
+        canvas.shade(&points, &[(y, rgba([46, 20, 8], 0.96)), (y + h, rgba([14, 6, 2], 0.96))], None);
+        canvas.outline(&points, 3.0, rgba(ACCENT_HI, 0.9));
+    }
+
+    fn contents(&self, canvas: &Canvas, textures: &Textures, sheet: &TextureHandle, picture: [u8; 2], [title, name]: [&str; 2], shine: f32) {
+        let (x, y) = (self.x, self.y);
+        medal::star(canvas, sheet, picture, [x + 6.0, y - 6.0, 98.0, 98.0], shine);
+        canvas.say(&textures.opt, title, x + 112.0, y + 8.0, 1.5, rgba(ACCENT_HI, 1.0));
+        canvas.say(&textures.eng, name, x + 112.0, y + 35.0, self.scale(textures, name), rgba(WHITE, 1.0));
+    }
+}
+
+/// a medal told in a mission
+#[derive(Clone, Debug, PartialEq)]
+struct Told {
+    number: usize,
+    name: String,
+    since: Instant,
+}
+
+const PLAY_IN: f32 = 0.2;
+const PLAY_OUT: f32 = 0.3;
+/// from one medal's words to the next's: one goes, then the other comes
+const PLAY_NEXT: f32 = 0.2;
+
+/// the medals of a mission in play: one at a time, the plate staying from one to the next
+#[derive(Debug, Default)]
+struct InPlay {
+    /// the one told now by the game, 0 none
+    told: usize,
+    shows: Option<Told>,
+    /// the one before it, still on the plate as it came
+    before: Option<Told>,
+    /// the plate came at, and goes since
+    came: Option<Instant>,
+    goes: Option<Instant>,
+    /// the last one told in the mission, while the game still tells it
+    over: usize,
+    /// how black the game's fade is over the HUD
+    black: f32,
+}
+
+impl InPlay {
+    fn update(&mut self, now: Instant, number: usize, name: impl Fn(usize) -> String) {
+        if number == self.told {
+            return;
+        }
+        self.told = number;
+        let up = self.opacities(now).is_some();
+        if number == 0 {
+            self.goes = Some(now);
+            return;
+        }
+        // one that went under the pause comes back as it was
+        let again = up && self.shows.as_ref().is_some_and(|shows| shows.number == number);
+        if !again {
+            self.before = self.shows.take().filter(|_| up);
+            self.shows = Some(Told { number, name: name(number), since: now });
+        }
+        let plate = self.plate(now);
+        self.came = Some(now - std::time::Duration::from_secs_f32(PLAY_IN * plate));
+        self.goes = None;
+    }
+
+    fn plate(&self, now: Instant) -> f32 {
+        let since = |at: Instant| now.saturating_duration_since(at).as_secs_f32();
+        let came = self.came.map_or(0.0, |came| (since(came) / PLAY_IN).min(1.0));
+        came * self.goes.map_or(1.0, |goes| (1.0 - since(goes) / PLAY_OUT).max(0.0))
+    }
+
+    /// how much the plate shows, and what's on it; none: nothing
+    fn opacities(&self, now: Instant) -> Option<(f32, (&Told, f32))> {
+        let (plate, shows) = (self.plate(now), self.shows.as_ref()?);
+        if plate <= 0.0 && (self.goes.is_some() || self.came.is_none()) {
+            return None;
+        }
+        let t = now.saturating_duration_since(shows.since).as_secs_f32() / PLAY_NEXT * 2.0;
+        Some((plate, match &self.before {
+            Some(before) if t < 1.0 => (before, 1.0 - t),
+            Some(_) if t < 2.0 => (shows, t - 1.0),
+            _ => (shows, 1.0),
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -996,6 +1118,32 @@ mod tests {
             let [y, high] = Places::new(&layout, true).skills();
             assert!((high - 20.0) / 3.0 > 70.0 && y + high < layout.h - 66.0, "{w}x{h}: {high}");
         }
+    }
+
+    #[test]
+    fn a_missions_medals_come_one_after_the_other() {
+        let (start, mut play) = (Instant::now(), InPlay::default());
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let shows = |play: &InPlay, ms: u64| play.opacities(at(ms)).map(|(plate, (medal, opacity))| ((plate * 10.0).round(), medal.number, (opacity * 10.0).round()));
+        let name = |number: usize| number.to_string();
+        assert_eq!(shows(&play, 0), None);
+        play.update(at(0), 7, name);
+        assert_eq!(shows(&play, 0), Some((0.0, 7, 10.0)));
+        assert_eq!(shows(&play, 100), Some((5.0, 7, 10.0)));
+        // the next: the plate stays
+        play.update(at(2000), 9, name);
+        assert_eq!(shows(&play, 2050), Some((10.0, 7, 5.0)));
+        assert_eq!(shows(&play, 2150), Some((10.0, 9, 5.0)));
+        assert_eq!(shows(&play, 2300), Some((10.0, 9, 10.0)));
+        // a pause takes it and gives it back
+        play.update(at(3000), 0, name);
+        assert_eq!(shows(&play, 3150), Some((5.0, 9, 10.0)));
+        play.update(at(3150), 9, name);
+        assert_eq!(shows(&play, 3250), Some((10.0, 9, 10.0)));
+        play.update(at(4000), 0, name);
+        assert_eq!(shows(&play, 4400), None);
+        play.update(at(5000), 9, name);
+        assert_eq!(shows(&play, 5100), Some((5.0, 9, 10.0)));
     }
 
     #[test]

@@ -23,8 +23,7 @@
 use zakuro::texture_watch::{inside, Picture, Put, Seen, Watched};
 use zakuro::{Bind, MouseButton, PadKind, Scheme};
 
-use super::prompt_sign::{self, Sign};
-use crate::assets::{Font, Image};
+use super::prompt_sign::{self, Sheets, Sign};
 use crate::pad;
 
 /// the game's HUD sheet the icon comes from, 512 x 256: its bytes, and its first ones' fingerprint (zakuro)
@@ -211,12 +210,12 @@ fn sign(meant: Meant, action_got: u32, bound: impl Fn(&str) -> Option<Bind>, nam
     })
 }
 
-/// once, with the menus' font: from now on zakuro asks what goes in place of the game's prompt icons and
+/// once, with the menus' fonts and the game's sheet of buttons: from now on zakuro asks what goes in place of the game's prompt icons and
 /// the scope's signs
-pub(super) fn start(image: &Image, font: &Font) {
+pub(super) fn start(sheets: impl FnOnce() -> Sheets) {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
-        prompt_sign::set_font(image, font);
+        prompt_sign::set_sheets(sheets);
         let prompts = Watched {
             width: SHEET.0,
             height: SHEET.1,

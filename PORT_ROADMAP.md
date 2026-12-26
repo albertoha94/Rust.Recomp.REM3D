@@ -928,6 +928,19 @@ per mock 1; the game's own logic still runs them.
   - No's button opens for some 90 frames in "Continue?": the time "You Are Dead" takes to settle, so that is what the row waits for.
   - 3-5's boss has no health bar on this screen.
 
+- **The instructor's lessons and a medal won in play** (2026-12-26, mock 26; `docs/DESIGN-CONTROLS.md`, "The instructor's lessons"):
+  the lines name the keys and buttons in use, and a medal won in a mission shows on the results' plate, at the left under the score.
+  Found on the way:
+  - The text of a message object is read only while it's set, 0x226260 (text, length): given the 12 characters `<ICON PAD_A>` of another
+    text, the box holds one sign and nothing has to be written into the game's memory. Our picture of the line goes there.
+  - Which control type gets which line is in the missions' scripts: TYPE D has 0x298 "dash" in 1-1 in place of 0x237; A, B and D hear
+    0x24A and 0x24B one after the other.
+  - uFade's draws (0x4EA9D8, 0x3DC560) have the colour at +0x110 and its alpha at +0x113: what we draw over the picture fades with it.
+  - The medal's notice stands still while the game is paused and goes on after it.
+  - uGUI_Trofy counts the medals from 0 (its name is message 0x117 + it, trophy_name_01 the first). Our notice at the results took it from 1
+    and told the medal before the one won, and never "Newcomer".
+  - Tests: `REM3D_TEST_MEDALS=<ms>,<medal>,...` tells medals in play, `REM3D_TEST_LINE=<file>` puts a line in the box.
+
 ## Releases
 
 - **Mac and Linux / Steam Deck: the setup and the packages' scripts (2026-12-23, for the next release).** Not run on a Mac or a

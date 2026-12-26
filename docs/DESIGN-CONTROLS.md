@@ -110,7 +110,7 @@ The signs and the controller: "Approve the single mouse sign and the D-pad zoom"
 - As in the original, the zoom starts at its widest each time the scope comes up; a reload, a hit or a weapon change closes it.
 - Help: Change Weapon is `1 / 3 / wheel` on the keyboard in TYPE A, B and D, with the wheel lit. Details is unchanged.
 - Code: overrides/scope.c (the zoom), overrides/type_c.c (the wheel), launcher/src/main.rs (extras),
-  launcher/src/menus/scope_signs.rs and overrides/scope.c (the signs).
+  launcher/src/menus/scope_signs.rs (the signs).
 - **The instructor's line** in mission 3-1, "Use (A) and (X) with the rifle at the ready position." (mock 24, version A: "Approve
   mouse sign A", 2026-12-25). It comes up once the first enemies are dead, after "Use your rifle to take down enemies from a
   distance." Only its two signs change, in every language; the words and their places stay. They follow the device used last,
@@ -124,8 +124,47 @@ The signs and the controller: "Approve the single mouse sign and the D-pad zoom"
   | Controller, TYPE B, D and TYPE A with bindings of the player's own | the letter of 3DS A | the letter of 3DS X |
   | Controller, TYPE C | the game's, D-pad up | the game's, D-pad down |
 
-  The letters are as in the scope: Xbox and Deck B / Y, Switch A / X, PS5 circle / triangle. The instructor's other lines keep
-  the game's signs. Code: overrides/scope.c (SLOT_HINT: which text the box has), scope_signs.rs, prompt_sign.rs (the small mouse).
+  The letters are as in the scope: Xbox and Deck B / Y, Switch A / X, PS5 circle / triangle. The instructor's other lines
+  are the next section's. Code: overrides/lessons.c (SLOT_HINT: which text the box has), scope_signs.rs, prompt_sign.rs (the small mouse).
+
+## The instructor's lessons
+
+Mock 26 (`screenshots/mock/m7/26_lessons_medal.html`, "Approve, medal left", 2026-12-26). The lines of 1-1, 1-2, 1-3 and 2-3 that name
+the 3DS's buttons or its touch screen say what to press on the device in use, at once when it changes, also while a line is up. The
+box, its place, times, fades and voice are the game's.
+
+- **English:** the whole line is ours. In the table `[ ]` is a sign, `/` a new row.
+
+  | Line | Keyboard and mouse | Controller |
+  |---|---|---|
+  | 0x234 | Move with [W][A][S][D] in the direction / you wanna go. | Move [L stick] in the direction / you wanna go. |
+  | 0x237 (A, B, C) | Tap [W][A][S][D] for small steps. | Push [L stick] lightly to walk. |
+  | 0x298 (D, in its place) | Use [R] and [W] together to dash. | Use [3DS B] and [L stick] together to dash. |
+  | 0x238 | Refer to your map at the top right / if you get lost. | the same |
+  | 0x23A (C) | When you need to view your surroundings, / hold [aim] and look with [mouse]. | When you need to view your surroundings, just / use [ ], [ ], [ ], or [ ]. |
+  | 0x294 (A, B, D) | just hold [aim] and look with [mouse]. | the same, with the stick that aims |
+  | 0x23C (A, B, D) | A: Turn around quickly by pressing / [S] twice. B, D: Turn around quickly by pressing [R] / while moving backwards. | B, D's words, with [3DS B] |
+  | 0x23D (C) | Do a quick turn by pressing [1]. | the same, [D-pad up] |
+  | 0x240 (A, B, D), 0x241 (C) | Ready your weapon by holding [aim]. | the same |
+  | 0x242 (A, B, D) | Target with [mouse], and shoot the drum with [LMB]. | the same, with the stick that aims |
+  | 0x243 (C) | 0x242's words | You can target with either [ ], [ ], [ ], or [ ], / and shoot the drum with [ ]. |
+  | 0x247 (A, B, D) | You can reload while holding your / weapon in the ready position by pressing [R]! | the same |
+  | 0x248 (C) | You can reload by pressing [4]! | the same, [D-pad left] |
+  | 0x249 | A, C: You can also reload without readying / your weapon first. B, D: Don't wait until it's empty to reload! | the same; TYPE A with a button moved has B's |
+  | 0x24A | To switch weapons, roll [wheel]. | To switch weapons, press [ ] / or [ ]. |
+  | 0x24B (A, B, D, right after it) | You can also pick one in your inventory / with [Tab]. | A: the same, [3DS X's place, Y on an Xbox]. B, D: Switch weapons with [D-pad]. |
+  | 0x24C (A, B, D) | A: Ready your weapon with [aim], and use [W][A][S][D] / to move at the same time. B, D: Ready your weapon with [aim], but if you press / [Shift] as well, you can move at the same time. | the same, with [L stick] or LB |
+  | 0x254 | You can use a herb by pressing [ ]. | the same |
+
+  0x24B: the number keys are the D-pad and don't pick a weapon by its number, and TYPE B and D have no inventory on a controller.
+- **The player's own keys** (F2): the sign is the key's. A button with nothing on it: "That one has no button yet. Set it in the menu / on
+  [F2].", on a controller [Home], on the PS5 [PS]. F or the stick's click taken in TYPE C: "Open your inventory with [Tab] to use / a herb.",
+  on a controller "Use a herb before your health gets too low!". A line too wide
+  is made smaller: to 95 % for 0x24C with two "Backspace".
+- **Other languages:** the game's words stay and each sign in them is ours (A6 in the spec).
+- `REM3D_OWN_MENUS=0`: the game's own.
+- Code: overrides/lessons.c (which line), launcher/src/menus/lessons.rs (words and signs), prompt_sign/line.rs (the drawing), scope_signs.rs
+  (the places). `REM3D_TEST_LINE=<file>` puts any line in the box.
 
 ## TYPE C's weapons and herb
 

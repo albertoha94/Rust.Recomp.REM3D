@@ -177,7 +177,7 @@ fn prompt_actions(inventory: bool) -> Vec<(Prompt, &'static str)> {
 /// the canvas moved onto the game's picture, which has the top screen's shape (16:9, 21:9 or the
 /// console's), fitted to the window and centred: the HUD's left edge, which the grid and the
 /// prompt line up with, is the picture's
-fn on_picture(layout: &Layout, canvas: &Canvas) -> Canvas {
+pub(super) fn on_picture(layout: &Layout, canvas: &Canvas) -> Canvas {
     let shape = zakuro::top_screen_width() / 240.0;
     let height = layout.h.min(layout.w / shape);
     canvas.shifted((layout.w - height * shape).max(0.0) / 2.0, (layout.h - height) / 2.0)

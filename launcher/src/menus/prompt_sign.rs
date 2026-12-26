@@ -2,7 +2,7 @@
 //! a mouse in the game's disc style (mock 19, look B) and the PS5's shapes (mock 20), drawn here on
 //! the CPU, since zakuro puts them among the game's draws. Each is made once per size. Also the sniper
 //! scope's (scope_signs.rs, mocks 23 and 24): the mouse with its wheel lit, the same small with an arrow, and the PS5's
-//! shapes on a disc.
+//! shapes on a disc. And the instructor's lessons, whole lines (line.rs, mock 26).
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -10,6 +10,10 @@ use zakuro::MouseButton;
 
 use super::{pad_art, WHITE};
 use crate::assets::{Font, Image};
+
+mod line;
+
+pub(super) use line::{Line, Lit, Mark, Piece, Sheets, Way};
 
 // look B (mock 19), in 1080p units for the face buttons' disc
 const HEIGHT: f32 = 90.0;
@@ -43,6 +47,8 @@ const ROOM: f32 = 9.0;
 /// on the thread that draws, as the first prompt with it shows (a few ms)
 const DENSE: f32 = 2.0;
 const DENSEST: f32 = 2.4;
+/// a lesson is as wide as the screen: fewer, or it takes a frame
+const LINE_DENSEST: f32 = 1.6;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Sign {
@@ -56,14 +62,23 @@ pub(super) enum Sign {
     Turn { up: bool },
     /// the scope's: one of the PS5's shapes on its disc
     Disc(usize),
+    /// an instructor's lesson, all of it
+    Line(Line),
+    /// one of a lesson's signs, at most this wide
+    Mark(Mark, f32),
 }
 
-/// the game's font for the keys' names, from the menus' textures
-static FONT: OnceLock<(Image, Font)> = OnceLock::new();
+/// the game's fonts for the keys' names and its sheet of buttons, from the menus' textures
+static SHEETS: OnceLock<Sheets> = OnceLock::new();
 
-/// the font the keys are written in, before any sign is asked
-pub(super) fn set_font(image: &Image, font: &Font) {
-    FONT.get_or_init(|| (image.clone(), Font { line_height: font.line_height, glyphs: font.glyphs.clone() }));
+/// before any sign is asked
+pub(super) fn set_sheets(sheets: impl FnOnce() -> Sheets) {
+    SHEETS.get_or_init(sheets);
+}
+
+/// how wide a lesson's longest row is, in 1080p units at the game's size
+pub(super) fn line_width(line: &Line) -> f32 {
+    SHEETS.get().map_or(0.0, |sheets| line::width(line, sheets))
 }
 
 /// a sign as RGBA rows from the top, not premultiplied, and its size in 1080p units, its middle the sign's
@@ -101,17 +116,26 @@ fn key_width(font: &Font, name: &str) -> f32 {
 }
 
 fn draw(sign: &Sign, density: [f32; 2]) -> Option<Drawn> {
+    // a line or a sign made smaller is made w/ as many texels a pixel
+    let dense = |size: f32| density.map(|side| side * size);
+    match sign {
+        Sign::Line(line) => return SHEETS.get().map(|sheets| line::line(line, sheets, |size| dense(size).map(|side| side.min(LINE_DENSEST)))),
+        Sign::Mark(mark, most) => return SHEETS.get().map(|sheets| line::mark(mark, *most, sheets, dense)),
+        _ => {}
+    }
+    let font = || SHEETS.get().map(|sheets| &sheets.eng);
     let size = match sign {
-        Sign::Key(name) => [key_width(&FONT.get()?.1, name) + 2.0 * ROOM, HEIGHT + 2.0 * ROOM],
+        Sign::Key(name) => [key_width(&font()?.1, name) + 2.0 * ROOM, HEIGHT + 2.0 * ROOM],
         Sign::Mouse(_) => MOUSE.map(|side| side + 2.0 * ROOM),
         Sign::Shape(_) => [pad_art::SIGN * SHAPE; 2],
         Sign::Wheel => SCOPE_MOUSE.map(|side| side + 2.0 * SCOPE_ROOM),
         Sign::Turn { .. } => TURN,
         Sign::Disc(_) => [SCOPE_DISC; 2],
+        Sign::Line(_) | Sign::Mark(..) => return None,
     };
     let mut paper = Paper::new(size, density);
     match sign {
-        Sign::Key(name) => key(&mut paper, name, FONT.get()?),
+        Sign::Key(name) => key(&mut paper, name, font()?),
         Sign::Mouse(lit) => mouse(&mut paper, *lit),
         Sign::Shape(shape) => {
             // one colour, seen or not, so filtering its edge keeps it
@@ -137,9 +161,9 @@ fn draw(sign: &Sign, density: [f32; 2]) -> Option<Drawn> {
             let side = pad_art::SIGN * SCOPE_SHAPE;
             shape_on(&mut paper, *shape, SCOPE_LINE, [half - side / 2.0, half - side / 2.0, side, side]);
         }
+        Sign::Line(_) | Sign::Mark(..) => {}
     }
-    let texels = paper.texels.iter().map(|&[r, g, b, a]| [r, g, b, a * 255.0].map(|c| c.round().clamp(0.0, 255.0) as u8)).collect();
-    Some(Drawn { width: paper.width as u32, height: paper.height as u32, texels, size })
+    Some(paper.done(size))
 }
 
 /// a PS5 shape over a place (left, top, width, height)
@@ -165,6 +189,18 @@ fn arrow(paper: &mut Paper, [x, y]: [f32; 2], [width, height]: [f32; 2], up: boo
     let (edge, tip) = (paper.soft, if up { -height / 2.0 } else { height / 2.0 });
     let corners = [[x, y + tip], [x + width / 2.0, y - tip], [x - width / 2.0, y - tip]];
     paper.cover(TURN_ARROW, 1.0, [x - width / 2.0 - 2.0, y - height / 2.0 - 2.0, width + 4.0, height + 4.0], |x, y| soft(triangle(corners, [x, y]) - 1.0, edge));
+}
+
+/// an arrowhead by itself (mock 26): from its middle to its tip `size`, 2.1 wide at its foot
+fn arrow_at(paper: &mut Paper, [x, y]: [f32; 2], size: f32, way: Way) {
+    let edge = paper.soft;
+    let corners = [[0.0, -size], [size * 1.05, size * 0.8], [-size * 1.05, size * 0.8]].map(|[across, up]| match way {
+        Way::Up | Way::UpDown => [x + across, y + up],
+        Way::Down => [x - across, y - up],
+        Way::Left => [x + up, y - across],
+        Way::Right => [x - up, y + across],
+    });
+    paper.cover(TURN_ARROW, 1.0, grown([x, y, 0.0, 0.0], size * 1.3 + 2.0), |x, y| soft(triangle(corners, [x, y]) - 1.0, edge));
 }
 
 /// how far a point is from a triangle, 0 inside
@@ -282,6 +318,36 @@ fn alpha(image: &Image, [x, y, w, h]: [f32; 4], u: f32, v: f32) -> f32 {
     row(y0) * (1.0 - ty) + row(y0 + 1.0) * ty
 }
 
+/// a part's colour and alpha, 0-255, at a point from 0 to 1 in it: smooth, the seen texels' colour only
+fn colour(image: &Image, [x, y, w, h]: [f32; 4], u: f32, v: f32) -> [f32; 4] {
+    if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+        return [0.0; 4];
+    }
+    let from = image.big.as_deref().unwrap_or(image);
+    let [kx, ky] = [from.width as f32 / image.width as f32, from.height as f32 / image.height as f32];
+    let (fx, fy) = ((x + u * w) * kx - 0.5, (y + v * h) * ky - 0.5);
+    let (x0, y0) = (fx.floor(), fy.floor());
+    let mut sum = [0.0f32; 4];
+    for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+        // not past the part: the next one is beside it
+        let at = |to: f32, low: f32, side: f32, k: f32| to.clamp((low * k).ceil(), ((low + side) * k - 1.0).max(0.0)) as usize;
+        let (column, row) = (at(x0 + dx, x, w, kx), at(y0 + dy, y, h, ky));
+        let share = (1.0 - (fx - x0 - dx).abs()) * (1.0 - (fy - y0 - dy).abs());
+        let texel = &from.pixels[(row * from.width + column) * 4..][..4];
+        let seen = share * texel[3] as f32;
+        for channel in 0..3 {
+            sum[channel] += seen * texel[channel] as f32;
+        }
+        sum[3] += seen;
+    }
+    if sum[3] > 0.0 {
+        for channel in 0..3 {
+            sum[channel] /= sum[3];
+        }
+    }
+    sum
+}
+
 /// a sign being drawn, in 1080p units from its top left
 struct Paper {
     width: usize,
@@ -333,13 +399,54 @@ impl Paper {
 
     /// a name in the game's font, its line's top left at x, y
     fn text(&mut self, name: &str, x: f32, y: f32, colour: [u8; 3], image: &Image, font: &Font) {
+        self.written(name, [x, y], TEXT_SCALE, colour, font, |part, u, v| alpha(image, part, u, v));
+    }
+
+    /// as the game draws its texts, smooth in its own graphics too
+    fn words(&mut self, words: &str, at: [f32; 2], scale: f32, ink: [u8; 3], image: &Image, font: &Font) {
+        self.written(words, at, scale, ink, font, |part, u, v| self::colour(image, part, u, v)[3] / 255.0);
+    }
+
+    fn written(&mut self, words: &str, [x, y]: [f32; 2], scale: f32, colour: [u8; 3], font: &Font, alpha: impl Fn([f32; 4], f32, f32) -> f32) {
         let line = font.line_height as f32;
         let mut pen = x;
-        for glyph in name.chars().filter_map(|c| font.glyph(c)) {
+        for glyph in words.chars().filter_map(|c| font.glyph(c)) {
             let (left, width) = (pen, glyph.width as f32);
             let part = [glyph.x as f32, glyph.y as f32, width, line];
-            self.cover(colour, 1.0, [left, y, width * TEXT_SCALE, line * TEXT_SCALE], |px, py| alpha(image, part, (px - left) / (width * TEXT_SCALE), (py - y) / (line * TEXT_SCALE)));
-            pen += glyph.advance as f32 * TEXT_SCALE;
+            self.cover(colour, 1.0, [left, y, width * scale, line * scale], |px, py| alpha(part, (px - left) / (width * scale), (py - y) / (line * scale)));
+            pen += glyph.advance as f32 * scale;
         }
+    }
+
+    /// a key's or a shoulder button's plate in the colours of the game's sheet of buttons; its edge is inside
+    fn plate(&mut self, body: [f32; 4], radii: [f32; 4]) {
+        let edge = self.soft;
+        let inner = grown(body, -2.5);
+        self.cover(SCOPE_LINE, 1.0, grown(body, 1.0), |x, y| soft(rounded(body, radii, x, y), edge));
+        self.cover(SCOPE_BODY, 1.0, body, |x, y| soft(rounded(inner, radii.map(|radius| (radius - 2.5).max(0.0)), x, y), edge));
+    }
+
+    /// a picture's part laid over a place: its colour and alpha (0-255) at a point
+    fn picture(&mut self, [left, top, width, height]: [f32; 4], at: impl Fn(f32, f32) -> [f32; 4]) {
+        let [across, down] = self.density;
+        for row in (top * down).max(0.0) as usize..(((top + height) * down) as usize + 1).min(self.height) {
+            for column in (left * across).max(0.0) as usize..(((left + width) * across) as usize + 1).min(self.width) {
+                let [r, g, b, a] = at((column as f32 + 0.5) / across, (row as f32 + 0.5) / down);
+                let (over, texel) = (a / 255.0, &mut self.texels[row * self.width + column]);
+                let whole = over + texel[3] * (1.0 - over);
+                if over <= 0.0 {
+                    continue;
+                }
+                for (channel, colour) in [r, g, b].into_iter().enumerate() {
+                    texel[channel] = (colour * over + texel[channel] * texel[3] * (1.0 - over)) / whole;
+                }
+                texel[3] = whole;
+            }
+        }
+    }
+
+    fn done(self, size: [f32; 2]) -> Drawn {
+        let texels = self.texels.iter().map(|&[r, g, b, a]| [r, g, b, a * 255.0].map(|c| c.round().clamp(0.0, 255.0) as u8)).collect();
+        Drawn { width: self.width as u32, height: self.height as u32, texels, size }
     }
 }

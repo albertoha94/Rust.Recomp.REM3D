@@ -25,13 +25,15 @@
  * the credits come. They start as the first time (ALL MISSIONS CLEARED!), but w/o the save after
  * them, and may be skipped, as from the title's CREDITS.
  *
- * Medals won show in uGUI_Trofy, one after the other, over whatever comes next. From the results
+ * Medals won show in uGUI_Trofy, one after the other, over whatever comes next. During a mission too (mock 26: the
+ * same plate, at the left under the score); there the game's fades (uFade, black at the mission's end) go over it,
+ * so the launcher is told how black they are. From the results
  * on, till a mission is played again, ours stands for it.
  *
  * What isn't known here (a second player, a gain or a mission we have no words for) leaves that
  * mission's results to the game, told once on stderr.
  *
- * REM3D_TEST_RESULTS makes results for a test run, see test_set_up. */
+ * REM3D_TEST_RESULTS makes results for a test run, see test_set_up; REM3D_TEST_MEDALS medals in a mission, see test_medals. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,6 +58,7 @@ void zakuro_menu_input_mark(uint32_t flags);
 
 /* menus.c */
 int rem3d_own_menus(void);
+int hub_is_up(void); /* menus.c */
 void rem3d_hub_data(Context *ctx);
 uint32_t rem3d_unit_sound(Context *ctx, uint32_t at, uint32_t unit, uint32_t id);
 int help_sound_back(Context *ctx, uint32_t at);
@@ -68,7 +71,7 @@ enum {
     SLOT_BEFORE = 104, /* the skills in use: number (31 none) | level << 5 | it goes up << 7 | points << 8 */
     SLOT_AFTER = 107,  /* points | what the next level needs << 16, 0 at the last */
     SLOT_NEEDED = 110, /* what the next level needed before: 16 bits each, two words */
-    SLOT_OTHER = 112,  /* the medal told now | the credits can be skipped << 8 */
+    SLOT_OTHER = 112,  /* the medal told now | the credits can be skipped << 8 | the medal is a mission's in play << 9 | how black the game's fade is << 16 */
     SLOT_GAINS = 113,  /* a byte each: number | GAIN_* << 6 */
     SLOTS_GAINS = 15,
 };
@@ -313,8 +316,9 @@ static const char *hand_over(Context *ctx, uint32_t main) {
 }
 
 static uint32_t shown; /* uGUI_ResultMain while these results are ours */
-static int medals_ours, medal_idle = 99;
+static int medals_ours, medals_play, medal_idle = 99; /* told by us: from the results on, in a mission */
 static uint32_t medal, credits_idle = 99;
+static uint32_t fade_black; /* the darkest fade drawn since the last game frame, 0-255 */
 static int credits_skip;
 
 static int results_ours(Context *ctx) {
@@ -325,7 +329,7 @@ static int results_ours(Context *ctx) {
         if (!rem3d_own_menus()) return 0;
         const char *unknown = hand_over(ctx, main);
         if (unknown) fprintf(stderr, "[rem3d] results: %s isn't known: the game's own screen\n", unknown);
-        else ours = medals_ours = 1, shown = main;
+        else ours = medals_ours = 1, medals_play = 0, shown = main;
     }
     return ours;
 }
@@ -338,20 +342,58 @@ int rem3d_results_hidden(Context *ctx, uint32_t unit, uint32_t vtable) {
     if (vtable == MAIN_VTABLE || vtable == SUB_VTABLE) return results_ours(ctx);
     if (vtable != MEDAL_VTABLE) return 0;
     results_ours(ctx);
-    uint32_t number = mem_read32(ctx, unit + 0x17C);
-    if (!medals_ours || number < 1 || number > MEDALS) return 0;
+    uint32_t number = mem_read32(ctx, unit + 0x17C) + 1; /* the game's from 0: its name is message 0x117 + it, trophy_name_01 the first */
+    if (!(medals_ours || medals_play) || number < 1 || number > MEDALS) return 0;
     if (mem_read32(ctx, unit + 0x158) & 1) medal = number, medal_idle = 0;
     return 1;
+}
+
+/* a fade's draw (two classes, the game's and the engine's): on at +0x12C, its colour at +0x110, the alpha its highest byte */
+static void fade_drawn(Context *ctx, uint32_t unit) {
+    uint32_t alpha = mem_read8(ctx, unit + 0x113);
+    if (mem_read8(ctx, unit + 0x12C) && alpha > fade_black) fade_black = alpha;
+}
+
+RECOMP_OVERRIDE(0x004EA9D8) { /* uFade::vf11 */
+    fade_drawn(ctx, ctx->r[0]);
+    TAIL_CALL(RECOMP_ORIGINAL(0x004EA9D8));
+}
+
+RECOMP_OVERRIDE(0x003DC560) { /* the other's */
+    fade_drawn(ctx, ctx->r[0]);
+    TAIL_CALL(RECOMP_ORIGINAL(0x003DC560));
 }
 
 /* menus.c, a game sound: 1 not to be played */
 int rem3d_results_sound(Context *ctx) { return ctx->r[14] == 0x004C0968u && results_ours(ctx); }
 
+/* REM3D_TEST_MEDALS="5000,31,8": this many ms into play these medals are told, one after the other, as if won. Nothing
+ * is unlocked. 0x8D5874: the ring of 9 at +0x18, the next free one at +0x40 */
+static void test_medals(Context *ctx, int in_play) {
+    static const char *text;
+    static uint64_t since;
+    if (!text) text = getenv("REM3D_TEST_MEDALS") ? getenv("REM3D_TEST_MEDALS") : "";
+    if (!*text || !in_play) return;
+    if (!since) since = now_ms();
+    uint32_t told = mem_read32(ctx, 0x008D5874u);
+    char *at;
+    if (!told || now_ms() - since < strtoul(text, &at, 10)) return;
+    while (*at == ',') {
+        uint32_t number = strtoul(at + 1, &at, 10), next = mem_read32(ctx, told + 0x40);
+        if (number < 1 || number > MEDALS || next > 8) continue;
+        mem_write32(ctx, told + 0x18 + 4 * next, number - 1);
+        mem_write32(ctx, told + 0x40, (next + 1) % 9);
+    }
+    text = "";
+}
+
 /* every game frame (aim.c's aim_game_frame) */
 void results_frame(Context *ctx, int in_play) {
     static uint32_t other;
     test_frame(ctx, in_play);
-    if (in_play) medals_ours = 0;
+    test_medals(ctx, in_play);
+    if (in_play) medals_ours = 0, medals_play = rem3d_own_menus();
+    else if (hub_is_up()) medals_play = 0;
     if (!mem_read32(ctx, MAIN_PTR)) {
         if (shown) zakuro_frontend_set(SLOT_RESULTS, 0);
         shown = sub = 0;
@@ -362,6 +404,8 @@ void results_frame(Context *ctx, int in_play) {
     if (medal_idle < 99) medal_idle++;
     if (credits_idle < 99) credits_idle++;
     uint32_t value = (medal_idle <= 2 ? medal : 0) | (uint32_t)(credits_idle <= 2 && credits_skip) << 8;
+    if (medals_play) value |= 1u << 9 | fade_black << 16;
+    fade_black = 0;
     if (value != other) zakuro_frontend_set(SLOT_OTHER, value);
     other = value;
 }

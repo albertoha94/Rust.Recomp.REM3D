@@ -34,6 +34,7 @@ use crate::labels::{self, Look};
 
 mod help;
 mod hub;
+mod lessons;
 mod options;
 mod pad_art;
 mod prompt_keys;
@@ -153,6 +154,8 @@ pub struct Assets {
     option: Image,
     /// the quit dialog's texts: QUIT, Quit game?, Yes, No
     quit: [String; 4],
+    /// the game's sheet of buttons, the ones in its texts
+    buttons: Image,
     options: Option<options::OptionAssets>,
     /// the hub's main menu
     hub: Option<hub::HubMenu>,
@@ -176,6 +179,7 @@ pub fn load() -> Result<Assets, String> {
         // TITLE_05, SPECIAL FEATURES, is never on the game's list
         list: [text("TITLE_04")?, text("TITLE_06")?, text("TITLE_07")?],
         option: assets::texture(&romfs.join("id_merce/50_option/tex/tex_001_ID_HQ.tex"))?,
+        buttons: assets::texture(&romfs.join("id_merce/00_font/BTN_00_ID_HQ.tex"))?,
         // restart_txt_02 is the game's own quit question, whatever its label says
         quit: [text("quit")?, text("restart_txt_02")?, text("yes")?, text("no")?],
         options: Some(options::load(&romfs, &messages)?),
@@ -324,7 +328,10 @@ pub struct TitleMenu {
 
 impl TitleMenu {
     pub fn new(mut assets: Assets) -> TitleMenu {
-        prompt_keys::start(&assets.eng.0, &assets.eng.1);
+        prompt_keys::start(|| {
+            let font = |(image, font): &(Image, Font)| (image.clone(), Font { line_height: font.line_height, glyphs: font.glyphs.clone() });
+            prompt_sign::Sheets { eng: font(&assets.eng), opt: font(&assets.opt), buttons: assets.buttons.clone() }
+        });
         let options = assets.options.take().expect("load() reads the options' files");
         TitleMenu {
             options: options::OptionsMenu::new(options),
@@ -407,6 +414,7 @@ impl TitleMenu {
                 self.last_used.key();
             }
         }
+        self.hub.medal_paint(&Canvas::new(ctx), Self::textures(&mut self.textures, &self.assets, ctx), now);
         self.hub.pause_paint(&Canvas::new(ctx), Self::textures(&mut self.textures, &self.assets, ctx), now, scheme);
         let mouse = if self.hub.pause_came_back(now) { Mouse { click: false, pressed: false, ..mouse } } else { mouse };
         self.paint_menus(ctx, now, if self.helped || self.covered || paused { Mouse { at: None, ..Mouse::default() } } else { mouse });
