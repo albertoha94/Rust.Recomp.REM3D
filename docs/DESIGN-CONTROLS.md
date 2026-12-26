@@ -1095,7 +1095,8 @@ under the scheme notice, under the signal wheel; 16:10 and 21:9.
 
 "F1 Help" in the help screen's bar style where the HUD's skill slots were (x 108, level with the score's left edge, y 145 on
 the game's picture; the slots are no longer copied up, 2026-12-20), from the moment the
-player can act after each mission start (restarts too) for 8 s, then a 0.5 s fade. Not drawn while the pause, help or the
+player can act after each mission start (restarts too) for 8 s, then a 0.5 s fade. "Tab Inventory" stands beside it (2026-12-26,
+mock 11 a6) while Tab opens the grid; with Tab bound to a console button only "F1 Help" shows. Not drawn while the pause, help or the
 grid is up, nor when the controller was used last.
 
 ## Keys per screen

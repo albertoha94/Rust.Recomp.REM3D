@@ -73,6 +73,7 @@ static int hub_sub_drawn; /* a touch screen of the game's drew since the hub's f
 /* the menus the mission's HUD keeps drawing under */
 #define PAUSE_SUB_VTABLE 0x0087B648u /* uPauseSubMerce, its entries on the touch screen */
 #define PAUSE_MAIN_VTABLE 0x0087BC08u /* uPauseMainMerce, its band and the dark behind both */
+#define STAFF_VTABLE 0x0087C434u /* uGUI_StaffRoll, the credits: on both screens, all of it on the top one */
 #define CONTINUE_VTABLE 0x0087B574u /* uGUI_Continue, "Continue?" (id_merce/13_dead/continue.gui) */
 static const uint32_t mission_menus[] = {PAUSE_SUB_VTABLE, CONTINUE_VTABLE};
 /* the mission's touch-screen HUD: uGUI_CockpitSub, its map and map icons */
@@ -216,6 +217,7 @@ void rem3d_touch_unit_drawn(Context *ctx, uint32_t unit) {
     for (size_t i = 0; i < sizeof cockpit_main / sizeof *cockpit_main; i++) hud |= vtable == cockpit_main[i];
     if (!hud) rem3d_hud_covered();
     if (rem3d_unit_hidden(ctx, unit)) return;
+    if (vtable == STAFF_VTABLE) return; /* nothing to touch, and it would cover the top screen's */
     if (title_hides_touch(ctx, unit)) return; /* we draw its menus ourselves */
     if (option_hides_touch(ctx, unit)) return;
     if (hub_hides_touch(ctx, unit)) return;

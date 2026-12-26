@@ -112,6 +112,7 @@ static void gui_grow(Context *ctx, uint32_t draw) {
  * this off; REM3D_GUI_LOG=1 prints what each layer was given every few seconds
  * (REM3D_GUI_LOG=<file> writes it there).
  */
+#define TUTORIAL_VTABLE 0x0087C100u /* uGUI_CockpitTutorial */
 #define MAX_LAYERS 256
 enum { CENTRE, LEFT, RIGHT };
 static const char *const anchor_names[] = {"centre", "left", "right"};
@@ -145,7 +146,7 @@ static Layer *find_layer(uint32_t self, int bottom) {
 }
 
 static int pick_anchor(const Layer *l) {
-    if (!anchoring || l->last_count == 0) return CENTRE;
+    if (!anchoring || l->last_count == 0 || l->vtable == TUTORIAL_VTABLE) return CENTRE;
     if (l->last_hi < 400.0f * 0.4f) return LEFT;
     if (l->last_lo > 400.0f * 0.6f) return RIGHT;
     return CENTRE;
@@ -213,6 +214,10 @@ static void note_object(Context *ctx, uint32_t obj, uint32_t arg) {
  * width has to be the same as in the frame before: the death screen's blood
  * shrinks through 400 on its way to 380 and stays narrow.
  *
+ * Its ends go PAST_ENDS further, out of the screen: the picture of MISSION START's and MISSION
+ * OVER's band fades out in its last pixel at the right, 4 of a 1920 screen's, where what's
+ * behind it showed.
+ *
  *   object+8    matrix, +0x4C bit 21: times the layer's, bit 0: shown
  *   object+0x68 first child, +0x6C next one of the same parent, +0x70 parent
  *   object+0xA0 pivot: bits 0-1 along x, bits 2-3 along y (start, middle, end)
@@ -256,6 +261,7 @@ static int extent_of(Context *ctx, uint32_t obj, uint32_t arg, int axis, Extent 
     return 1;
 }
 
+#define PAST_ENDS 2.0f        /* of the 400, at each end */
 #define PICTURE_HEIGHT 200.0f /* of the screen's 240 */
 
 static int near_to(float a, float b) { return fabsf(a - b) < 0.5f; }
@@ -388,6 +394,39 @@ static void widen_set(Context *ctx, uint32_t obj) {
     }
 }
 
+/* The task at the right ("Keep taking them out!", in uGUI_CockpitTutorial) slides in from past the
+ * 3DS screen's edge and waits out there after its slide out, all through MISSION OVER. A wider
+ * screen shows a part of that place: 21:9 the text's first letters. So its slide goes further, by
+ * as much as the screen is wider at that side. At rest it is where it was.
+ *
+ * Its pieces' parent is what the game slides, a plain node at TASK_AT along the 400-pixel axis at rest. */
+#define NODE_VT 0x00858F2Cu
+#define TASK_AT 190.0f
+#define TASK_OUT 400.0f
+
+/* how much further out the piece goes, in the layer's pixels */
+static float task_slide(Context *ctx, uint32_t obj) {
+    if (current->vtable != TUTORIAL_VTABLE) return 0.0f;
+    uint32_t node = mem_read32(ctx, obj + 0x70);
+    if (!node || mem_read32(ctx, node) != NODE_VT) return 0.0f;
+    float out = (as_float(mem_read32(ctx, node + 8 + 0x30 + (uint32_t)current->axis * 4)) - TASK_AT) / (TASK_OUT - TASK_AT);
+    if (!(out > 0.0f)) return 0.0f;
+    return (out > 1.0f ? 1.0f : out) * 200.0f * (wide / (5.0f / 3.0f) - 1.0f);
+}
+
+/* the layer's transform, its pieces this many pixels further along */
+static uint32_t slid_block(Context *ctx, uint32_t draw, float by) {
+    const Layer *l = current;
+    uint32_t size = l->block_size, axis = (uint32_t)l->axis * 4;
+    if (mem_read32(ctx, draw + 0x14) + size > mem_read32(ctx, draw + 0x18)) gui_grow(ctx, draw);
+    uint32_t block = mem_read32(ctx, draw + 0x14);
+    if (!block) return l->narrow;
+    for (uint32_t i = 0; i < size; i += 4) mem_write32(ctx, block + i, mem_read32(ctx, l->narrow + i));
+    mem_write32(ctx, block + 8 + axis, as_bits(as_float(mem_read32(ctx, block + 8 + axis)) + as_float(mem_read32(ctx, block + axis)) * by));
+    mem_write32(ctx, draw + 0x14, block + size);
+    return block;
+}
+
 enum { PLAIN, PIECE, SET };
 
 static void before_draw(Context *ctx, int kind) {
@@ -398,9 +437,10 @@ static void before_draw(Context *ctx, int kind) {
     uint32_t draw = mem_read32(ctx, arg + 4), at = draw + 0x720, block = mem_read32(ctx, at);
     if (block != l->narrow && block != l->full && block != l->moved) return;
     /* every object's draw has the context send its blocks again */
-    float edge;
+    float edge, slide = task_slide(ctx, obj);
     block = l->narrow;
-    if (kind == PIECE && full_width(ctx, obj, arg)) block = l->full;
+    if (slide > 0.0f) block = l->moved = slid_block(ctx, draw, slide);
+    else if (kind == PIECE && full_width(ctx, obj, arg)) block = l->full;
     else if (kind == PIECE && at_the_end(ctx, obj, arg, &edge)) block = l->moved = moved_block(ctx, draw, edge);
     mem_write32(ctx, at, block);
     if (kind == SET) widen_set(ctx, obj);
@@ -488,10 +528,14 @@ RECOMP_OVERRIDE(0x00475DB8) {
             if (mem_read32(ctx, draw + 0x14) + size > mem_read32(ctx, draw + 0x18)) gui_grow(ctx, draw);
             uint32_t full = mem_read32(ctx, draw + 0x14);
             if (full) {
+                float past = 1.0f + PAST_ENDS / 200.0f, plain[2] = {v[axis], v[axis + 2]};
+                v[axis] *= past;
+                v[axis + 2] *= past;
                 for (int i = 0; i < 4; i++) mem_write32(ctx, full + 4u * (uint32_t)i, as_bits(v[i]));
                 mem_write32(ctx, full + 0x10, (mem_read32(ctx, draw + 0x1D4) & 0x80) ? 1 : 0);
                 mem_write32(ctx, draw + 0x14, full + size);
                 l->full = full;
+                v[axis] = plain[0], v[axis + 2] = plain[1];
             }
             float edge = l->anchor == LEFT ? v[axis + 2] : l->anchor == RIGHT ? v[axis] * 400.0f + v[axis + 2] : 0.0f;
             v[axis] *= k;

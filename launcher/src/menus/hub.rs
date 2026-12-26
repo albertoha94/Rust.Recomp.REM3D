@@ -630,13 +630,12 @@ impl HubMenu {
             low(&halves.faded((1.0 - notice) * bar), &layout).actions(textures, &super::help::with_help(super::actions(super::VIEW_LIST, scheme), scheme));
         }
         if notice > 0.0 {
-            // the approved message dialog (hub2.js dialog): no title, no buttons, Back closes it
+            // the approved message dialog (hub2.js dialog): no title, no buttons; its bar as the other notices'
             let label = if self.notice_level == 6 { "level_ex_open".to_owned() } else { format!("level_{}_open", self.notice_level) };
             let over = own.faded(notice);
             over.painter.rect_filled(ctx.content_rect(), 0.0, rgba(BLACK, 0.62));
             draw::message(&over, &layout, textures, &draw::message_lines(self.messages.get(&label).map_or(&label, |text| text)));
-            let mut actions = super::actions(super::VIEW_LIST, scheme);
-            low(&over, &layout).actions(textures, &actions.split_off(actions.len() - 1));
+            low(&over, &layout).actions(textures, &saves::ok(scheme));
         }
         if apart > 0.0 {
             own.painter.rect_filled(ctx.content_rect(), 0.0, rgba(BLACK, apart.powf(1.5)));

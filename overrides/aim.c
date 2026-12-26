@@ -59,6 +59,8 @@
 /* zakuro, see crates/zakuro/src/lib.rs */
 void zakuro_mouse_aim_take(float *dx, float *dy);
 void zakuro_pointer_hold(int in_play);
+int rem3d_mission_menu(void); /* menus.c */
+int rem3d_results_up(Context *ctx); /* results.c */
 void menu_buttons_frame(int in_menu); /* menus.c */
 void help_frame(Context *ctx, int playing, int takes);
 void continue_frame(Context *ctx);      /* menus.c */
@@ -225,6 +227,7 @@ static void aim_vector(Context *ctx, uint32_t which) {
  * MISSION START, the player can't act yet) doesn't: MISSION START is play too
  * (2026-12-13, the user: the pointer wasn't held at the start of play; their
  * log let it go for MISSION START, and it was never held over the pages).
+ * MISSION OVER and a death, scenes with nothing to click, are held too: until the results, "Continue?" or the hub is up.
  * Measured by REM3D_PLAY_LOG=<file>, which logs each change, and the game's A
  * and B as it sees them pressed. */
 #define PLAY_FRESH 3 /* game frames w/o an aim read that still count */
@@ -257,7 +260,7 @@ void aim_game_frame(Context *ctx) {
     if (!stepping) pad_taken = 0;
     else if (takes) pad_taken = 1;
     int in_play = stepping && (takes || !pad_taken);
-    zakuro_pointer_hold(in_play);
+    zakuro_pointer_hold(in_play || (stepping && !takes && !hub_is_up() && !rem3d_mission_menu() && !rem3d_results_up(ctx)));
     if (in_play) stepped = playing ? stepped + 1 : 1, playing = 1, unstepped = 0;
     else if (!takes || ++unstepped > PLAY_LOST || stepped < PLAY_BRIEF) playing = 0;
     menu_buttons_frame(!playing);

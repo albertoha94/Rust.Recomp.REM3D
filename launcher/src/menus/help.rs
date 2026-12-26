@@ -277,7 +277,7 @@ fn actions(keyboard: bool, inventory: bool) -> Vec<(Prompt, &'static str)> {
 }
 
 /// Tab opens the inventory grid (hub/inventory.rs) while no console button is bound to it
-fn grid_key_free() -> bool {
+pub(super) fn grid_key_free() -> bool {
     zakuro::extra_free(zakuro::ExtraInput::Key(zakuro::KeyCode::Tab))
 }
 

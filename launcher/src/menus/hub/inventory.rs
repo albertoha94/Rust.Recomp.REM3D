@@ -15,6 +15,7 @@ use zakuro::{Bind, Scheme};
 
 use crate::labels;
 
+use super::super::help::grid_key_free;
 use super::super::screens::Fade;
 use super::super::{circle_keys, keys, rgba, size, Align, Canvas, Mouse, Prompt, Textures, ACCENT, ACCENT_HI, BLACK, MOUSE_CLICK, WHITE};
 use super::art::Art;
@@ -162,6 +163,15 @@ enum Does {
     Equip,
     Use,
     Nothing,
+}
+
+/// the mission's start prompt (mock 11 a6): the inventory while Tab opens it
+fn prompt_actions(inventory: bool) -> Vec<(Prompt, &'static str)> {
+    let mut actions = vec![(Prompt::Key("F1".into()), "Help")];
+    if inventory {
+        actions.push((Prompt::Key("Tab".into()), "Inventory"));
+    }
+    actions
 }
 
 /// the canvas moved onto the game's picture, which has the top screen's shape (16:9, 21:9 or the
@@ -476,7 +486,7 @@ impl Inventory {
         self.pick = Some((cell, self.serial, now));
     }
 
-    /// "F1 Help" for the first PROMPT_SHOWS of play in each mission, on the keyboard
+    /// "F1 Help" and "Tab Inventory" for the first PROMPT_SHOWS of play in each mission, on the keyboard
     fn prompt(&mut self, now: Instant, pack: &Pack, help: bool, scheme: Scheme) {
         if pack.starts != self.starts {
             self.starts = pack.starts;
@@ -506,7 +516,7 @@ impl Inventory {
         let prompt = self.prompt_opacity(now);
         if prompt > 0.0 {
             let [x, y] = PROMPT_AT;
-            picture.faded(prompt).actions_at(textures, &[(Prompt::Key("F1".into()), "Help")], x, y);
+            picture.faded(prompt).actions_at(textures, &prompt_actions(grid_key_free()), x, y);
         }
         let opacity = self.fade.opacity(now);
         if opacity == 0.0 {
@@ -866,6 +876,13 @@ mod tests {
         assert_eq!(grenade_step(&second, Some(5)), None, "in hand already: nothing, no sound");
         let none = pack([weapon, 0, 0, 0, grenade(0), 0], 0);
         assert_eq!(grenade_step(&none, Some(0)), Some(None), "none: the no sound");
+    }
+
+    #[test]
+    fn the_start_prompt_names_the_inventory_while_tab_opens_it() {
+        let help = (Prompt::Key("F1".into()), "Help");
+        assert_eq!(prompt_actions(true), [help.clone(), (Prompt::Key("Tab".into()), "Inventory")]);
+        assert_eq!(prompt_actions(false), [help]);
     }
 
     #[test]

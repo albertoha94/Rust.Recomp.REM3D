@@ -742,7 +742,16 @@ per mock 1; the game's own logic still runs them.
   0x8ACA90), so a real grenade wasn't picked in a test; from the code, when the one in hand runs
   out the game goes back to the slot held before (+0x38). Grenade names follow the item sheet's
   order (green hand, blue flash), as the touch panel draws slots 4 and 5.
-  Open: "Tab Inventory" in the prompt (mock 11 a6). The controller: TYPE A's Y (below).
+  "Tab Inventory" stands beside "F1 Help" while Tab opens the grid (2026-12-26, mock 11 a6), in every
+  control type. The controller: TYPE A's Y (below); the prompt isn't drawn on it.
+- Small fixes (2026-12-26): the credits (uGUI_StaffRoll, 0x87C434) no longer bring the touch screen up over
+  the top one, which has all of them; the notice of an opened mission level says "Enter Click OK" like the
+  others; the task at the right (uGUI_CockpitTutorial, a node the game slides from 190 to 400 along the top
+  screen's 400 pixels) slides out as much further as the screen is wider, so 21:9 no longer shows its first
+  letters through MISSION OVER (`overrides/widescreen.c`).
+  The bands as wide as the screen (6a9c202) go 2 of the 400 pixels past both edges: the picture of MISSION
+  START and MISSION OVER fades out in its last one, 4 pixels of a 1920 screen's right edge. The pointer stays held
+  (hidden) through MISSION OVER and a death, until the results, "Continue?" or the hub is up (`overrides/aim.c`).
 - RECOMP SETTINGS (2026-12-21, mock 15): OPTIONS' fifth row, from the title and the pause.
   WINDOW (at once, remembered as REM3D_FULL_SCREEN; F11 and F2 Fullscreen move it too),
   GRAPHICS (REM3D_UPSCALED), RESOLUTION (0 = Auto = ceil(screen height / 240), 1-8; players'

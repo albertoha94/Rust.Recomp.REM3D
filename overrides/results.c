@@ -330,6 +330,9 @@ static int results_ours(Context *ctx) {
     return ours;
 }
 
+/* aim.c: the results are up, the game's or ours */
+int rem3d_results_up(Context *ctx) { return mem_read32(ctx, MAIN_PTR) != 0; }
+
 /* loading.c: one of the game's windows that ours stands for */
 int rem3d_results_hidden(Context *ctx, uint32_t unit, uint32_t vtable) {
     if (vtable == MAIN_VTABLE || vtable == SUB_VTABLE) return results_ours(ctx);
