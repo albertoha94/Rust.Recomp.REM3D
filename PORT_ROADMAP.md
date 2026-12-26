@@ -897,6 +897,17 @@ per mock 1; the game's own logic still runs them.
     them out anew.
   - Checks and what is untested: the end of `docs/DESIGN-RESULTS.md`'s acceptance list. OK to the hub takes 5.3 s, the game's own way 6.0 s.
 
+- **The mouse wheel and the sniper scope** (2026-12-25, mocks 23 and 24; `docs/DESIGN-CONTROLS.md`): the wheel changes weapon in every
+  control type and zooms in the scope, 1 / 3 and TYPE A's D-pad zoom there, and the scope's signs show the device in use.
+  Found on the way:
+  - The zoom's axis is read through 0x6F8A20 only by the scope's camera (0x5BB618); the pad's own word is written again before
+    it. The scope is up while sGamePad +0x180 is set.
+  - The signs' two sets are picked each frame by the control type (0x4B6DB8). They sit 166 of the game's units left of the
+    screen's middle in every shape.
+  - zakuro's texture watch takes several textures now (patch 0032), told apart by their size in bytes before any is read.
+  - The instructor's line "Use (A) and (X) with the rifle at the ready position." (mission 3-1, mock 24) shows the same signs, small. Every
+    text of that box goes through 0x4BA890 (uGUI_CockpitTutorial, the text), so only messages 0x26D and 0x26E count, not the sheet's icons elsewhere.
+
 ## Releases
 
 - **Mac and Linux / Steam Deck: the setup and the packages' scripts (2026-12-23, for the next release).** Not run on a Mac or a

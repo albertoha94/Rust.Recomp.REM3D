@@ -74,6 +74,59 @@ Nothing on "The control scheme notice in missions" (answered and mock 18 approve
 
 Nothing on "The game's prompts show the button to press" (answered 2026-12-22; mock 19 approved, "Approve look B").
 
+## The mouse wheel and the sniper scope
+
+Decided by the user (2026-12-25): "I want to swap weapons with the mouse wheel." "Scoping with a sniper rifle still uses the
+old buttons and does not work, update the layout to the new buttons and to be used with the mouse wheel in the case of the
+keyboard." And for help: no "Scope Zoom" row, "the commands can already be seen while scoping."
+The signs and the controller: "Approve the single mouse sign and the D-pad zoom" (mock 23).
+
+| Keyboard and mouse, every type | Scope not up | Scope up |
+|---|---|---|
+| Wheel up, 1 | previous weapon (1: not in TYPE C) | zoom in |
+| Wheel down, 3 | next weapon (3: not in TYPE C) | zoom out |
+
+- **Weapons:** the game's own change, as D-pad up / down: its order, animation, sounds and refusals, also while aiming. One
+  notch, one weapon, at most every 0.1 s; a notch during a change waits for its end (the newest only). With a grenade in hand
+  it goes to the last gun, either way, as 1 / 3 do. Nothing while T is held for the signals, nor in the grid, help, the pause
+  or menus, and notches made there are dropped. LT / RT, F and the right stick's click stay TYPE C's only.
+- **Zoom:** the game's own, 30 to 3 degrees, about 10 times larger. 6 notches end to end, each making the picture larger by the
+  same factor (about 1.5), moved over 0.1 s, the same at 30 and 60 fps. 1 / 3 held go at the game's speed (0.5 s end to
+  end). It stops at both ends.
+- **Up** is the game's own mark (sGamePad +0x180), from the scope camera's start to its end. The weapon never changes by the
+  wheel or 1 / 3 while it is up. For 0.2 s after it closes notches do nothing, so the last one of a zoom can't put the rifle
+  away. 1 or 3 held since before it came up does nothing till pressed again.
+- **Q and T** (3DS A and X, the game's own zoom in TYPE A, B and D) don't zoom on the keyboard. The game takes no herb and no
+  signal while the scope is up.
+- **Controller, TYPE A** (the port's layout): D-pad up zooms in and down out while held, at the game's speed, and neither changes
+  weapon; RB and B do nothing. One held since before the scope came up, or closed, does nothing till pressed again.
+- **Controller, TYPE B, C and D, and TYPE A with bindings of the player's own:** the game's own buttons, 3DS X / A, in TYPE C the
+  D-pad up / down.
+- **The signs** at the scope's left, in the game's own place, for the device used last, at once: the mouse with its wheel lit
+  (keyboard and mouse, every type); the D-pad's cross (controller, TYPE A and C); the zoom's two buttons with the letters
+  printed on them (TYPE B and D: Xbox and Deck Y / B, Switch X / A, PS5 triangle / circle as dark shapes). They are in the
+  game's picture, so the pause and the fades cover them. The mock's 1 / 3 for a wheel bound to something else isn't built: F2
+  can't bind the wheel.
+- As in the original, the zoom starts at its widest each time the scope comes up; a reload, a hit or a weapon change closes it.
+- Help: Change Weapon is `1 / 3 / wheel` on the keyboard in TYPE A, B and D, with the wheel lit. Details is unchanged.
+- Code: overrides/scope.c (the zoom), overrides/type_c.c (the wheel), launcher/src/main.rs (extras),
+  launcher/src/menus/scope_signs.rs and overrides/scope.c (the signs).
+- **The instructor's line** in mission 3-1, "Use (A) and (X) with the rifle at the ready position." (mock 24, version A: "Approve
+  mouse sign A", 2026-12-25). It comes up once the first enemies are dead, after "Use your rifle to take down enemies from a
+  distance." Only its two signs change, in every language; the words and their places stay. They follow the device used last,
+  at once, also while the line is up:
+
+  | | First sign | Second sign |
+  |---|---|---|
+  | Keyboard and mouse, TYPE A, B, D | mouse, arrow down (out) | mouse, arrow up (in) |
+  | Keyboard and mouse, TYPE C (its own line has the D-pad up first) | mouse, arrow up (in) | mouse, arrow down (out) |
+  | Controller, TYPE A | D-pad down | D-pad up |
+  | Controller, TYPE B, D and TYPE A with bindings of the player's own | the letter of 3DS A | the letter of 3DS X |
+  | Controller, TYPE C | the game's, D-pad up | the game's, D-pad down |
+
+  The letters are as in the scope: Xbox and Deck B / Y, Switch A / X, PS5 circle / triangle. The instructor's other lines keep
+  the game's signs. Code: overrides/scope.c (SLOT_HINT: which text the box has), scope_signs.rs, prompt_sign.rs (the small mouse).
+
 ## TYPE C's weapons and herb
 
 Decided and built (2026-12-19). In TYPE C the game changes weapons and uses the herb only by touching its weapon panel, which
@@ -86,7 +139,7 @@ the port doesn't bring up in a mission, so neither could be done there.
 
 - They are the game's own weapon change and herb, as D-pad up / down and A are in the other types: the same order (empty
   slots are skipped), animation, sounds and refusals.
-- **Only in TYPE C and only in play:** nothing in menus, the pause, help, "Continue?" or loading. A key held since before, or
+- **Only in TYPE C and only in play** (the wheel in every type since 2026-12-25, see above)**:** nothing in menus, the pause, help, "Continue?" or loading. A key held since before, or
   pressed there, does nothing later.
 - **One press, one step.** A held trigger or F doesn't repeat. One wheel notch is one weapon; notches closer than 0.1 s
   together count at most every 0.1 s, and nothing is left to do after the wheel stops.
@@ -176,7 +229,7 @@ As built, each row checked in the game (2026-12-19). Keyboard and mouse defaults
 |---|---|---|
 | Walk, Rotate, Run, Strafe, Aim, Shoot, Reload | as Details says for the type | as Details says; Reload is 4 / D-pad left |
 | Quick Turn | S + R / left stick down + A; TYPE A on the keyboard S twice (2026-12-20) | 1 / D-pad up |
-| Change Weapon | 1, 3 / D-pad up, down | the wheel / LT, RT (the port's own) |
+| Change Weapon | 1, 3 and the wheel (the port's own, 2026-12-25) / D-pad up, down | the wheel / LT, RT (the port's own) |
 | Signals | T + 1-4 / Y + D-pad | 3 + Q, R, T, left mouse / D-pad down + face buttons |
 | Action (pick up) | E (the port's own, never a shot) / X: the shoot button, not aiming | E / RB: the same rule |
 | Use Herb | Q / B | F / right stick click (the port's own) |

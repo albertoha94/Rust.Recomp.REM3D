@@ -227,7 +227,9 @@ own bindings. It opens from the title, the main menu and in a mission, which goe
 | L (strafe with the circle pad) | Left Shift | LB | L1 | L | L1 |
 | D-pad up / right / down / left | 1 / 2 / 3 / 4 | D-pad | D-pad | D-pad | D-pad |
 | ZL / ZR (the game doesn't use them) | Z / C | LT / RT | L2 / R2 | ZL / ZR | L2 / R2 |
-| Previous / next weapon, only in TYPE C | mouse wheel up / down | LT / RT | L2 / R2 | ZL / ZR | L2 / R2 |
+| Previous / next weapon (controllers: only in TYPE C) | mouse wheel up / down; 1 / 3 too, but in TYPE C | LT / RT | L2 / R2 | ZL / ZR | L2 / R2 |
+| Sniper scope: zoom in / out, TYPE A, B, D (controllers: B, D; TYPE A below) | mouse wheel up / down, or 1 / 3 | Y / B | Triangle / Circle | X / A | Y / B |
+| Sniper scope: zoom in / out, TYPE C | mouse wheel up / down, or 1 / 3 | D-pad up / down | D-pad up / down | D-pad up / down | D-pad up / down |
 | Use herb, only in TYPE C | F | right stick click | right stick click | right stick click | right stick click |
 | Action (pick up, time bonus, jump down), never a shot | E | | | | |
 | Start (pause) | P; **Esc** too, always | Menu | Options | Plus | Menu |
@@ -235,8 +237,9 @@ own bindings. It opens from the title, the main menu and in a mission, which goe
 | Inventory grid (in a mission) | Tab | | | | |
 | Select (the game doesn't use it) | Backspace | | | | |
 
-The 3DS game's TYPE C changes weapons and uses the herb only on the touch screen, so the port gives it those two rows
-of its own. They can't be moved, but if you bind one of them to another button, your binding wins.
+The mouse wheel changes weapon in every control type; with a sniper rifle's scope up it zooms instead, and never puts the
+rifle away. The 3DS game's TYPE C changes weapons and uses the herb only on the touch screen, so the port gives it its weapon
+and herb rows. The wheel and those can't be moved, but if you bind F, a trigger or the stick click to another button, your binding wins.
 **E** is the game's Action (the shoot button while not aiming: Y, or R in TYPE C) and never shoots: it does nothing
 while you aim. In TYPE A, **R** alone reloads, aiming or not (on the keyboard; S + R too), **S** pressed twice is the quick turn, and
 W A S D walk while the right mouse button aims, the mouse still aiming (Left Shift + W A S D is the strafe when not aiming).
@@ -260,6 +263,7 @@ and TYPE A when you've moved one of these buttons in F2):
 | taunt | right stick click | right stick click | right stick click | right stick click |
 | grenade: from a weapon the first kind, again for the other kind | D-pad left | D-pad left | D-pad left | D-pad left |
 | change weapon; Wesker's dash | D-pad up / down; right | D-pad up / down; right | D-pad up / down; right | D-pad up / down; right |
+| sniper scope: zoom in / out | D-pad up / down | D-pad up / down | D-pad up / down | D-pad up / down |
 | inventory grid: D-pad or left stick move, **A** (Cross) selects, **B** (Circle) or the same button closes | Y | Triangle | X | Y |
 | pause, help | Menu, View | Options, Create | Plus, Minus | Menu, View |
 
@@ -283,6 +287,7 @@ nothing elsewhere. Tab also goes from the help screen to the inventory in a miss
 | `ZAKURO_PADS=gilrs` | reads the controllers as 0.2.0 did, not through SDL3 |
 | `ZAKURO_INPUT_LOG=<file>` | logs what the game gets from the keys and the controllers |
 | `REM3D_FOCUS_PAUSE=0` | a mission doesn't pause when the window loses focus |
+| `REM3D_WEAPON_LOG=<file>` | logs the weapon in hand, the wheel and TYPE C's own controls, and the scope's zoom |
 | `REM3D_WHEEL_LOG=<file>` | logs the signal wheel: the gestures the game starts, and (`<file>.launcher.log`) when the wheel shows and goes |
 | `REM3D_OWN_MENUS=0` | the game's own menus instead of ours |
 | `REM3D_TEXTURES=<folder>` | where the setup's `textures.version` and `textures` are (default `build`, or `game` beside `rem3d.exe`) |

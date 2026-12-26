@@ -1,6 +1,8 @@
 //! The prompts' signs of our own (prompt_keys.rs) as pictures for the game's own picture: a key and
 //! a mouse in the game's disc style (mock 19, look B) and the PS5's shapes (mock 20), drawn here on
-//! the CPU, since zakuro puts them among the game's draws. Each is made once per size.
+//! the CPU, since zakuro puts them among the game's draws. Each is made once per size. Also the sniper
+//! scope's (scope_signs.rs, mocks 23 and 24): the mouse with its wheel lit, the same small with an arrow, and the PS5's
+//! shapes on a disc.
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -19,6 +21,21 @@ const LETTER: [u8; 3] = [20, 12, 6];
 const SHAPE: f32 = 8.6;
 const TEXT_SCALE: f32 = 4.5;
 const MOUSE: [f32; 2] = [66.0, 90.0];
+// the scope's signs (mock 23), in the colours of the game's sheet of buttons
+const SCOPE_BODY: [u8; 3] = [237, 128, 92];
+const SCOPE_LINE: [u8; 3] = [56, 28, 20];
+const SCOPE_LIT: [u8; 3] = [255, 236, 205];
+const SCOPE_MOUSE: [f32; 2] = [94.0, 160.0];
+const SCOPE_DISC: f32 = 90.0;
+/// the small one of the instructor's line (mock 24, version A): the picture, the mouse in it, its arrow's colour
+const TURN: [f32; 2] = [74.0, 68.0];
+const TURN_MOUSE: [f32; 4] = [2.0, 2.0, 41.0, 64.0];
+const TURN_ARROW: [u8; 3] = [214, 73, 24];
+/// a PS5 shape's unit on that disc
+const SCOPE_SHAPE: f32 = 9.0;
+/// room round it for its edge
+const SCOPE_ROOM: f32 = 3.0;
+
 /// room round a key or the mouse for its dark soft edge
 const ROOM: f32 = 9.0;
 
@@ -33,6 +50,12 @@ pub(super) enum Sign {
     Mouse(MouseButton),
     /// one of the PS5's, its place in labels::Look::Sign
     Shape(usize),
+    /// the scope's: the mouse, its wheel lit
+    Wheel,
+    /// the mouse, small, an arrow at its right the way the wheel turns
+    Turn { up: bool },
+    /// the scope's: one of the PS5's shapes on its disc
+    Disc(usize),
 }
 
 /// the game's font for the keys' names, from the menus' textures
@@ -82,22 +105,101 @@ fn draw(sign: &Sign, density: [f32; 2]) -> Option<Drawn> {
         Sign::Key(name) => [key_width(&FONT.get()?.1, name) + 2.0 * ROOM, HEIGHT + 2.0 * ROOM],
         Sign::Mouse(_) => MOUSE.map(|side| side + 2.0 * ROOM),
         Sign::Shape(_) => [pad_art::SIGN * SHAPE; 2],
+        Sign::Wheel => SCOPE_MOUSE.map(|side| side + 2.0 * SCOPE_ROOM),
+        Sign::Turn { .. } => TURN,
+        Sign::Disc(_) => [SCOPE_DISC; 2],
     };
     let mut paper = Paper::new(size, density);
     match sign {
         Sign::Key(name) => key(&mut paper, name, FONT.get()?),
         Sign::Mouse(lit) => mouse(&mut paper, *lit),
         Sign::Shape(shape) => {
-            static SIGNS: OnceLock<Image> = OnceLock::new();
-            let signs = SIGNS.get_or_init(pad_art::signs);
             // one colour, seen or not, so filtering its edge keeps it
             paper.texels.fill([LETTER[0] as f32, LETTER[1] as f32, LETTER[2] as f32, 0.0]);
-            let part = [*shape as f32 * 24.0, 0.0, 24.0, 24.0];
-            paper.cover(LETTER, 1.0, [0.0, 0.0, size[0], size[1]], |x, y| alpha(signs, part, x / size[0], y / size[1]));
+            shape_on(&mut paper, *shape, LETTER, [0.0, 0.0, size[0], size[1]]);
+        }
+        Sign::Wheel => {
+            let [width, height] = SCOPE_MOUSE;
+            let look = Wheel { rim: 3.0, split: 0.44, line: 0.055, width: 0.19, height: 0.27, round: 0.07 };
+            wheel(&mut paper, [SCOPE_ROOM, SCOPE_ROOM, width, height], look);
+        }
+        Sign::Turn { up } => {
+            // the wheel a little wider than the scope's, to be seen this small
+            wheel(&mut paper, TURN_MOUSE, Wheel { rim: 2.0, split: 0.45, line: 0.0634, width: 0.24, height: 0.26, round: 0.09 });
+            arrow(&mut paper, [62.0, 36.0], [23.0, 22.0], *up);
+        }
+        Sign::Disc(shape) => {
+            paper.texels.fill([SCOPE_LINE[0] as f32, SCOPE_LINE[1] as f32, SCOPE_LINE[2] as f32, 0.0]);
+            let (half, edge) = (SCOPE_DISC / 2.0, paper.soft);
+            for (radius, colour) in [(42.5, SCOPE_LINE), (39.5, SCOPE_BODY)] {
+                paper.cover(colour, 1.0, [0.0, 0.0, size[0], size[1]], |x, y| soft((x - half).hypot(y - half) - radius, edge));
+            }
+            let side = pad_art::SIGN * SCOPE_SHAPE;
+            shape_on(&mut paper, *shape, SCOPE_LINE, [half - side / 2.0, half - side / 2.0, side, side]);
         }
     }
     let texels = paper.texels.iter().map(|&[r, g, b, a]| [r, g, b, a * 255.0].map(|c| c.round().clamp(0.0, 255.0) as u8)).collect();
     Some(Drawn { width: paper.width as u32, height: paper.height as u32, texels, size })
+}
+
+/// a PS5 shape over a place (left, top, width, height)
+fn shape_on(paper: &mut Paper, shape: usize, colour: [u8; 3], place: [f32; 4]) {
+    static SIGNS: OnceLock<Image> = OnceLock::new();
+    let signs = SIGNS.get_or_init(pad_art::signs);
+    let part = [shape as f32 * 24.0, 0.0, 24.0, 24.0];
+    paper.cover(colour, 1.0, place, |x, y| alpha(signs, part, (x - place[0]) / place[2], (y - place[1]) / place[3]));
+}
+
+/// a scope's mouse: its rim in units, the rest as parts of its height (where the buttons end, the wheel's) or width
+struct Wheel {
+    rim: f32,
+    split: f32,
+    line: f32,
+    width: f32,
+    height: f32,
+    round: f32,
+}
+
+/// the arrow beside the small mouse: its middle and size, its corners a little round
+fn arrow(paper: &mut Paper, [x, y]: [f32; 2], [width, height]: [f32; 2], up: bool) {
+    let (edge, tip) = (paper.soft, if up { -height / 2.0 } else { height / 2.0 });
+    let corners = [[x, y + tip], [x + width / 2.0, y - tip], [x - width / 2.0, y - tip]];
+    paper.cover(TURN_ARROW, 1.0, [x - width / 2.0 - 2.0, y - height / 2.0 - 2.0, width + 4.0, height + 4.0], |x, y| soft(triangle(corners, [x, y]) - 1.0, edge));
+}
+
+/// how far a point is from a triangle, 0 inside
+fn triangle(corners: [[f32; 2]; 3], [x, y]: [f32; 2]) -> f32 {
+    let mut sides = [0.0; 3];
+    let mut nearest = f32::MAX;
+    for i in 0..3 {
+        let ([ax, ay], [bx, by]) = (corners[i], corners[(i + 1) % 3]);
+        let (dx, dy, px, py) = (bx - ax, by - ay, x - ax, y - ay);
+        sides[i] = dx * py - dy * px;
+        let along = ((px * dx + py * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        nearest = nearest.min((px - along * dx).hypot(py - along * dy));
+    }
+    if sides.iter().all(|&side| side >= 0.0) || sides.iter().all(|&side| side <= 0.0) { 0.0 } else { nearest }
+}
+
+/// the scope's mouse (mock 23, version A), solid as the game's signs there, its wheel lit, at a place in the paper
+fn wheel(paper: &mut Paper, [left, top, width, height]: [f32; 4], look: Wheel) {
+    // one colour, seen or not, so filtering its edge keeps it
+    paper.texels.fill([SCOPE_LINE[0] as f32, SCOPE_LINE[1] as f32, SCOPE_LINE[2] as f32, 0.0]);
+    let (edge, half) = (paper.soft, look.rim / 2.0);
+    let at = |x: f32, y: f32, w: f32, h: f32| [left + x, top + y, w, h];
+    let body = at(0.0, 0.0, width, height);
+    let radius = width * 0.47;
+    for (by, colour) in [(half, SCOPE_LINE), (-half, SCOPE_BODY)] {
+        paper.cover(colour, 1.0, grown(body, half + 1.0), |x, y| soft(rounded(grown(body, by), [radius + by; 4], x, y), edge));
+    }
+    let (split, line, round) = (height * look.split, width * look.line, width * look.round);
+    let (wheel_width, wheel_height) = (width * look.width, height * look.height);
+    let lit = at((width - wheel_width) / 2.0, height * 0.1, wheel_width, wheel_height);
+    let lines = [(at(0.0, split - line / 2.0, width, line), 0.0), (at((width - line) / 2.0, 0.0, line, split), 0.0), (grown(lit, round), wheel_width / 2.0 + round)];
+    for (place, radius) in lines {
+        paper.cover(SCOPE_LINE, 1.0, grown(place, 1.0), |x, y| soft(rounded(place, [radius; 4], x, y), edge));
+    }
+    paper.cover(SCOPE_LIT, 1.0, grown(lit, 1.0), |x, y| soft(rounded(lit, [wheel_width / 2.0; 4], x, y), edge));
 }
 
 /// a key in the game's disc style

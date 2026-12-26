@@ -84,16 +84,19 @@ c_down = "KeyG"
 c_right = "KeyH"
 "#;
 
+/// the wheel, the weapon change in every control type and the scope's zoom (the user, 2026-12-25), and
 /// CONTROL TYPE C's weapon and herb controls (overrides/type_c.c, which has their bits), as the game
-/// has them only on its touch panel there (the user, 2026-12-19). Fixed, but for a player's binding
+/// has them only on its touch panel there (2026-12-19). Fixed, but for a player's binding
 /// to one of them, which wins; OPTIONS > CONTROL > Details and the help screen show them
 /// (menus/options.rs, details_rows)
 fn extras() -> Vec<zakuro::Extra> {
     use zakuro::{Extra, ExtraInput::*, KeyCode, PadButton};
     vec![
-        Extra { bits: 1, on: vec![WheelUp, Pad(PadButton::LeftTrigger2)] },
-        Extra { bits: 2, on: vec![WheelDown, Pad(PadButton::RightTrigger2)] },
+        Extra { bits: 1, on: vec![Pad(PadButton::LeftTrigger2)] },
+        Extra { bits: 2, on: vec![Pad(PadButton::RightTrigger2)] },
         Extra { bits: 4, on: vec![Key(KeyCode::KeyF), Pad(PadButton::RightThumb)] },
+        Extra { bits: 8, on: vec![WheelUp] },
+        Extra { bits: 16, on: vec![WheelDown] },
     ]
 }
 

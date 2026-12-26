@@ -27,8 +27,8 @@ use super::prompt_sign::{self, Sign};
 use crate::assets::{Font, Image};
 use crate::pad;
 
-/// the game's HUD sheet the icon comes from, 512 x 256: its first bytes' fingerprint (zakuro)
-const SHEET: (u32, u32, u64) = (512, 256, 0x8416_08CD_CF3C_5896);
+/// the game's HUD sheet the icon comes from, 512 x 256: its bytes, and its first ones' fingerprint (zakuro)
+const SHEET: (u32, u32, usize, u64) = (512, 256, 0x8_0000, 0x8416_08CD_CF3C_5896);
 
 /// its cells, by texture coordinates: the icon's backgrounds (the face buttons' disc, the
 /// shoulders' square, the D-pad's cross, each a glow and a body), then its letters
@@ -211,18 +211,21 @@ fn sign(meant: Meant, action_got: u32, bound: impl Fn(&str) -> Option<Bind>, nam
     })
 }
 
-/// once, with the menus' font: from now on zakuro asks what goes in place of the game's prompt icons
+/// once, with the menus' font: from now on zakuro asks what goes in place of the game's prompt icons and
+/// the scope's signs
 pub(super) fn start(image: &Image, font: &Font) {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
         prompt_sign::set_font(image, font);
-        zakuro::texture_watch::watch(Some(Watched {
+        let prompts = Watched {
             width: SHEET.0,
             height: SHEET.1,
-            fingerprint: SHEET.2,
+            bytes: SHEET.2,
+            fingerprint: SHEET.3,
             cells: vec![ROUND, SQUARE, CROSS, FACES, SHOULDERS, ARROWS],
             decide,
-        }));
+        };
+        zakuro::texture_watch::watch(vec![prompts, super::scope_signs::watched()]);
     });
 }
 
@@ -255,10 +258,10 @@ fn decide(seen: &Seen, before: &[Seen], scale: u32) -> Put {
 
 /// where a sign goes: the middle, the icon's size against 90 px at 1080p, how much it shows
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Place {
-    middle: [f32; 2],
-    size: f32,
-    alpha: f32,
+pub(super) struct Place {
+    pub middle: [f32; 2],
+    pub size: f32,
+    pub alpha: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -306,7 +309,7 @@ fn chosen(seen: &Seen, before: &[Seen], shows: &Shows, bound: impl Fn(&str) -> O
 
 /// a sign as zakuro puts it, on a top screen `width` wide (the game draws it 400 wide, whatever the
 /// shape) with `scale` pixels to each of the console's
-fn picture(sign: &Sign, place: Place, width: f32, scale: u32) -> Put {
+pub(super) fn picture(sign: &Sign, place: Place, width: f32, scale: u32) -> Put {
     // 1080p units to each of the game's, across and down
     let units = [width / 400.0 * 4.5, 4.5];
     let Some(drawn) = prompt_sign::drawn(sign, units.map(|unit| scale as f32 / unit)) else { return Put::Own };

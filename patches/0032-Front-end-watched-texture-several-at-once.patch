@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Fri, 25 Dec 2026 14:10:00 -0600
+Subject: [PATCH 32/32] Front end watched texture: several at once
+
+A front end can have more than one of the title's textures watched, each with
+its own cells and its own answer. A texture's size in bytes is compared before
+any of them are read, so small ones that many draws use cost nothing.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/zakuro-gpu/src/raster.rs | 18 ++++++++++++------
+ crates/zakuro-gpu/src/watch.rs  | 22 ++++++++++++----------
+ 2 files changed, 24 insertions(+), 16 deletions(-)
+
+diff --git a/crates/zakuro-gpu/src/raster.rs b/crates/zakuro-gpu/src/raster.rs
+index 73f69091158375321619d497b0ab1d79f7e8c04e..bf688c61d76bf7f4b72c25ea9f32ca73e2add1ba 100644
+--- a/crates/zakuro-gpu/src/raster.rs
++++ b/crates/zakuro-gpu/src/raster.rs
+@@ -2733,9 +2733,11 @@ pub fn draw<M: GpuMemory>(
+     }
+ 
+     // a front end's watched texture: maybe nothing drawn, or something of its own (crate::watch)
+-    if let Some(watched) = crate::watch::watched().filter(|watched| watched_texture(registers, memory, watched)) {
+-        if watched_draw(registers, vertex_shader, geometry_shader, fixed_attributes, memory, resources, indexed, &watched) {
+-            return vertex_count;
++    if let Some(watched) = crate::watch::watched() {
++        if let Some(watched) = watched.iter().find(|watched| watched_texture(registers, memory, watched)) {
++            if watched_draw(registers, vertex_shader, geometry_shader, fixed_attributes, memory, resources, indexed, watched) {
++                return vertex_count;
++            }
+         }
+     }
+ 
+@@ -2809,8 +2811,8 @@ pub fn draw<M: GpuMemory>(
+ /// the first bytes of a watched texture that count for its fingerprint, enough to tell it apart
+ const WATCHED_BYTES: usize = 0x4000;
+ 
+-/// whether texture unit 0 holds a front end's watched texture (crate::watch): its size, then its
+-/// first bytes' fingerprint
++/// whether texture unit 0 holds a front end's watched texture (crate::watch): its size, in texels and
++/// bytes, then its first bytes' fingerprint
+ fn watched_texture<M: GpuMemory>(registers: &[u32], memory: &mut M, watched: &crate::watch::Watched) -> bool {
+     if registers[REG_TEXTURE_CONFIG] & 1 == 0 {
+         return false;
+@@ -2822,8 +2824,12 @@ fn watched_texture<M: GpuMemory>(registers: &[u32], memory: &mut M, watched: &cr
+         return false;
+     }
+     let format = crate::texture::TextureFormat::from_raw(registers[base + 13]);
++    let bytes = texture_bytes(format, width, height, 1);
++    if bytes != watched.bytes {
++        return false;
++    }
+     let address = memory.translate(loc_register(registers, base + 4));
+-    let size = texture_bytes(format, width, height, 1).min(WATCHED_BYTES);
++    let size = bytes.min(WATCHED_BYTES);
+     let print = match memory.slice(address, size) {
+         Some(slice) => fingerprint(slice),
+         None => {
+diff --git a/crates/zakuro-gpu/src/watch.rs b/crates/zakuro-gpu/src/watch.rs
+index 59d1a37aa2e6903be708eab501a3d769bf9cfbe6..f4b740008ce1317aed92409bf8391d32d682203a 100644
+--- a/crates/zakuro-gpu/src/watch.rs
++++ b/crates/zakuro-gpu/src/watch.rs
+@@ -1,9 +1,9 @@
+-//! A front end's watched texture: each draw of it on the top screen goes thru the front end first,
++//! A front end's watched textures: each draw of it on the top screen goes thru the front end first,
+ //! which can put something of its own there (a game's button picture swapped for a key). It goes in
+ //! the title's picture as the draw it stands for, w/ its blending and in its place in the order, so
+ //! what the title draws later (a text box, the pause, a fade) covers it all the same. A draw counts
+-//! when texture unit 0 holds a texture of the watched size whose bytes have the watched fingerprint,
+-//! and the draw's texture coordinates lie in one of the watched cells. ZAKURO_WATCH_LOG=<file> logs
++//! when texture unit 0 holds a texture of a watched size whose bytes have its fingerprint,
++//! and the draw's texture coordinates lie in one of its watched cells. ZAKURO_WATCH_LOG=<file> logs
+ //! the textures of the watched size and the watched draws.
+ 
+ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+@@ -49,13 +49,15 @@ pub struct Picture {
+ 
+ /// what goes in place of a draw, given the watched ones of the picture before it, the first first, and
+ /// how many pixels the picture has for each of the console's across. It runs on the thread that
+-/// draws, while the watched draws are locked: nothing of this module can be called from it.
++/// draws, while the watched draws, of all the textures, are locked: nothing of this module can be called from it.
+ pub type Decide = fn(&Seen, &[Seen], u32) -> Put;
+ 
+ #[derive(Clone, Debug)]
+ pub struct Watched {
+     pub width: u32,
+     pub height: u32,
++    /// all its bytes, in its format: tells most others of its size apart w/o reading them
++    pub bytes: usize,
+     pub fingerprint: u64,
+     /// the parts watched, by texture coordinates (u, v low, u, v high)
+     pub cells: Vec<[f32; 4]>,
+@@ -76,7 +78,7 @@ pub fn inside(uv: [f32; 4], cell: [f32; 4]) -> bool {
+ }
+ 
+ struct State {
+-    watched: Option<Arc<Watched>>,
++    watched: Option<Arc<Vec<Watched>>>,
+     /// the draws of the picture being drawn
+     drawing: Vec<Seen>,
+     /// pictures done since the start
+@@ -93,19 +95,19 @@ fn state() -> std::sync::MutexGuard<'static, State> {
+     STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+ }
+ 
+-/// watch a texture's cells (or nothing) from the next draw on
+-pub fn watch(watched: Option<Watched>) {
++/// watch these textures' cells (none: nothing) from the next draw on
++pub fn watch(watched: Vec<Watched>) {
+     LOG_OPENED.call_once(|| {
+         if let Some(path) = std::env::var_os("ZAKURO_WATCH_LOG").filter(|path| !path.is_empty()) {
+             state().log = std::fs::File::create(path).ok();
+         }
+     });
+     let mut state = state();
+-    state.watched = watched.map(Arc::new);
++    state.watched = (!watched.is_empty()).then(|| Arc::new(watched));
+     ON.store(state.watched.is_some(), Relaxed);
+ }
+ 
+-pub(crate) fn watched() -> Option<Arc<Watched>> {
++pub(crate) fn watched() -> Option<Arc<Vec<Watched>>> {
+     if !ON.load(Relaxed) {
+         return None;
+     }
+@@ -142,7 +144,7 @@ mod tests {
+ 
+     #[test]
+     fn a_draw_counts_inside_a_cell_only() {
+-        let watched = Watched { width: 512, height: 256, fingerprint: 1, cells: vec![[0.5, 0.5, 0.6, 0.6]], decide: |_, _, _| Put::Own };
++        let watched = Watched { width: 512, height: 256, bytes: 512 * 256 * 4, fingerprint: 1, cells: vec![[0.5, 0.5, 0.6, 0.6]], decide: |_, _, _| Put::Own };
+         assert!(watched.holds([0.5, 0.5, 0.6, 0.6]));
+         assert!(watched.holds([0.52, 0.51, 0.55, 0.58]));
+         assert!(!watched.holds([0.4, 0.5, 0.6, 0.6]));
+-- 
+2.49.0
+

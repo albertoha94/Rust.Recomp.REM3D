@@ -39,6 +39,7 @@ mod pad_art;
 mod prompt_keys;
 mod prompt_sign;
 mod recomp;
+mod scope_signs;
 mod screens;
 mod wheel;
 

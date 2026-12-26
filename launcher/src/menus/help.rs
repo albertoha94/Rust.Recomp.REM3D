@@ -85,7 +85,12 @@ fn rows(shows: Shows) -> [Vec<Row>; 2] {
     } else {
         // TYPE A on the keyboard: S pressed twice (overrides/keyboard.c), the key S is on, twice
         left.push(("Quick Turn", if keyboard && control_type == 0 { vec![Button("Circle pad down"), Button("Circle pad down")] } else { vec![Circle("d"), Plus, Button("B")] }));
-        left.push(("Change Weapon", vec![Button("D-pad up"), Slash, Button("D-pad down")]));
+        // the wheel too (overrides/type_c.c)
+        let mut weapon = vec![Button("D-pad up"), Slash, Button("D-pad down")];
+        if keyboard {
+            weapon.extend([Slash, Wheel]);
+        }
+        left.push(("Change Weapon", weapon));
         left.push(("Signals", vec![Button("X"), Plus, DPad]));
     }
     // the keyboard's own Action key, never a shot (overrides/keyboard.c), unless a console button
@@ -750,6 +755,19 @@ mod tests {
             for label in ["Change Weapon", "Use Herb"] {
                 assert_eq!(all.iter().filter(|row| row.0 == label).count(), 1, "{shows:?} {label}");
             }
+        }
+    }
+
+    /// mock 23 6, w/o its Scope Zoom row (the user, 2026-12-25): the wheel changes weapon in every type
+    #[test]
+    fn the_wheel_changes_weapon_on_the_keyboard() {
+        for shows in ALL {
+            let rows = rows(shows);
+            let weapon = rows.iter().flatten().find(|row| row.0 == "Change Weapon").unwrap();
+            assert_eq!(weapon.1.contains(&Glyph::Wheel), shows.keyboard, "{shows:?}");
+            assert_eq!(weapon.1.contains(&Glyph::Button("D-pad up")), shows.control_type != 2, "{shows:?}");
+            assert_eq!(lit(&rows, shows.keyboard).iter().any(|part| part == MOUSE_WHEEL), shows.keyboard, "{shows:?}");
+            assert!(!rows.iter().flatten().any(|row| row.0 == "Scope Zoom"), "{shows:?}");
         }
     }
 
