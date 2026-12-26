@@ -66,6 +66,7 @@ void loading_frame(Context *ctx);       /* loading.c */
 void results_frame(Context *ctx, int in_play); /* results.c */
 void hud_pieces_frame(void);            /* single_screen.c */
 void pause_frame(Context *ctx);         /* menus.c */
+void rem3d_pause_frame(Context *ctx);   /* pause.c */
 void focus_pause_frame(int stepping, int in_play, unsigned takes, unsigned acts); /* focus_pause.c */
 void signal_wheel_frame(Context *ctx, int in_play, unsigned acts); /* signal_wheel.c */
 int hub_is_up(void);                    /* menus.c */
@@ -268,6 +269,7 @@ void aim_game_frame(Context *ctx) {
     loading_frame(ctx);
     results_frame(ctx, in_play && takes && !hub_is_up());
     pause_frame(ctx);
+    rem3d_pause_frame(ctx);
     focus_pause_frame((int)stepping, in_play, takes, acts);
     signal_wheel_frame(ctx, in_play && takes && !hub_is_up(), acts);
     hud_pieces_frame();

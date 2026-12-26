@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Fri, 25 Dec 2026 21:00:00 -0600
+Subject: [PATCH 33/33] Front end: what closed a menu does nothing till let go
+
+A game's own C patches can have a console button ignored that is held as a
+menu closes, by a controller or a key, till it is let go and pressed again
+(zakuro_ignore_held). What closed the menu then does nothing in play.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/zakuro/src/gamepad.rs | 33 +++++++++++++++++++++++++++++++++
+ crates/zakuro/src/input.rs   | 23 +++++++++++++++++++++++
+ crates/zakuro/src/lib.rs     | 16 ++++++++++++++++
+ 3 files changed, 72 insertions(+)
+
+diff --git a/crates/zakuro/src/gamepad.rs b/crates/zakuro/src/gamepad.rs
+index 00005841193dc35cbfd81189977d9351e41dd424..f068a1b8049f6da44468da8c36f21606d51ebf7a 100644
+--- a/crates/zakuro/src/gamepad.rs
++++ b/crates/zakuro/src/gamepad.rs
+@@ -385,6 +385,20 @@ impl Gamepads {
+         }
+     }
+ 
++    /// the game doesn't see what's held now as one of these console buttons till it's let go
++    pub fn eat_console(&mut self, console: PadState) {
++        for pad in &mut self.pads {
++            let kind = pad.now.kind;
++            let bound = self.buttons.map().into_iter().filter(|&(button, _)| console.contains(button)).map(|(_, bound)| bound);
++            let menus = [(PadState::A, Button::South), (PadState::B, Button::East)].into_iter().filter(|&(button, _)| console.contains(button));
++            for button in bound.chain(menus.map(|(_, does)| kind.meaning(does))) {
++                if pad.holds(button) {
++                    pad.eat(button);
++                }
++            }
++        }
++    }
++
+     /// the same for all that's held now, the sticks too
+     pub fn eat_held(&mut self) {
+         for pad in &mut self.pads {
+@@ -676,6 +690,25 @@ mod tests {
+         assert_eq!(table.step(true, &[south, south]), A);
+     }
+ 
++    /// what closed a menu does nothing in play till it's pressed again, the rest goes on
++    #[test]
++    fn a_held_console_button_is_ignored_till_let_go() {
++        let mut table = Table::new(&[Xbox, Switch]);
++        table.step(true, &[&[Button::South, Button::North], &[]]);
++        table.pads.eat_console(A | B | PadState::START);
++        assert_eq!(table.step(false, &[&[Button::South, Button::North], &[]]), PadState::X);
++        table.step(false, &[&[], &[]]);
++        assert_eq!(table.step(false, &[&[Button::South], &[]]), B, "pressed again");
++        table.step(false, &[&[], &[]]);
++        // not held: its next press counts
++        table.pads.eat_console(A);
++        assert_eq!(table.step(true, &[&[Button::South], &[]]), A);
++        // by the letter on the Switch's
++        table.step(true, &[&[], &[Button::East]]);
++        table.pads.eat_console(A);
++        assert_eq!(table.step(true, &[&[], &[Button::East]]), NONE);
++    }
++
+     #[test]
+     fn a_stick_or_a_trigger_counts_as_it_goes_past_only() {
+         let lean = |left: f32| Reading { left: [left, 0.0], ..reading(Ps5, &[]) };
+diff --git a/crates/zakuro/src/input.rs b/crates/zakuro/src/input.rs
+index 7f5ebdf25901c8230bb9b3e5d41c3c635401776f..8a61789a66edc4ae3e91a5b2705a0f0a346f3a6a 100644
+--- a/crates/zakuro/src/input.rs
++++ b/crates/zakuro/src/input.rs
+@@ -98,6 +98,14 @@ impl Keyboard {
+         self.escape &= starts;
+     }
+ 
++    /// lets go of these of the console's buttons: a key held down as one presses it only once pressed anew
++    pub fn let_go(&mut self, buttons: PadState) {
++        self.buttons.remove(buttons);
++        self.menu_buttons.remove(buttons);
++        self.tapped.remove(buttons);
++        self.escape &= !buttons.contains(PadState::START);
++    }
++
+     fn forget_taps(&mut self) {
+         self.tapped = PadState::default();
+         self.tapped_circle = [false; 4];
+@@ -298,6 +306,21 @@ mod tests {
+         assert_eq!(keyboard.state().buttons, PadState::default());
+     }
+ 
++    #[test]
++    fn a_key_let_go_of_counts_once_pressed_anew() {
++        let mut keyboard = Keyboard::new(Keys { start: Bind::Key(KeyCode::KeyP), x: Bind::Key(KeyCode::KeyQ), ..Keys::default() });
++        keyboard.set_menu(true, true, &[]);
++        let press = |keyboard: &mut Keyboard, key: KeyCode, down: bool| keyboard.key(PhysicalKey::Code(key), down);
++        for key in [KeyCode::KeyP, KeyCode::KeyQ, KeyCode::Enter] {
++            press(&mut keyboard, key, true);
++        }
++        keyboard.let_go(PadState::A | PadState::START);
++        assert_eq!(keyboard.state().buttons, PadState::X);
++        press(&mut keyboard, KeyCode::KeyP, false);
++        press(&mut keyboard, KeyCode::KeyP, true);
++        assert_eq!(keyboard.state().buttons, PadState::X | PadState::START);
++    }
++
+     #[test]
+     fn keys_bound_to_a_b_and_the_d_pad_do_nothing_in_a_front_ends_menus() {
+         let keys = Keys {
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 2adc2021c46c12390210b59fb50ad884b345c275..be83d7abdc447dac110996b342058f9246836566 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -2262,6 +2262,11 @@ impl App {
+         set_pad_kind(self.gamepads.kind());
+         let help = self.help_frame();
+         self.gamepads.follow_menu(menu_buttons);
++        let ignored = zakuro_core::services::hid::PadState::from_bits_truncate(IGNORE_HELD.swap(0, std::sync::atomic::Ordering::Relaxed));
++        if !ignored.is_empty() {
++            self.keyboard.let_go(ignored);
++            self.gamepads.eat_console(ignored);
++        }
+         with_extras(|extras| extras.pad(|button| self.gamepads.holding(button), &self.settings.keys, &self.settings.pad));
+         // a front end's own controller layout: what the controllers hold now
+         let layered = {
+@@ -3278,6 +3283,17 @@ pub extern "C" fn zakuro_escape_starts(starts: i32) {
+     ESCAPE_STARTS.store(starts != 0, std::sync::atomic::Ordering::Relaxed);
+ }
+ 
++/// see zakuro_ignore_held
++static IGNORE_HELD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
++/// for a recompiled game's own C patches: what's held down now as one of these console buttons
++/// (PadState bits), by a controller or a key, does nothing till it's let go and pressed again. Said
++/// as a menu closes, so what closed it does nothing in play
++#[no_mangle]
++pub extern "C" fn zakuro_ignore_held(buttons: u32) {
++    IGNORE_HELD.fetch_or(buttons, std::sync::atomic::Ordering::Relaxed);
++}
++
+ /// a front end's help screen (Frontend::help), see set_help_up
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+ pub enum Help {
+-- 
+2.49.0
+

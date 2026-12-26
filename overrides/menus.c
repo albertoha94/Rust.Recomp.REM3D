@@ -9,7 +9,8 @@
  * minimap and skills are on the top screen already (single_screen.c), and the
  * parts drawn with it aren't menus. It keeps drawing under the mission's own
  * menus (mission_menus below: the pause and "Continue?", after time up or the
- * player's death), which come up all the same. REM3D_TOUCH_LOG=<file> logs
+ * player's death), which come up all the same where they are the game's own;
+ * ours (pause.c) are on the one screen. REM3D_TOUCH_LOG=<file> logs
  * which units asked, and which were kept down.
  *
  * Save notices: "Data has been loaded." and the like sit on the top screen
@@ -52,6 +53,8 @@ int rem3d_unit_hidden(Context *ctx, uint32_t unit);
 int rem3d_save_sound(Context *ctx);
 int rem3d_results_sound(Context *ctx); /* results.c */
 int rem3d_save_retries(void);
+int rem3d_pause_menu(void); /* pause.c */
+void rem3d_pause_sound(Context *ctx);
 void rem3d_save_messages(Context *ctx, uint32_t manager, uint64_t now, int busy);
 void rem3d_new_game_asks(Context *ctx, uint32_t box);
 
@@ -85,7 +88,8 @@ static uint64_t cockpit_ms;
 void rem3d_hud_covered(void); /* single_screen.c */
 int rem3d_hud_pieces_gone(void);
 
-/* The pause (the user, 2026-12-15: its menus fade, never pop). The game wipes it over the touch
+/* The game's own pause, where it isn't ours (pause.c). It fades, never pops (the user, 2026-12-15).
+ * The game wipes it over the touch
  * screen's HUD and off it again, which showed the bright weapon grid over the mission both times,
  * and between it and the options the popup went away. So the popup has a level here
  * (zakuro_touch_popup_level, its dimming with it) while uPauseMainMerce draws, the options
@@ -121,6 +125,8 @@ void pause_frame(Context *ctx) {
 /* widescreen.c: a unit about to draw on the touch screen that shouldn't be seen there */
 int rem3d_touch_skips(Context *ctx, uint32_t unit) {
     uint32_t vtable = mem_read32(ctx, unit);
+    /* ours: the HUD goes on there, its map is on the top screen */
+    if (rem3d_pause_menu() == 1) return vtable == OPTION_VTABLE;
     if (!pause_up()) return 0;
     if (vtable == OPTION_VTABLE) return option_hides_touch(ctx, unit);
     if (!rem3d_hud_pieces_gone()) return 0;
@@ -425,6 +431,9 @@ static const struct { uint32_t vtable, from, to; } dumps[] = {
     {OPTION_VTABLE, 0x100u, 0x2D8u},
     {HUB_SUB_VTABLE, 0x170u, 0x190u},
     {HUB_MAIN_VTABLE, 0x170u, 0x18Cu},
+    {PAUSE_SUB_VTABLE, 0x158u, 0x1E4u},
+    {CONTINUE_VTABLE, 0x158u, 0x1C0u},
+    {0x0087E2ACu, 0x158u, 0x190u}, /* "You Are Dead" */
 };
 #define DUMP_MAX 0x2D8u
 
@@ -800,7 +809,10 @@ static uint32_t hub_flow; /* the hub's flow of states while it's up, see the hub
 int hub_is_up(void) { return hub_flow != 0; }
 
 /* focus_pause.c: the mission's own menu up, 1 the pause (its options and questions too), 2 "Continue?" */
-int rem3d_mission_menu(void) { return pause_up() ? 1 : continue_up ? 2 : 0; }
+int rem3d_mission_menu(void) {
+    int ours = rem3d_pause_menu();
+    return ours ? ours : pause_up() ? 1 : continue_up ? 2 : 0;
+}
 void menu_buttons_frame(int in_menu) {
     if (!own_menus_on()) return;
     in_menu = in_menu || hub_flow;
@@ -2193,6 +2205,7 @@ RECOMP_OVERRIDE(0x004E4994) { /* a flow changes state (the flow, the state) */
  * twice in one frame (seen once, unexplained; probably the host resuming it at
  * its first block, which comes thru here again). */
 RECOMP_OVERRIDE(0x005AC1D8) {
+    rem3d_pause_sound(ctx);
     if (dump_log) {
         fprintf(dump_log, "%7.2f game sound %X owner %08X from %08X\n", (now_ms() - dump_start) / 1000.0, ctx->r[1], ctx->r[2], ctx->r[14]);
         fflush(dump_log);

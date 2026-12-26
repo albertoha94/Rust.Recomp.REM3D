@@ -93,6 +93,10 @@ impl Loading {
         up
     }
 
+    pub(super) fn opacity(&self, now: Instant) -> f32 {
+        self.fade.opacity(now)
+    }
+
     pub(super) fn paint(&self, canvas: &Canvas, textures: &Textures, art: &mut Art, now: Instant) {
         if self.fade.opacity(now) == 0.0 {
             return;

@@ -908,6 +908,17 @@ per mock 1; the game's own logic still runs them.
   - The instructor's line "Use (A) and (X) with the rifle at the ready position." (mission 3-1, mock 24) shows the same signs, small. Every
     text of that box goes through 0x4BA890 (uGUI_CockpitTutorial, the text), so only messages 0x26D and 0x26E count, not the sheet's icons elsewhere.
 
+- **The pause, its questions and "Continue?"** (2026-12-25, mock 25 "Pause A / Continue A"; `docs/DESIGN-PAUSE.md`, "As built"):
+  `overrides/pause.c` hands over what the game shows and presses its buttons, `hub/pause.rs` draws it. The game pauses, asks, sounds and leaves
+  as before. The popup of `pause_frame` and `continue_frame` is only for the game's own screens now (`REM3D_OWN_MENUS=0`, DUO).
+  Found on the way:
+  - After Yes the mission showed undimmed for over 2 s (brightness 15 to 46 of 255, then down): the game fades it only once the pause is gone.
+  - uPauseSubMerce opens anew after the options, on RESUME. The row is put back.
+  - The mission reads whatever is held on its first step after the pause. `zakuro_ignore_held` (patch 0033) drops it
+    until it is let go.
+  - No's button opens for some 90 frames in "Continue?": the time "You Are Dead" takes to settle, so that is what the row waits for.
+  - 3-5's boss has no health bar on this screen.
+
 ## Releases
 
 - **Mac and Linux / Steam Deck: the setup and the packages' scripts (2026-12-23, for the next release).** Not run on a Mac or a

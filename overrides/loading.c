@@ -47,6 +47,7 @@ int rem3d_person_saves(Context *ctx, uint32_t manager);     /* CHARACTER SELECT'
 uint32_t rem3d_title_asks(Context *ctx);                    /* NEW GAME's question, its box */
 void rem3d_hud_covered(void);                               /* single_screen.c */
 int rem3d_results_hidden(Context *ctx, uint32_t unit, uint32_t vtable); /* results.c */
+int rem3d_pause_hidden(Context *ctx, uint32_t unit, uint32_t vtable);   /* pause.c */
 
 #define PAD_PTR 0x008BE7D8u
 #define PAD_A 0x2000u
@@ -148,7 +149,7 @@ int rem3d_unit_hidden(Context *ctx, uint32_t unit) {
     case LOADING_VTABLE: return 1;
     case SAVE_VTABLE: return window_known(ctx, unit);
     case CUTIN_VTABLE: return unit == rem3d_title_asks(ctx);
-    default: return rem3d_results_hidden(ctx, unit, mem_read32(ctx, unit));
+    default: return rem3d_results_hidden(ctx, unit, mem_read32(ctx, unit)) || rem3d_pause_hidden(ctx, unit, mem_read32(ctx, unit));
     }
 }
 

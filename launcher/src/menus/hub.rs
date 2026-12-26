@@ -22,6 +22,7 @@ mod draw;
 mod inventory;
 mod loading;
 mod medal;
+mod pause;
 mod person;
 mod results;
 mod saves;
@@ -33,6 +34,7 @@ use draw::{Heat, Scene};
 use inventory::Inventory;
 use loading::Loading;
 use medal::Medals;
+use pause::Pause;
 use person::Person;
 use results::Results;
 use saves::Saves;
@@ -326,6 +328,8 @@ pub(super) struct HubMenu {
     /// the loading screen, and what the save says
     loading: Loading,
     saves: Saves,
+    /// the mission's pause and "Continue?"
+    pause: Pause,
     /// a mission's results, and the medals won
     results: Results,
     /// the message that a level was opened, and which, held while it fades out
@@ -360,6 +364,7 @@ impl HubMenu {
             inventory: Inventory::new(),
             loading: Loading::new(&messages),
             saves: Saves::new(&messages),
+            pause: Pause::new(&messages),
             results: Results::new(&messages),
             notice: Fade::default(),
             notice_level: 0,
@@ -456,6 +461,26 @@ impl HubMenu {
 
     pub(super) fn inventory_paint(&mut self, canvas: &Canvas, textures: &Textures, now: Instant) {
         self.inventory.paint(canvas, textures, &mut self.art, &self.messages, now);
+    }
+
+    /// the pause and "Continue?", under every other screen of ours; whether the mouse is theirs
+    pub(super) fn pause_update(&mut self, ctx: &egui::Context, now: Instant, mouse: Mouse, covered: bool) -> bool {
+        let look = self.show.look(now);
+        let loading = self.loading.opacity(now);
+        let covers = pause::Covers {
+            any: covered || loading > 0.0 || self.show != Show::Hidden,
+            loading: loading >= 1.0,
+            hub: self.show != Show::Hidden && (look.black >= 1.0 || look.menu >= 1.0),
+        };
+        self.pause.update(now, ctx, &self.messages, &mut self.art, mouse, covers)
+    }
+
+    pub(super) fn pause_came_back(&self, now: Instant) -> bool {
+        self.pause.came_back(now)
+    }
+
+    pub(super) fn pause_paint(&mut self, canvas: &Canvas, textures: &Textures, now: Instant, scheme: Scheme) {
+        self.pause.paint(canvas, textures, now, scheme);
     }
 
     /// the results, over them the loading screen and the save's messages, over every other screen;

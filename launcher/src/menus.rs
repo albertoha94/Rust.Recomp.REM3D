@@ -399,7 +399,17 @@ impl TitleMenu {
                 self.last_used.key();
             }
         }
-        self.paint_menus(ctx, now, if self.helped || self.covered { Mouse { at: None, ..Mouse::default() } } else { mouse });
+        // the pause and "Continue?", under all the others
+        let paused = self.hub.pause_update(ctx, now, if self.covered { Mouse { at: None, ..Mouse::default() } } else { mouse }, self.covered);
+        if paused {
+            self.last_used.mouse(now, mouse, None);
+            if scheme == Scheme::Controller || ctx.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))) {
+                self.last_used.key();
+            }
+        }
+        self.hub.pause_paint(&Canvas::new(ctx), Self::textures(&mut self.textures, &self.assets, ctx), now, scheme);
+        let mouse = if self.hub.pause_came_back(now) { Mouse { click: false, pressed: false, ..mouse } } else { mouse };
+        self.paint_menus(ctx, now, if self.helped || self.covered || paused { Mouse { at: None, ..Mouse::default() } } else { mouse });
         let textures = Self::textures(&mut self.textures, &self.assets, ctx);
         self.hub.inventory_paint(&Canvas::new(ctx), textures, now);
         self.wheel.update(now, self.help.shown(now), self.hub.inventory_shown(now), scheme);

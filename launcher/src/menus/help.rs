@@ -3,11 +3,10 @@
 //! use and the player's bindings. A drawing of the device over two columns of actions, their rows
 //! made from the same table as OPTIONS > CONTROL > Details (options.rs).
 //!
-//! It opens over the title, the hub's main menu, the pause's list and a mission in play, which goes
-//! on behind it. zakuro gives us the presses (take_help_presses) and, told that it's up
-//! (set_help_up), keeps the ones that close it from the game, and from a menu under it all of them.
-//! overrides/menus.c says where the game is and plays its sounds. It shows the pause's actions bar
-//! too: the pause is the game's own and had none.
+//! It opens over the title, the hub's main menu and a mission in play, which goes on behind it.
+//! zakuro gives us the presses (take_help_presses) and, told that it's up (set_help_up), keeps the ones that close it from the game, and from a menu under it all of them.
+//! overrides/menus.c says where the game is and plays its sounds. It shows the actions bar of the
+//! game's own pause too, which has none; ours (hub/pause.rs) draws its own.
 
 use std::time::Instant;
 

@@ -59,6 +59,8 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | Signal wheel in TYPE A: hold B (keyboard: T) a moment in a mission to see which D-pad direction (1 2 3 4) sends which signal | ✅ Tested |
 | "Control scheme changed." and "Control disconnected" in the top corners in missions too, over everything, with the icon of the controller you use; one of another kind counts as a change; any controller unplugged shows it (only the one in use pauses), and with none left the prompts switch to the keyboard | ✅ Tested in 0.2.0; ⚠️ other controllers' icons only with simulated ones |
 | Inventory grid on Tab in a mission: weapons, herb, grenades and skills; equip or use with E or a click; on the controller Y in TYPE A, A selects | ✅ Tested |
+| Our own pause menu, with the mission and its stage: RESUME, RESTART, OPTIONS, QUIT and their questions; the mission stays in view, dimmed, and the screen only gets darker on the way out | ⚠️ Not tested yet |
+| Our own "Continue?": it starts on Yes, and buttons still being hammered don't answer it | ⚠️ Not tested yet |
 | "F1 Help" shown for 8 s when a mission starts (keyboard and mouse) | ⚠️ Not tested yet |
 
 ### Controls

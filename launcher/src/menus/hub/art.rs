@@ -317,6 +317,13 @@ impl Art {
             .collect()
     }
 
+    /// a stage's picture once it's made
+    pub(super) fn stage(&mut self, ctx: &egui::Context, stage: usize) -> Option<TextureHandle> {
+        let stage = stage.min(STAGES - 1);
+        self.prepare_stage(stage);
+        self.stages[stage].as_mut().filter(|picture| picture.ready()).map(|picture| picture.get(ctx).clone())
+    }
+
     /// a stage's backdrop
     pub(super) fn back(&mut self, ctx: &egui::Context, stage: usize) -> TextureHandle {
         let stage = stage.min(STAGES - 1);

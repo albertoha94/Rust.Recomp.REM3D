@@ -170,13 +170,13 @@ Before, Esc did nothing in a mission: zakuro's menu moved to F2 on 2026-12-09, a
 | While the mission fades in, before the first page | nothing, and the press isn't kept |
 | MISSION START | opens the pause |
 | PAUSED list | resumes |
-| RESTART / QUIT question | No, back to the PAUSED list |
+| RESTART / QUIT question | No, back to the PAUSED list. P and Menu do nothing there |
 | OPTIONS from the pause | one step back: Details, page, OPTIONS list, PAUSED list. It never jumps to the mission |
 | DEFAULT question | No |
 | Help | closes help only |
 | zakuro's menu (F2) | closes it only |
 | Loading, fades | nothing, and the press isn't kept |
-| "Continue?" | nothing, as today: the game takes only Yes or No there |
+| "Continue?" | nothing, as in the game: it takes only Yes or No (`DESIGN-PAUSE.md`; it starts on Yes) |
 | MISSION OVER, results, save notices | nothing, as Xbox B there: only A (Enter, left click) goes on |
 | In-mission scenes | what Start does there; not checked if any exist |
 | Title, hub and its screens | Back / Quit, unchanged |
@@ -187,7 +187,9 @@ Before, Esc did nothing in a mission: zakuro's menu moved to F2 on 2026-12-09, a
 - **P stays** as the Start binding and can still be changed in F2. Esc is fixed, like the menu keys: it works whatever Start
   is bound to, and zakuro can't bind it (there Esc cancels).
 - **P and the Xbox Menu button also close the pause**: the game does it itself (checked).
-- The pause keeps its fades, sounds and pointer rules.
+- **Held on:** whatever closed the pause (A, B, Menu, Esc, P, Enter, Space, a click on RESUME) does nothing in the mission until let go
+  and pressed again (2026-12-25).
+- The pause keeps its sounds and pointer rules; the screen is ours since 2026-12-25 (`DESIGN-PAUSE.md`).
 
 ## Pages: Q and E
 
@@ -255,8 +257,8 @@ As built, each row checked in the game (2026-12-19). Keyboard and mouse defaults
 | Hub sub-screens, OPTIONS, any question | no: their own bar or Details shows their keys |
 | Loading, movies, "Continue?", results, notices | no |
 
-- The actions bar shows "Help" before Back / Quit exactly where it works. The pause is still the game's own and has no bar, so
-  a small one goes with it: Select and Resume (Help left it on 2026-12-20, when help stopped opening over the pause). In play no key is shown, as today.
+- The actions bar shows "Help" before Back / Quit exactly where it works. The pause has a bar without it:
+  Move (keyboard), Select, Resume (Help left it on 2026-12-20, when help stopped opening over the pause). In play no key is shown, as today.
 - **Closing:** F1, View, Esc, Backspace or Xbox B. That press does nothing else. In a mission Xbox B is the 3DS A button, so
   closing must not also do an action.
 - It fades in and out over 0.2 s, with the game's sounds, over the dimmed screen. The menu behind takes no input and keeps
@@ -751,7 +753,7 @@ have it, **the pad still plays the game from another window**.
 - **Any loss of focus while a mission is in play:** Alt+Tab, Win key, a click on another window or the desktop (windowed),
   another program taking the focus, minimising. Full screen (the borderless window) and windowed alike.
 - At once, with no delay: a mission's clock is the score.
-- **Which pause: the game's own** (the 3DS Start, as Esc gives it), with its PAUSED list, fades, sounds, our small bar and
+- **Which pause: the game's own** (the 3DS Start, as Esc gives it), with our PAUSED list over it (`DESIGN-PAUSE.md`), its sounds and
   the free pointer. Not a plain freeze: the player comes back to a screen that says what happened and how to go on.
 - **The ask must not be lost** (RE4's lesson): the port asks for Start at every game frame until the pause is up or play
   stops; if the game refuses it at that moment (a grab, a hit, a reload, a gesture), it opens as soon as it can. Exactly one
