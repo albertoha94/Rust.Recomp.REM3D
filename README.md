@@ -7,8 +7,10 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 
 | System | Status |
 |---|---|
-| Windows | ✅ Runs: release `.zip` (0.3.0), or built from source |
-| Linux / macOS | ❌ Not yet: the release and the build script are Windows only; Mac and Steam Deck versions are in the works |
+| Windows | ✅ Runs: release `.zip` (0.4.0), or built from source |
+| Steam Deck | ✅ Runs: release `.AppImage` (0.4.0) |
+| Linux, other than a Steam Deck | ⚠️ The same `.AppImage` (x86-64, glibc 2.39 or newer); not tested yet |
+| macOS | ❌ Not yet: a version is being worked on |
 
 **This repository contains no part of the game.** You need your own decrypted dump: see "Download and play" below.
 
@@ -33,7 +35,7 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | Minimap on the top screen during missions (the skills are in the inventory grid) | ✅ Tested |
 | 60 fps, at the game's normal speed | ✅ Tested |
 | The game's files read straight from disk (easy to mod) | ✅ Tested |
-| Saves and settings in `%APPDATA%\REM3D` | ✅ Tested |
+| Saves and settings in `%APPDATA%\REM3D` (Steam Deck: `~/.local/share/REM3D`) | ✅ Tested |
 | Upscaled textures: the setup makes the game's textures and menu pictures 4 times as wide and high, on your PC, from your copy; `--graphics original` turns them off | ✅ Tested |
 | RECOMP SETTINGS (OPTIONS, from the title and the pause): window, upscaled or original graphics, resolution (Auto fits your screen), 30 or 60 fps, overall volume | ✅ Tested |
 | A failed save keeps the old one, and the game says so instead of hanging | ✅ Tested |
@@ -59,29 +61,34 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | Signal wheel in TYPE A: hold B (keyboard: T) a moment in a mission to see which D-pad direction (1 2 3 4) sends which signal | ✅ Tested |
 | "Control scheme changed." and "Control disconnected" in the top corners in missions too, over everything, with the icon of the controller you use; one of another kind counts as a change; any controller unplugged shows it (only the one in use pauses), and with none left the prompts switch to the keyboard | ✅ Tested in 0.2.0; ⚠️ other controllers' icons only with simulated ones |
 | Inventory grid on Tab in a mission: weapons, herb, grenades and skills; equip or use with E or a click; on the controller Y in TYPE A, A selects | ✅ Tested |
-| Our own pause menu, with the mission and its stage: RESUME, RESTART, OPTIONS, QUIT and their questions; the mission stays in view, dimmed, and the screen only gets darker on the way out | ⚠️ Not tested yet |
-| Our own "Continue?": it starts on Yes, and buttons still being hammered don't answer it | ⚠️ Not tested yet |
-| "F1 Help" and "Tab Inventory" shown for 8 s when a mission starts (keyboard and mouse) | ⚠️ Not tested yet |
+| Our own pause menu, with the mission and its stage: RESUME, RESTART, OPTIONS, QUIT and their questions; the mission stays in view, dimmed, and the screen only gets darker on the way out | ✅ Tested |
+| Our own "Continue?": it starts on Yes, and buttons still being hammered don't answer it | ✅ Tested |
+| Our own mission results: score, rank, gains and the skills in use with their progress on one screen; one press shows everything, the next goes on | ✅ Tested |
+| The instructor's lessons name your keys or your controller's buttons instead of the 3DS's | ✅ Tested in TYPE A; ⚠️ TYPE B, C and D only in automated runs |
+| A medal won in a mission shows its name under the score | ✅ Tested |
+| "F1 Help" and "Tab Inventory" shown for 8 s when a mission starts (keyboard and mouse) | ✅ Tested |
 
 ### Controls
 
 | Feature | Status |
 |---|---|
 | Xbox controller | ✅ Tested |
+| Steam Deck's own controls, with their names in Help, menus and prompts | ✅ Tested in Gaming Mode; the trackpads have no use of their own yet |
 | PS5 and Switch Pro controllers: each shows its own buttons in every bar, on the help screen and in the game's prompts; on a Switch controller A (right) selects and B (bottom) goes back | ⚠️ Only tested with simulated ones |
 | Switch 2 Pro controller, by USB cable only, with Steam closed | ⚠️ Not tested yet |
 | Keyboard and mouse: W A S D, mouse buttons, rebindable (F2) | ✅ Tested |
+| Mouse wheel: changes weapon in every control type, zooms with a sniper scope up | ✅ Tested |
 | Mouse aiming: hold the right button and the mouse aims, the same at 30 and 60 fps; the game's AIM SPEED applies | ✅ Tested |
 | In missions the pointer is hidden and held in the window, so a click never leaves the game; it comes back on pause, menus and Alt+Tab | ✅ Tested |
 | A pointer of our own, in the game's style, on every screen outside missions while you use the mouse | ✅ Tested |
 
 ## Download and play
 
-For Windows 10 and 11, 64-bit. **0.3.0 has been tested with CONTROL TYPE A, on keyboard and mouse and on an Xbox
-controller;** PS5 and Switch controllers only with simulated ones, and TYPE B, C and D on a controller not by hand yet.
+For Windows 10 and 11, 64-bit, and the Steam Deck (its steps are below). **0.4.0 has been tested with CONTROL TYPE A, on keyboard
+and mouse, on an Xbox controller and on a Steam Deck;** PS5 and Switch controllers only with simulated ones, and TYPE B, C and D on a controller not by hand yet.
 Please report what you find.
 
-1. **Download** `Rust.Recomp.REM3D-v0.3.0-windows-x64.zip` from
+1. **Download** `Rust.Recomp.REM3D-v0.4.0-windows-x64.zip` from
    [Releases](https://github.com/albertoha94/Rust.Recomp.REM3D/releases) and unzip it into a folder of its own (in
    Downloads, for example). It holds no part of the game.
 2. **Set it up, once:** double-click `rem3d-setup.exe` and pick your game file when it asks, or put the file beside
@@ -103,7 +110,18 @@ Please report what you find.
    adds them. Without Vulkan the game simply keeps its original textures.
 3. **Play:** start `rem3d.exe`. Without a set-up game it offers to run the setup.
 
-**Updating:** unzip the new version over the old folder, replacing its files, and keep the `game` folder. Start
+**On a Steam Deck**, in Desktop Mode:
+
+1. **Download** `Rust.Recomp.REM3D-v0.4.0-linux-x86_64.AppImage` from the same page and allow it to run: right click >
+   Properties > Permissions > Is executable.
+2. **Start it** and choose your game file. It sets the game up as above, which takes **about an hour and a half** on a Deck and
+   about 4 GB; keep it plugged in. If it is closed halfway, start it again: it goes on with what is left. Then the game starts by itself.
+3. **For Gaming Mode:** right click the file > Add to Steam.
+
+The game and your saves are in `~/.local/share/REM3D`; an update is a new `.AppImage` in the old one's place. Other Linux PCs
+need glibc 2.39 or newer (Ubuntu 24.04, for example) and haven't been tested.
+
+**Updating (Windows):** unzip the new version over the old folder, replacing its files, and keep the `game` folder. Start
 `rem3d.exe`: if the new version needs it, it offers to run the setup, which makes only what changed, usually in a minute or two.
 Updating from 0.1.0 takes the 10 minutes one last time, because 0.1.0 didn't keep what the setup needs for this.
 The upscaled textures come with the setup too: if the game starts without them, run `rem3d-setup.exe` once.
@@ -300,7 +318,7 @@ nothing elsewhere. Tab also goes from the help screen to the inventory in a miss
 | Path | What |
 |---|---|
 | `build.ps1` | builds everything, data files included; see its header for `-Recompile`, `-Overrides`, `-Textures` and `-Symbols` |
-| `package.ps1` | makes the release zip (`build\release`), with `setup/` and the trimmed compiler (`tools/release/`) |
+| `package.ps1`, `tools/release/package-unix.sh` | make the Windows zip and the Steam Deck `.AppImage` (`build/release`), with `setup/` and a compiler for it |
 | `setup/` | builds `rem3d-setup.exe`, the release's setup: it recompiles the game and upscales its textures on the player's PC |
 | `launcher/` | builds `rem3d.exe`: the game with zakuro as its engine, our menus, settings and icon |
 | `overrides/` | hand-written C replacing game functions (3dsrecomp overrides) |
@@ -321,11 +339,12 @@ How the port works and what comes next: [PORT_ROADMAP.md](PORT_ROADMAP.md).
 - Built at compile time, not stored here: the crates in `launcher/Cargo.lock` and `setup/Cargo.lock`, under their own
   licences.
 - [SDL3](https://github.com/libsdl-org/SDL) (zlib licence) reads the controllers; it's built from source into `rem3d.exe`.
-  [libusb](https://github.com/libusb/libusb) (LGPL-2.1) is a DLL of its own beside it in the release zip, for a
+  [libusb](https://github.com/libusb/libusb) (LGPL-2.1) is a DLL of its own beside it in the Windows zip, for a
   Switch 2 Pro controller over USB; another build of it can take its place, and the game runs without it.
 - The PS5, Switch and Steam Deck pictures (`launcher/art/`) are drawings of ours. PlayStation, Nintendo Switch, Xbox and
   Steam Deck belong to their owners, who have nothing to do with this project.
-- The release zip also holds clang and lld from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (Apache-2.0 with
+- The Steam Deck package holds [Zig](https://ziglang.org) (MIT), as the setup's compiler, and Real-ESRGAN.
+- The Windows zip also holds clang and lld from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (Apache-2.0 with
   LLVM exceptions, and MinGW-w64's licences), and [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)
   (BSD-3-Clause), for the setup; its `THIRD-PARTY.txt` lists everything.
 - Resident Evil: The Mercenaries 3D and everything in it belong to Capcom. This repository holds none of it, and it

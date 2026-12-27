@@ -24,13 +24,13 @@
     "program": [
       "rem3d-setup.exe",
       "RE The Mercenaries 3D.app",
-      "Rust.Recomp.REM3D-v0.3.0-linux-x86_64.AppImage"
+      "Rust.Recomp.REM3D-v0.4.0-linux-x86_64.AppImage"
     ],
     "args": [
       "{input:game}",
       "--out={install}/game"
     ],
-    "label": "Setting up the game from your copy (about 15 minutes the first time)",
+    "label": "Setting up the game from your copy (the first time about 15 minutes on a PC with a graphics card, an hour and a half on a Steam Deck)",
     "done": [
       "{install}/game/code.version",
       "{install}/game/romfs/.extracted",
@@ -43,7 +43,7 @@
     "program": [
       "rem3d.exe",
       "RE The Mercenaries 3D.app",
-      "Rust.Recomp.REM3D-v0.3.0-linux-x86_64.AppImage"
+      "Rust.Recomp.REM3D-v0.4.0-linux-x86_64.AppImage"
     ],
     "args": [
       "--data",
@@ -102,7 +102,7 @@
     {
       "id": "resolution",
       "label": "Resolution",
-      "help": "How many times the 3DS's 400 x 240 the 3D is drawn at. Auto fits your screen (1080p: 5x); lower it if the game is slow. As set in the game: what its OPTIONS > RECOMP SETTINGS says (Auto at first).",
+      "help": "How many times the 3DS's 400 x 240 the 3D is drawn at. Auto fits your screen (1080p: 5x, Steam Deck: 3x); lower it if the game is slow. As set in the game: what its OPTIONS > RECOMP SETTINGS says (Auto at first).",
       "in": "args",
       "choices": [
         {
@@ -206,8 +206,8 @@
       }
     },
     "macos": {
-      "version": "11"
+      "version": "12"
     },
-    "notes": "Without Vulkan 1.3 the game falls back to OpenGL or to drawing in software, which is slower and hasn't been tested. Setup needs about 4.5 GB of free disk space and takes about 15 minutes the first time, about half of it upscaling the game's textures on the graphics card (longer on a slow one); without Vulkan the game keeps its original textures. On a Mac, setup needs Apple's Command Line Tools (xcode-select --install in Terminal). After an update it makes only what changed."
+    "notes": "Without Vulkan 1.3 the game falls back to OpenGL or to drawing in software, which is slower and hasn't been tested. Setup needs about 4.5 GB of free disk space and takes about 15 minutes the first time on a PC with a graphics card, an hour and a half on a Steam Deck; a good part of it is upscaling the game's textures on the graphics chip; without Vulkan the game keeps its original textures. On Linux only a Steam Deck has been tested. On a Mac, setup needs Apple's Command Line Tools (xcode-select --install in Terminal). After an update it makes only what changed."
   }
 }

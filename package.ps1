@@ -120,8 +120,8 @@ New-Item -ItemType Directory -Force "$stage\overrides", "$stage\link" | Out-Null
 Copy-Item -LiteralPath $exe, $setup -Destination $stage
 Copy-Item -LiteralPath "$root\README.md", "$root\LICENSE" -Destination $stage
 Copy-Item -LiteralPath $libusb -Destination $stage
-# RecompLauncher's file (its Easy Setup runs rem3d-setup.exe, then rem3d.exe), with its Windows parts only
-Invoke-Step 'make recomplauncher.json for Windows' { & $python -I "$root\tools\release\windows-manifest.py" "$root\tools\release\recomplauncher.json" "$stage\recomplauncher.json" }
+# RecompLauncher's file (its Easy Setup runs rem3d-setup.exe, then rem3d.exe), without its Mac parts: there is no Mac package yet
+Invoke-Step 'make recomplauncher.json' { & $python -I "$root\tools\release\no-mac-manifest.py" "$root\tools\release\recomplauncher.json" "$stage\recomplauncher.json" $version }
 Copy-Item -LiteralPath "$link\librem3d.a" -Destination "$stage\link"
 Copy-Item -Path "$root\overrides\*.c" -Destination "$stage\overrides"
 Copy-Item -Recurse -LiteralPath "$out\clang" -Destination "$stage\clang"
