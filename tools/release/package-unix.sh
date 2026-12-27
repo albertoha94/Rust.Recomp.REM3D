@@ -42,6 +42,8 @@ REPO=$(pwd)
 OUT=${OUT:-$REPO/build/release}
 UNIX=$REPO/tools/release/unix
 APP_NAME="RE The Mercenaries 3D"
+# the oldest macOS the app starts on: MoltenVK 1.4.2's
+OLDEST=12.0
 fail() { echo "$1" >&2; exit 1; }
 
 case "$(uname -s)-$(uname -m)" in
@@ -120,6 +122,13 @@ export CMAKE_GENERATOR="${CMAKE_GENERATOR:-Unix Makefiles}"
 mkdir -p "$OUT"
 TARGET=${CARGO_TARGET_DIR:-$OUT/target-unix}
 export CARGO_TARGET_DIR="$TARGET"
+# source files named in the programs (error messages): without this computer's folders, and so the
+# user's name, only what comes after them, as package.ps1 does. Of two that fit, the later one counts
+CARGO_FOLDER=${CARGO_HOME:-$HOME/.cargo}
+SEP=$(printf '\037')
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=~$SEP--remap-path-prefix=$CARGO_FOLDER=cargo$SEP--remap-path-prefix=$REPO=rem3d"
+# the same for the C in it (SDL)
+export CFLAGS="-ffile-prefix-map=$HOME=~" CXXFLAGS="-ffile-prefix-map=$HOME=~"
 SDL_SOURCE=
 if [ -n "$MAC" ] && [ "$MODE" != --bare ]; then
     # libusb, for Xbox One / Series and Switch 2 controllers over USB, and SDL with a fix for some of them
@@ -155,6 +164,10 @@ if [ "$MODE" != --bare ] && ! LC_ALL=C grep -q "$USB" "$RUN"; then
     build_rem3d
     LC_ALL=C grep -q "$USB" "$RUN" || fail "SDL was built without libusb: install its headers (libusb-1.0-0-dev)"
 fi
+# without this fix of ours the game can end as it starts (sdl3-patches/hidapi-own-run-loop-mode.patch)
+if [ -n "$MAC" ] && [ "$MODE" != --bare ]; then
+    LC_ALL=C grep -q SDL_hidapi_manager "$RUN" || fail "SDL was built without the fixes in $UNIX/sdl3-patches: delete build/sdl3-src-mac and run this again"
+fi
 # the build for developers has the game linked in: it must never go out
 if [ -n "$MAC" ]; then LIBRARY=librem3d_game.dylib; else LIBRARY=librem3d_game.so; fi
 LC_ALL=C grep -q "$LIBRARY" "$RUN" || fail "$RUN isn't the build with the feature dll"
@@ -164,6 +177,13 @@ LC_ALL=C grep -q "$LIBRARY" "$RUN" || fail "$RUN isn't the build with the featur
 rm -rf "${STAGE:?}"
 mkdir -p "$R/link" "$R/overrides" "$R/licenses/egui-fonts"
 cp "$RUN" "$TARGET/release/rem3d-setup" "$R/"
+# a Mac's program also lists the object files it was linked from
+[ -z "$MAC" ] || strip -S -x "$R/rem3d" "$R/rem3d-setup"
+for f in rem3d rem3d-setup; do
+    for folder in "$HOME" "$CARGO_FOLDER" "$REPO"; do
+        ! LC_ALL=C grep -qF "$folder/" "$R/$f" || fail "$f names this computer's folder $folder: delete $TARGET and run this again"
+    done
+done
 cp README.md LICENSE "$R/"
 cp overrides/*.c "$R/overrides/"
 # what the game's code may call in rem3d (setup/src/pieces.rs, code.rs)
@@ -208,6 +228,9 @@ if [ "$MODE" != --bare ]; then
         # SDL loads it from beside rem3d
         cp build/libusb-mac/lib/libusb-1.0.0.dylib "$R/libusb-1.0.dylib"
         cp build/libusb-mac/COPYING "$R/licenses/libusb.txt"
+        # (one built elsewhere may ask for a newer macOS than the app does)
+        usb_needs=$(otool -l "$R/libusb-1.0.dylib" | awk '$1 == "minos" { print $2; exit }')
+        [ "${usb_needs%%.*}" -le "${OLDEST%%.*}" ] || echo "NOT FOR A RELEASE: this libusb-1.0.dylib is made for macOS $usb_needs, the app says $OLDEST: delete build/libusb-mac and run this again" >&2
         mkdir -p "$TOP/Frameworks"
         tar -xOf "$DEPS/moltenvk.tar" MoltenVK/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib > "$TOP/Frameworks/libMoltenVK.dylib"
         tar -xOf "$DEPS/moltenvk.tar" MoltenVK/LICENSE > "$R/licenses/MoltenVK.txt"
@@ -322,7 +345,7 @@ if [ -n "$MAC" ]; then
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.action-games</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>11.0</string>
+	<string>$OLDEST</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>

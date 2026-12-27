@@ -949,6 +949,40 @@ per mock 1; the game's own logic still runs them.
 
 ## Releases
 
+- **The Mac's package, made and run on a Mac (2026-12-26, for the next release).** M1 Air, 8 GB, macOS 15.4.1, Command Line Tools with
+  Apple clang 15, `package-unix.sh` with everything in cargo's cache and `build/release-deps`: 3 to 4 minutes, the dmg 53 MB, the zip 50 MB.
+  Found on the way:
+  - The setup's link failed: `recomp_stale` has no value, Apple's clang leaves such a table to the linker ("common"), and a name `.set` to
+    a place in one stays undefined. It gets ` = {0}` there now (`setup/src/code.rs`, `with_a_value`). LLVM's own clang
+    doesn't do this, so the check with it on Windows passed.
+  - By vm_stat's free and inactive pages the setup ran one compiler at a time on this Mac. It asks macOS now
+    (`kern.memorystatus_level`): two to three, 350 files in 14:38. A 2 MB file takes about 500 MB, not the 1.2 GB counted.
+  - The programs named the folders of the computer they were built on, and so its user. `package-unix.sh` maps them away as
+    `package.ps1` does, strips a Mac's list of object files and stops if one is left.
+  - Cmd+Q and the Dock's Quit end a Mac's program without coming back from winit's run_app: zakuro puts everything away in `exiting`.
+  - SDL and the hidapi crate have three functions of the same name on a Mac (`sdl3-patches/hidapi-own-names.patch`).
+  - MoltenVK 1.4.2 needs macOS 12, so the app says 12. `build-libusb-mac.sh` gave the
+    oldest version to configure but not to make, so libusb asked for 14.4; 11.0 now. `package-unix.sh` says so if a libusb asks for more
+    than the app.
+  - Hidden runs next to the same ones on Windows (title, hub, a mission, pause, "Continue?", results, medal, combo, credits,
+    lesson, scope, one more mission): the same pictures but for the time. Results were saved and there at the next start.
+  - The setup's textures took 57 minutes on the M1 (6 on the i9-10850K with its graphics card), so a first setup is over an hour there.
+    `recomplauncher.json` says about 15 minutes.
+  - The user played it (2026-12-26): screen, mouse, sound and quitting right, a steady 60 in a window. Two faults:
+    - It ended as it started, 3 of 3 in full screen at 60 fps: SDL's search for controllers ran the main run loop in its default mode, so winit's
+      waiting events ran inside the one being handled, which winit panics over. The search has a run loop mode of its own now
+      (`sdl3-patches/hidapi-own-run-loop-mode.patch`; `package-unix.sh` checks for it). It comes up whenever SDL looks again, as when a controller is lost.
+      With SDL made to search at every poll, 4 of 4 full-screen starts at 60 ended without the fix and 0 of 30 with it.
+      Background runs leave real controllers alone and are full screen in name only, so they can't show it: **a Mac check needs real
+      starts in full screen at 60, with a controller plugged in.**
+    - The same danger from zakuro's file dialogs (F2: "Show the camera a picture", Settings): they stay open beside the loop on macOS now.
+    - A PowerA pad behind its wireless USB adapter (20d6:4015) is found but does nothing: the adapter starts up fine,
+      then sends no input. Open.
+  - Speed in 3-4 and the heaviest mission tried: 60 fps at 1x and 2x, 47 and 40 at 3x, 30 and 24 at 4x. Auto takes 2x. The CAPCOM logo ran
+    at 28 to 41 fps for about 10 seconds at 2x (19 to 46 at 1x), waiting for the GPU up to 520 times in 600 batches. With zakuro patch 0036 (the Deck's
+    entry): no waits, 54 to 61 fps after the first second at 2x, 52 to 63 at 1x.
+  - zakuro's GPU tests with MoltenVK: 194 pass, 5 fail (4 need vertices shaded on the GPU, off on this one; 1 a texture bias
+    that isn't applied). They find MoltenVK in `Frameworks` beside the test's `out` folder and pass unrun without it.
 - **Mac and Linux / Steam Deck: the setup and the packages' scripts (2026-12-23, for the next release).** Not run on a Mac or a
   Deck yet, and no package made: the parts that are downloaded aren't here.
   - `setup/src/system.rs` with `system/windows.rs` and `system/unix.rs`: lock, free memory and space, priority, the upscaler ending

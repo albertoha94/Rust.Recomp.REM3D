@@ -81,6 +81,10 @@ pub fn pick_game() -> Option<PathBuf> {
 
 /// the memory programs can still get
 pub fn free_memory() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    if let Some(free) = mac_free() {
+        return Some(free);
+    }
     if cfg!(target_os = "macos") {
         let output = Command::new("/usr/bin/vm_stat").output().ok()?;
         return vm_stat_free(&String::from_utf8_lossy(&output.stdout));
@@ -88,6 +92,20 @@ pub fn free_memory() -> Option<u64> {
     let info = std::fs::read_to_string("/proc/meminfo").ok()?;
     let line = info.lines().find_map(|line| line.strip_prefix("MemAvailable:"))?;
     Some(line.split_whitespace().next()?.parse::<u64>().ok()? * 1024)
+}
+
+/// the share of a Mac's memory macOS itself counts as still to be had (what memory_pressure prints). By
+/// vm_stat's free and inactive pages alone an 8 GB Mac with little open ran one compiler at a time
+#[cfg(target_os = "macos")]
+fn mac_free() -> Option<u64> {
+    fn number<T: Default>(name: &std::ffi::CStr) -> Option<T> {
+        let (mut value, mut size) = (T::default(), std::mem::size_of::<T>());
+        // SAFETY: it writes at most size bytes, a plain number of that size
+        let result = unsafe { libc::sysctlbyname(name.as_ptr(), (&raw mut value).cast(), &mut size, std::ptr::null_mut(), 0) };
+        (result == 0 && size == std::mem::size_of::<T>()).then_some(value)
+    }
+    let percent = number::<u32>(c"kern.memorystatus_level").filter(|percent| *percent <= 100)?;
+    Some(number::<u64>(c"hw.memsize")? / 100 * u64::from(percent))
 }
 
 /// what vm_stat says is free or can be freed at once
@@ -142,6 +160,13 @@ impl Drop for EndsWithUs {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_says_how_much_memory_can_still_be_had() {
+        let free = mac_free().expect("macOS's own number");
+        assert!(free > 100 << 20 && free < 4 << 40, "{free}");
+    }
+
     #[test]
     fn a_macs_free_memory_is_read() {
         let text = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               10000.\nPages active:                            150000.\nPages inactive:                           20000.\nPages speculative:                         1000.\nPages throttled:                              0.\n";
@@ -162,7 +187,12 @@ mod tests {
         let first = only_one(&dir).unwrap();
         assert!(only_one(&dir).is_err_and(|e| e.contains("another setup")));
         drop(first);
-        assert!(only_one(&dir).is_ok());
+        // a program another test starts at this moment holds the file too, till it runs its own code
+        let freed = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            only_one(&dir).is_ok()
+        });
+        assert!(freed);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

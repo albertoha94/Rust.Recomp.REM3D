@@ -1,0 +1,38 @@
+SDL3 (sdl3-src) fix applied by tools/release/unix/sdl3-src-mac.sh on macOS: looking for
+controllers ran the main run loop in its default mode, which ran winit's waiting events
+in the middle of the one the game was being drawn from. winit ends the program over that
+("tried to handle event while another event is currently being handled"): seen at the start in
+full screen with an Xbox controller's USB adapter plugged in.
+
+--- a/src/hidapi/mac/hid.c
++++ b/src/hidapi/mac/hid.c
+@@ -443,6 +443,11 @@
+ 	return ret;
+ }
+ 
++/* The manager's events come in a run loop mode of their own. In the default mode, looking for
++   devices would also run everything else that waits for the caller's run loop: the caller's
++   own events, while it is still handling one (winit ends the program over that). */
++#define HID_MANAGER_RUN_LOOP_MODE CFSTR("SDL_hidapi_manager")
++
+ /* Initialize the IOHIDManager. Return 0 for success and -1 for failure. */
+ static int init_hid_manager(void)
+ {
+@@ -450,7 +455,7 @@
+ 	hid_mgr = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
+ 	if (hid_mgr) {
+ 		IOHIDManagerSetDeviceMatching(hid_mgr, NULL);
+-		IOHIDManagerScheduleWithRunLoop(hid_mgr, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
++		IOHIDManagerScheduleWithRunLoop(hid_mgr, CFRunLoopGetCurrent(), HID_MANAGER_RUN_LOOP_MODE);
+ 		return 0;
+ 	}
+ 
+@@ -503,7 +508,7 @@
+ static void process_pending_events(void) {
+ 	SInt32 res;
+ 	do {
+-		res = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.001, FALSE);
++		res = CFRunLoopRunInMode(HID_MANAGER_RUN_LOOP_MODE, 0.001, FALSE);
+ 	} while(res != kCFRunLoopRunFinished && res != kCFRunLoopRunTimedOut);
+ }
+ 

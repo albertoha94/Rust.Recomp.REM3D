@@ -1,0 +1,223 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Sun, 27 Dec 2026 02:55:56 -0600
+Subject: [PATCH 34/34] Mac: file dialogs beside the loop, and Cmd+Q cleans up
+ as Quit does
+
+- A file dialog opened from the F2 menu waited inside the window's event;
+  the events meanwhile would have ended the program. It stays open beside
+  the loop now, and its answer is taken when it comes
+- Cmd+Q, the Dock's Quit and a log out end the program without coming back
+  from run_app, so nothing was dropped: a half-written save's file, the
+  recompiler's hints and the controllers were left as they were. It's done
+  in exiting now
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/zakuro/src/gamepad.rs |   3 +-
+ crates/zakuro/src/lib.rs     | 133 +++++++++++++++++++++++++++--------
+ 2 files changed, 107 insertions(+), 29 deletions(-)
+
+diff --git a/crates/zakuro/src/gamepad.rs b/crates/zakuro/src/gamepad.rs
+index f068a1b..a6138d5 100644
+--- a/crates/zakuro/src/gamepad.rs
++++ b/crates/zakuro/src/gamepad.rs
+@@ -216,7 +216,8 @@ impl Gamepads {
+         pads
+     }
+ 
+-    fn none(buttons: PadButtons, forced: Option<PadKind>) -> Gamepads {
++    /// no controllers
++    pub fn none(buttons: PadButtons, forced: Option<PadKind>) -> Gamepads {
+         Gamepads { reader: Reader::None, buttons, pads: Vec::new(), menu: false, no_select: false, heard: true, disconnected: None, current: None, uses: 0, forced }
+     }
+ 
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index be83d7a..a79d24d 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -398,6 +398,8 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         resize_after_full_screen: false,
+         monitor_height: 1080,
+         background_full,
++        #[cfg(target_os = "macos")]
++        choosing: None,
+     };
+ 
+     if let Some(frames) = app.options.headless {
+@@ -767,6 +769,33 @@ struct App {
+     monitor_height: u32,
+     /// a background run is full screen only in name: the window stays off the screens
+     background_full: bool,
++    /// the system's window for a file is open, and what it's for
++    #[cfg(target_os = "macos")]
++    choosing: Option<(Choice, Answer)>,
++}
++
++/// what the player picks in the system's own window
++#[derive(Clone, Copy)]
++enum Choice {
++    Games,
++    Camera,
++    Background,
++}
++
++const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "webp", "bmp"];
++
++#[cfg(target_os = "macos")]
++type Answer = std::pin::Pin<Box<dyn std::future::Future<Output = Option<rfd::FileHandle>>>>;
++
++impl Choice {
++    /// the dialog w/ its title, and only pictures where one is wanted
++    fn titled<D>(self, dialog: D, title: impl Fn(D, &'static str) -> D, pictures: impl Fn(D) -> D) -> D {
++        match self {
++            Choice::Games => title(dialog, "Where your games are"),
++            Choice::Camera => pictures(title(dialog, "A picture for the cameras")),
++            Choice::Background => pictures(title(dialog, "A picture for the library")),
++        }
++    }
+ }
+ 
+ /// how long each step of the loop took, its mean and its longest
+@@ -980,6 +1009,22 @@ impl ApplicationHandler for App {
+             window.request_redraw();
+         }
+     }
++
++    /// Cmd+Q, the Dock's Quit and a log out end a Mac's program right after this, run_app never
++    /// comes back and nothing would be dropped: what the end of a run puts away goes here, in
++    /// the order the fields would (half-written saves, the recompiler's hints, the controllers)
++    #[cfg(target_os = "macos")]
++    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
++        self.release_pointer("the program ends");
++        self.choosing = None;
++        self.game = None;
++        self.gui = None;
++        self.backend = None;
++        self.window = None;
++        self.gamepads = gamepad::Gamepads::none(Default::default(), None);
++        self.audio = None;
++        log::info!("the program ends, everything is put away");
++    }
+ }
+ 
+ impl App {
+@@ -1969,13 +2014,7 @@ impl App {
+                 }
+             }
+             Action::CancelWaiting => self.waiting.clear(),
+-            Action::ChooseFolder => {
+-                if let Some(folder) = rfd::FileDialog::new().set_title("Where your games are").pick_folder() {
+-                    self.settings.games = Some(folder.clone());
+-                    self.settings.save();
+-                    self.library.scan(&folder);
+-                }
+-            }
++            Action::ChooseFolder => self.choose(Choice::Games),
+             Action::SaveState => self.save_state(),
+             Action::LoadState => self.load_state(),
+             Action::HostRoom => self.host_room(),
+@@ -1991,27 +2030,8 @@ impl App {
+                 }
+                 self.dlp_own = None;
+             }
+-            Action::ChooseCameraPicture => {
+-                let picked = rfd::FileDialog::new()
+-                    .set_title("A picture for the cameras")
+-                    .add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"])
+-                    .pick_file();
+-                if let Some(file) = picked {
+-                    self.settings.camera = CameraSource::Picture;
+-                    self.settings.camera_picture = Some(file);
+-                    self.apply_settings();
+-                }
+-            }
+-            Action::ChooseBackground => {
+-                let picked = rfd::FileDialog::new()
+-                    .set_title("A picture for the library")
+-                    .add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"])
+-                    .pick_file();
+-                if let Some(file) = picked {
+-                    self.settings.background = Some(file);
+-                    self.settings.save();
+-                }
+-            }
++            Action::ChooseCameraPicture => self.choose(Choice::Camera),
++            Action::ChooseBackground => self.choose(Choice::Background),
+             Action::Rescan => {
+                 if let Some(folder) = self.settings.games.clone() {
+                     self.library.scan(&folder);
+@@ -2095,6 +2115,61 @@ impl App {
+         }
+     }
+ 
++    /// asks for a folder or a picture. On macOS the system's window stays open beside the loop and
++    /// poll_choice takes the answer: waiting for it here would run the window's other events
++    /// inside this one, which winit ends the program over
++    fn choose(&mut self, what: Choice) {
++        #[cfg(target_os = "macos")]
++        if self.choosing.is_none() {
++            let dialog = what.titled(rfd::AsyncFileDialog::new(), rfd::AsyncFileDialog::set_title, |dialog| dialog.add_filter("Pictures", &PICTURES));
++            let answer: Answer = match what {
++                Choice::Games => Box::pin(dialog.pick_folder()),
++                Choice::Camera | Choice::Background => Box::pin(dialog.pick_file()),
++            };
++            self.choosing = Some((what, answer));
++        }
++        #[cfg(not(target_os = "macos"))]
++        {
++            let dialog = what.titled(rfd::FileDialog::new(), rfd::FileDialog::set_title, |dialog| dialog.add_filter("Pictures", &PICTURES));
++            let picked = match what {
++                Choice::Games => dialog.pick_folder(),
++                Choice::Camera | Choice::Background => dialog.pick_file(),
++            };
++            self.chosen(what, picked);
++        }
++    }
++
++    #[cfg(target_os = "macos")]
++    fn poll_choice(&mut self) {
++        use std::future::Future;
++        let Some((what, answer)) = &mut self.choosing else { return };
++        let what = *what;
++        if let std::task::Poll::Ready(picked) = answer.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
++            self.choosing = None;
++            self.chosen(what, picked.map(|file| file.path().to_owned()));
++        }
++    }
++
++    fn chosen(&mut self, what: Choice, picked: Option<PathBuf>) {
++        let Some(picked) = picked else { return };
++        match what {
++            Choice::Games => {
++                self.settings.games = Some(picked.clone());
++                self.settings.save();
++                self.library.scan(&picked);
++            }
++            Choice::Camera => {
++                self.settings.camera = CameraSource::Picture;
++                self.settings.camera_picture = Some(picked);
++                self.apply_settings();
++            }
++            Choice::Background => {
++                self.settings.background = Some(picked);
++                self.settings.save();
++            }
++        }
++    }
++
+     fn step(&mut self, event_loop: &ActiveEventLoop) {
+         if self.stop || QUIT.load(std::sync::atomic::Ordering::Relaxed) {
+             self.release_pointer("the window closes");
+@@ -2107,6 +2182,8 @@ impl App {
+         }
+         self.library.poll();
+         self.poll_jobs();
++        #[cfg(target_os = "macos")]
++        self.poll_choice();
+         self.poll_gamepads();
+         self.take_front_changes();
+         self.publish_front_settings();
+-- 
+2.35.1.windows.2
+

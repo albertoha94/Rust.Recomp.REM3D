@@ -31,20 +31,27 @@ fi
 SRC=$(pwd)/build/libusb-mac-src
 rm -rf "${SRC:?}" "${OUT:?}"
 mkdir -p "$SRC"
-TAR="$SRC/libusb-$LIBUSB_VERSION.tar.bz2"
-echo "Downloading libusb $LIBUSB_VERSION"
-curl -fsSL -o "$TAR" "https://github.com/libusb/libusb/releases/download/v$LIBUSB_VERSION/libusb-$LIBUSB_VERSION.tar.bz2"
+# the source stays with the packages' other parts, so it is downloaded once
+TAR="$(pwd)/build/release-deps/libusb-$LIBUSB_VERSION.tar.bz2"
+if [ ! -f "$TAR" ]; then
+    mkdir -p "$(pwd)/build/release-deps"
+    echo "Downloading libusb $LIBUSB_VERSION"
+    curl -fsSL -o "$TAR.part" "https://github.com/libusb/libusb/releases/download/v$LIBUSB_VERSION/libusb-$LIBUSB_VERSION.tar.bz2"
+    mv "$TAR.part" "$TAR"
+fi
 got=$(shasum -a 256 "$TAR" | cut -d' ' -f1)
 if [ "$got" != "$LIBUSB_SHA256" ]; then
+    rm -f "$TAR"
     echo "libusb-$LIBUSB_VERSION.tar.bz2: unexpected SHA-256" >&2
     exit 1
 fi
 tar -xjf "$TAR" -C "$SRC"
 (
     cd "$SRC/libusb-$LIBUSB_VERSION"
-    # The oldest macOS Rust targets by default, so the dylib loads wherever rem3d does.
-    MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-11.0} \
-        ./configure --prefix="$OUT" --disable-static --disable-dependency-tracking >configure.log 2>&1 \
+    # The oldest macOS Rust targets by default, so the dylib loads wherever rem3d does. For make
+    # too: it links the dylib, and without it takes this Mac's own version.
+    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+    ./configure --prefix="$OUT" --disable-static --disable-dependency-tracking >configure.log 2>&1 \
         || { tail -n 30 configure.log >&2; exit 1; }
     make -j"$(sysctl -n hw.ncpu)" >make.log 2>&1 || { tail -n 30 make.log >&2; exit 1; }
     make install >install.log 2>&1 || { tail -n 30 install.log >&2; exit 1; }

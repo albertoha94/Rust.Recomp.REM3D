@@ -310,6 +310,11 @@ fn units(program: &Path, work: &Path, sources: &[String], jobs: Option<usize>) -
 
     // entries.c has the tables the changed files count in: it gives their names a place in them
     let mut entries = read("entries.c")?;
+    if cfg!(target_os = "macos") {
+        // Apple's clang leaves a table without a value to the linker ("common"), and a name set to a
+        // place in one stays undefined: with a value it is in the object itself
+        entries = with_a_value(&entries, "uint8_t recomp_stale[").ok_or("entries.c isn't as expected: no recomp_stale")?;
+    }
     entries.push_str("\n_Static_assert(sizeof recomp_stale[0] == 1 && sizeof recomp_starts[0] == 4, \"the places below\");\n");
     for (name, first) in changed.iter().flatten().filter_map(|(_, _, place)| place.as_ref()) {
         entries.push_str(&format!(
@@ -349,6 +354,14 @@ fn preprocessed(program: &Path, work: &Path, source: &str, more: &[&str]) -> Res
         return Err(format!("{source} can't be compiled: {}", String::from_utf8_lossy(&output.stderr).lines().take(5).collect::<Vec<_>>().join(" / ")));
     }
     Ok(output.stdout)
+}
+
+/// C text with ` = {0}` at the end of the line that defines this table
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn with_a_value(text: &str, table: &str) -> Option<String> {
+    let (at, _) = text.match_indices(table).find(|(at, _)| text[..*at].rsplit('\n').next().is_some_and(|before| !before.contains("extern")))?;
+    let end = at + text[at..].find("];")? + 1;
+    (!text[at..end].contains('\n')).then(|| format!("{} = {{0}}{}", &text[..end], &text[end..]))
 }
 
 fn is_word(byte: u8) -> bool {
@@ -519,4 +532,16 @@ fn compile(program: &Path, work: &Path, objects: &Path, units: &[&Unit], jobs: O
     let took = started.elapsed().as_secs();
     progress.into_inner().unwrap().0.finish(&format!("{} files in {}:{:02}", order.len(), took / 60, took % 60));
     Ok(names.into_inner().unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_table_gets_a_value_where_it_is_defined() {
+        let text = "extern uint8_t stale[];\nHIDDEN uint8_t stale[12];\nint a;\n";
+        assert_eq!(with_a_value(text, "uint8_t stale[").unwrap(), "extern uint8_t stale[];\nHIDDEN uint8_t stale[12] = {0};\nint a;\n");
+        assert_eq!(with_a_value("extern uint8_t stale[];\n", "uint8_t stale["), None);
+    }
 }

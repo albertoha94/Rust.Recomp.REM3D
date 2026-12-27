@@ -1,0 +1,19 @@
+SDL3 (sdl3-src) fix applied by tools/release/unix/sdl3-src-mac.sh on macOS: SDL's copy of the hidapi
+library names four functions as the library itself does, which zakuro has too (its other way
+to read controllers). Linked together, one of the two would set the other's options.
+
+--- a/src/hidapi/SDL_hidapi.c
++++ b/src/hidapi/SDL_hidapi.c
+@@ -590,6 +590,12 @@
+ #elif defined(SDL_PLATFORM_NETBSD)
+ #include "SDL_hidapi_netbsd.h"
+ #elif defined(SDL_PLATFORM_MACOS)
++/* a program with the hidapi library in it too has these under the same names, and one of the
++   two would then set the other's options: never undefined, SDL_hid_init calls one below */
++#define hid_darwin_get_location_id          PLATFORM_hid_darwin_get_location_id
++#define hid_darwin_set_open_exclusive       PLATFORM_hid_darwin_set_open_exclusive
++#define hid_darwin_get_open_exclusive       PLATFORM_hid_darwin_get_open_exclusive
++#define hid_darwin_is_device_open_exclusive PLATFORM_hid_darwin_is_device_open_exclusive
+ #include "SDL_hidapi_mac.h"
+ #elif defined(SDL_PLATFORM_WIN32) || defined(SDL_PLATFORM_WINGDK)
+ #include "SDL_hidapi_windows.h"
