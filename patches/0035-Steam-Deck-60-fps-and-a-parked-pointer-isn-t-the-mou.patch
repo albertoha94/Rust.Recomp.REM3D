@@ -1,0 +1,381 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Sun, 27 Dec 2026 02:55:57 -0600
+Subject: [PATCH 35/35] Steam Deck: 60 fps, and a parked pointer isn't the
+ mouse
+
+- An AMD chip inside the processor shades the vertices itself on Linux.
+  The CPU did it before, which held missions at 48 to 55 fps
+- A draw whose pipeline isn't compiled yet is shaded by the CPU there
+  instead of the slow stand-in shaders, and compiling steps back for the game
+- Auto stops at 3x on a Deck
+- Linux: the pointer's first place, or one a program put it at, no longer
+  brings up the keyboard's signs and the drawn pointer
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/zakuro-gpu/src/raster.rs          | 19 +++--
+ crates/zakuro-gpu/src/raster/hardware.rs | 94 ++++++++++++++++++++++--
+ crates/zakuro/src/lib.rs                 | 39 +++++++++-
+ crates/zakuro/src/settings.rs            |  8 +-
+ 4 files changed, 142 insertions(+), 18 deletions(-)
+
+diff --git a/crates/zakuro-gpu/src/raster.rs b/crates/zakuro-gpu/src/raster.rs
+index bf688c6..4d38647 100644
+--- a/crates/zakuro-gpu/src/raster.rs
++++ b/crates/zakuro-gpu/src/raster.rs
+@@ -1461,13 +1461,17 @@ pub struct Resources {
+     /// the host GPU, when draws go to it instead of the software path
+     #[cfg(feature = "vulkan")]
+     pub(crate) hardware: Option<hardware::Hardware>,
++    /// the GPU left shading the draw to the CPU, till it has a pipeline for it
++    #[cfg(feature = "vulkan")]
++    put_off: bool,
+ }
+ 
+ impl Resources {
+-    /// do draws hand their vertex work to other threads (see Gpu::scout), on the host's GPU while the CPU shades
+-    pub(crate) fn hands_out(&self) -> bool {
++    /// do the draws of the list that starts hand their vertex work to other threads (see Gpu::scout), on the host's GPU
++    /// while the CPU shades
++    pub(crate) fn hands_out(&mut self) -> bool {
+         #[cfg(feature = "vulkan")]
+-        return shading_ahead() && self.hardware.as_ref().is_some_and(|hardware| !hardware.shades());
++        return shading_ahead() && self.hardware.as_mut().is_some_and(|hardware| hardware.list_on_cpu());
+         #[cfg(not(feature = "vulkan"))]
+         false
+     }
+@@ -3261,7 +3265,8 @@ fn rasterize<M: GpuMemory>(registers: &[u32], memory: &mut M, resources: &mut Re
+             Vertices::Raw { vertex_shader, raw, order } => Some((vertex_shader, hardware::Inputs::Raw(raw), None, Some(order))),
+             Vertices::Shaded(_) | Vertices::Prepared(_) => None,
+         };
+-        if let Some((unit, inputs, order, raw)) = unshaded.filter(|_| hardware.shades() && whole && registers[REG_GEOSTAGE_CONFIG] & 0x3 != 2) {
++        let put_off = std::mem::take(&mut resources.put_off);
++        if let Some((unit, inputs, order, raw)) = unshaded.filter(|_| hardware.shades() && !put_off && whole && registers[REG_GEOSTAGE_CONFIG] & 0x3 != 2) {
+             // GPUREG_PRIMITIVE_CONFIG bits 9 to 8, 0 = triangle list, 1 = strip, 2 = fan,
+             // 3 = whatever the geometry shader emitted, which is a list
+             let topology = (registers[REG_PRIMITIVE_CONFIG] >> 8) & 0x3;
+@@ -3282,7 +3287,9 @@ fn rasterize<M: GpuMemory>(registers: &[u32], memory: &mut M, resources: &mut Re
+             let triangles = primitives.triangles() as u32;
+             resources.triangles = assembled;
+             match drawn {
+-                Ok(()) => return Some(triangles),
++                Ok(true) => return Some(triangles),
++                // the CPU decodes arrays first and comes back here w/ them
++                Ok(false) => resources.put_off = matches!(vertices, Vertices::Raw { .. }),
+                 Err(error) => log::error!("the GPU could not shade, {error}, shading on the CPU"),
+             }
+         }
+@@ -3316,7 +3323,7 @@ fn rasterize<M: GpuMemory>(registers: &[u32], memory: &mut M, resources: &mut Re
+         if target.buffer_width.is_multiple_of(8) && target.buffer_height.is_multiple_of(8) {
+             let geometry = hardware::Geometry::Placed { vertices: placed, indices };
+             match hardware.draw(memory, &state.hardware(registers, geometry)) {
+-                Ok(()) => return Some(triangle_count as u32),
++                Ok(_) => return Some(triangle_count as u32),
+                 Err(error) => log::error!("the GPU could not draw, {error}, drawing in software"),
+             }
+         }
+diff --git a/crates/zakuro-gpu/src/raster/hardware.rs b/crates/zakuro-gpu/src/raster/hardware.rs
+index 617c3c5..37324de 100644
+--- a/crates/zakuro-gpu/src/raster/hardware.rs
++++ b/crates/zakuro-gpu/src/raster/hardware.rs
+@@ -1051,6 +1051,17 @@ pub(crate) struct Dynamic {
+     pub(crate) logic_op: bool,
+ }
+ 
++/// more draws put off than this in a list (see puts_off) leave the next LISTS_ON_CPU to the CPU
++const MANY_LATE: u32 = 8;
++const LISTS_ON_CPU: u32 = 20;
++
++/// does an integrated GPU shade vertices better than the CPU: the Steam Deck's does (AMD, Mesa's driver), by far.
++/// RE: The Mercenaries 3D ran at 48 to 55 fps there w/ the CPU shading, and holds 60 w/ the GPU (2026-12-26)
++fn shades_well(properties: &vk::PhysicalDeviceProperties) -> bool {
++    const AMD: u32 = 0x1002;
++    cfg!(target_os = "linux") && properties.device_type == vk::PhysicalDeviceType::INTEGRATED_GPU && properties.vendor_id == AMD
++}
++
+ /// every generic pipeline a draw can need when the blend state is dynamic, w/ the vertex stages draws have
+ fn generic_keys(shades: bool) -> Vec<PipelineKey> {
+     let vertices: &[VertexStage] = if shades { &[VertexStage::Interpreted, VertexStage::Placed] } else { &[VertexStage::Placed] };
+@@ -1201,7 +1212,10 @@ impl Compiler {
+                 let (jobs, sent, device, kept) = (queue.clone(), sent.clone(), device.clone(), kept.clone());
+                 thread::Builder::new()
+                     .name("shader compiler".into())
+-                    .spawn(move || compile(&jobs, &sent, &device, cache, kept.as_deref(), layout, fragments, dynamic, depth_format))
++                    .spawn(move || {
++                        step_back();
++                        compile(&jobs, &sent, &device, cache, kept.as_deref(), layout, fragments, dynamic, depth_format)
++                    })
+                     .ok()
+             })
+             .collect();
+@@ -1256,6 +1270,19 @@ impl Compiler {
+     }
+ }
+ 
++/// lets the emulation have the CPU before this thread: compiling took it from the game on a Steam Deck
++fn step_back() {
++    #[cfg(target_os = "linux")]
++    {
++        extern "C" {
++            fn setpriority(which: i32, who: u32, priority: i32) -> i32;
++        }
++        // PRIO_PROCESS of 0, which on Linux is the calling thread alone
++        // SAFETY: plain numbers; if it says no, the thread goes on as it was
++        unsafe { setpriority(0, 0, 10) };
++    }
++}
++
+ /// what a compiler thread does till it's told to stop, jobs as they come, and keeping the cache on disk now and then when there are none
+ #[allow(clippy::too_many_arguments)]
+ fn compile(
+@@ -1509,6 +1536,12 @@ pub struct Hardware {
+     shade_shader: vk::ShaderModule,
+     /// do draws go to shade_shader
+     shades: bool,
++    /// a small GPU that shades well, but not thru the interpreter or the generic fragment shader: draws w/o a
++    /// pipeline of their own yet are put off, for the CPU to shade
++    puts_off: bool,
++    /// the draws the list being walked put off, and the lists the CPU still shades whole bc one before had many
++    late: u32,
++    lists_on_cpu: u32,
+     /// do programs get translated instead of interpreted
+     translates: bool,
+     /// what a surface's memory was read into last, the next read's buffer
+@@ -1779,8 +1812,14 @@ impl Hardware {
+                 shades: match (std::env::var_os("ZAKURO_CPU_SHADERS"), std::env::var_os("ZAKURO_GPU_SHADERS")) {
+                     (Some(_), _) => false,
+                     (None, Some(_)) => true,
+-                    (None, None) => properties.device_type != vk::PhysicalDeviceType::INTEGRATED_GPU,
++                    (None, None) => properties.device_type != vk::PhysicalDeviceType::INTEGRATED_GPU || shades_well(&properties),
+                 },
++                puts_off: shades_well(&properties)
++                    && ["ZAKURO_GPU_SHADERS", "ZAKURO_INTERPRET_SHADERS", "ZAKURO_GENERIC_SHADERS", "ZAKURO_WAIT_FOR_SHADERS"]
++                        .iter()
++                        .all(|name| std::env::var_os(name).is_none()),
++                late: 0,
++                lists_on_cpu: 0,
+                 // interpreting them all instead, to tell the two apart
+                 translates: std::env::var_os("ZAKURO_INTERPRET_SHADERS").is_none(),
+                 scratch: Vec::new(),
+@@ -1893,7 +1932,8 @@ impl Hardware {
+             )?;
+             // the generic pipelines, while the title starts, a draw that needs one b4 it's made makes it itself, like b4
+             if dynamic.blend && !hardware.waits {
+-                for key in generic_keys(hardware.shades) {
++                // (what's put off never goes thru the interpreter, whose take seconds each on a small GPU)
++                for key in generic_keys(hardware.shades && !hardware.puts_off) {
+                     let module = hardware.vertex_module(key.vertex);
+                     hardware.compiler.send_generic(Job::Compile(key, module));
+                 }
+@@ -3111,6 +3151,39 @@ impl Hardware {
+         self.pipeline(generic)
+     }
+ 
++    /// a command list starts: does the CPU shade all of it, ahead of the walk on other threads (see Gpu::scout)?
++    /// where the GPU shades it's for the lists after one that put many draws off, which one at a time cost
++    /// a frame half as long again; every so often a list goes to the GPU, which asks for the pipelines missing
++    pub(crate) fn list_on_cpu(&mut self) -> bool {
++        if !self.shades {
++            return true;
++        }
++        if self.lists_on_cpu > 0 {
++            self.lists_on_cpu -= 1;
++            return true;
++        }
++        if std::mem::take(&mut self.late) > MANY_LATE {
++            self.lists_on_cpu = LISTS_ON_CPU;
++            return true;
++        }
++        false
++    }
++
++    /// has a draw the GPU would shade a pipeline of its own, asked for if it hasn't (see puts_off)
++    /// never for a program that can't be translated
++    fn has_own(&mut self, key: PipelineKey) -> bool {
++        if !matches!(key.vertex, VertexStage::Translated(_)) {
++            return false;
++        }
++        if self.last_pipeline.is_some_and(|(last, _)| last == key) || self.pipelines.contains_key(&key) {
++            return true;
++        }
++        if self.compiler.asked.insert(key) && self.cached(key).is_none() {
++            self.hand(Job::Compile(key, self.vertex_module(key.vertex)));
++        }
++        self.pipelines.contains_key(&key)
++    }
++
+     /// raster.frag leaving depth to the rasterizer, and working it out
+     fn fragment_modules(&self) -> [vk::ShaderModule; 2] {
+         [self.fragment_shader, self.depth_fragment_shader]
+@@ -3709,10 +3782,11 @@ impl Hardware {
+         kept.then_some(starts)
+     }
+ 
+-    pub(super) fn draw<M: GpuMemory>(&mut self, memory: &mut M, draw: &Draw) -> Result<(), String> {
++    /// false when it isn't drawn: the CPU has to shade it first (see puts_off)
++    pub(super) fn draw<M: GpuMemory>(&mut self, memory: &mut M, draw: &Draw) -> Result<bool, String> {
+         let pass = self.pass;
+         if pass == Pass::Twin && !self.twins {
+-            return Ok(());
++            return Ok(true);
+         }
+         if pass != Pass::Twin {
+             self.twinned_inputs = None;
+@@ -3725,7 +3799,7 @@ impl Hardware {
+             Geometry::Shaded(shading) => shading.primitives.triangles() == 0,
+         };
+         if empty || right <= left || top <= bottom {
+-            return Ok(());
++            return Ok(true);
+         }
+         // blocks used again add nothing to the ring, so a batch can run on past where it used to get handed over,
+         // which moves when that happens but not what's drawn
+@@ -3787,7 +3861,7 @@ impl Hardware {
+                 log::error!("the GPU could not draw the pictures in between, {error}");
+                 self.set_twins(false);
+                 if pass == Pass::Twin {
+-                    return Ok(());
++                    return Ok(true);
+                 }
+             }
+         }
+@@ -3944,6 +4018,10 @@ impl Hardware {
+             vertex,
+             fragment,
+         };
++        if self.puts_off && !self.waits && shaded.is_some() && !self.has_own(key) {
++            self.late += 1;
++            return Ok(false);
++        }
+         let pipeline = self.pipeline_for(key, translating)?;
+ 
+         self.mark(Work::Draw, false);
+@@ -4050,7 +4128,7 @@ impl Hardware {
+         if twin {
+             self.twin_draws.push(Recorded { views: twin_views, ..recorded });
+         }
+-        Ok(())
++        Ok(true)
+     }
+ 
+     /// records a draw inside the rendering into its buffers or their twins
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index a79d24d..9928193 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -371,6 +371,8 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         mouse_down: false,
+         tilting_from: None,
+         cursor: (0.0, 0.0),
++        cursor_told: true,
++        mouse_moved: None,
+         last_title_update: Instant::now(),
+         next_frame: Instant::now(),
+         skipped: 0,
+@@ -717,6 +719,14 @@ struct App {
+     /// where the pointer was when the right button went down, it tilts the console while held
+     tilting_from: Option<(f32, f32)>,
+     cursor: (f32, f32),
++    /// Linux: the next place told for the pointer is only where it already was (winit's
++    /// first one of a window, and after the pointer or the focus comes in), not the mouse moved: a Steam
++    /// Deck started w/ the pointer shown in the corner and the keyboard's signs
++    cursor_told: bool,
++    /// when the mouse itself last moved, which a pointer put somewhere by a program didn't: Gaming Mode's gamescope
++    /// parks an idle one in the corner, and the controller's signs turned into the keyboard's
++    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
++    mouse_moved: Option<Instant>,
+     last_title_update: Instant,
+     /// when the next frame is due
+     /// frames run to a schedule instead of one after another,
+@@ -941,6 +951,7 @@ impl ApplicationHandler for App {
+             WindowEvent::Focused(true) => {
+                 self.focused = true;
+                 self.grab_focus = true;
++                self.cursor_told = true;
+                 // the controllers' buttons held meanwhile count once let go
+                 self.focus_back = Some(Instant::now());
+                 self.gamepads.eat_held();
+@@ -979,9 +990,11 @@ impl ApplicationHandler for App {
+                 };
+                 with_extras(|extras| extras.wheel(notches, Instant::now()));
+             }
++            WindowEvent::CursorEntered { .. } => self.cursor_told = true,
+             WindowEvent::CursorMoved { position, .. } => {
+                 // (the pointer moved to the window's middle to be held isn't the user's doing)
+-                if (position.x as f32, position.y as f32) != self.cursor && self.pointer_held.is_none() {
++                let told = std::mem::take(&mut self.cursor_told) && cfg!(target_os = "linux") || self.pointer_put();
++                if (position.x as f32, position.y as f32) != self.cursor && self.pointer_held.is_none() && !told {
+                     set_input_scheme(Scheme::Keyboard);
+                     set_mouse_used_last(true);
+                 }
+@@ -998,6 +1011,7 @@ impl ApplicationHandler for App {
+     /// mouse aiming, only while the mouse is in play (see App::mouse_in_play)
+     fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: winit::event::DeviceId, event: winit::event::DeviceEvent) {
+         if let winit::event::DeviceEvent::MouseMotion { delta } = event {
++            self.mouse_moved = Some(Instant::now());
+             if self.focused && self.mouse_in_play(false) {
+                 mouse_aim_add(delta.0 as f32, delta.1 as f32);
+             }
+@@ -1415,6 +1429,21 @@ impl App {
+         consumed || self.game.is_none() || self.menus.menu_open || self.gui.as_ref().is_some_and(Gui::wants_pointer)
+     }
+ 
++    /// X11 (Gaming Mode's too): was the pointer that moved just now put there by a program? the mouse's own motion
++    /// comes before it otherwise (Wayland's tablets and touch screens move the pointer without any, so not there)
++    fn pointer_put(&self) -> bool {
++        #[cfg(target_os = "linux")]
++        {
++            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
++            let x11 = self.window.as_ref().and_then(|window| window.window_handle().ok()).is_some_and(|handle| {
++                matches!(handle.as_raw(), RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))
++            });
++            x11 && self.mouse_moved.is_none_or(|at| at.elapsed() > std::time::Duration::from_millis(250))
++        }
++        #[cfg(not(target_os = "linux"))]
++        false
++    }
++
+     /// the mouse is the game's: not over a front end's menu, the touch screen the game brought
+     /// up, or Zakuro's windows
+     fn mouse_in_play(&self, consumed: bool) -> bool {
+@@ -3205,11 +3234,15 @@ pub fn change_setting(change: Change) {
+ }
+ 
+ /// the resolution Auto picks for a screen this many pixels high: the console's 240 lines
+-/// scaled to at least its height, at most AUTO_MOST times
++/// scaled to at least its height, at most AUTO_MOST times (AUTO_MOST_DECK on a Steam Deck)
+ pub fn auto_resolution(height: u32) -> u32 {
+-    fitting_resolution(height, AUTO_MOST)
++    fitting_resolution(height, if pad_kind::on_deck() { AUTO_MOST_DECK } else { AUTO_MOST })
+ }
+ 
++/// a Steam Deck holds RE: The Mercenaries 3D's 60 fps at 3x, and fell to 47 at 4x (2026-12-26). At 3x a 16:9
++/// picture has every pixel its screen shows it with, 1280 x 720 of the 1280 x 800
++const AUTO_MOST_DECK: u32 = 3;
++
+ /// how high Auto goes. An Apple GPU (every arm64 Mac's) holds RE: The Mercenaries 3D's 60 fps at 2x
+ /// only: an M1 fell to 40 at 3x and 5 to 7 at the 8x its screen's height asks for (2026-12-23). A
+ /// player can still choose more
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index e2f3f9c..1446443 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -985,7 +985,13 @@ mod tests {
+     fn auto_stops_at_2x_on_an_apple_gpu_only() {
+         assert_eq!([200, 480, 1600, 2160].map(|height| crate::fitting_resolution(height, 2)), [1, 2, 2, 2]);
+         let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+-        assert_eq!(crate::auto_resolution(1600), if apple { 2 } else { 7 });
++        let deck = crate::pad_kind::on_deck();
++        assert_eq!(crate::auto_resolution(1600), if apple { 2 } else if deck { 3 } else { 7 });
++    }
++
++    #[test]
++    fn auto_stops_at_3x_on_a_steam_deck() {
++        assert_eq!([240, 480, 800, 1080, 2160].map(|height| crate::fitting_resolution(height, crate::AUTO_MOST_DECK)), [1, 2, 3, 3, 3]);
+     }
+ 
+     #[test]
+-- 
+2.35.1.windows.2
+

@@ -949,6 +949,32 @@ per mock 1; the game's own logic still runs them.
 
 ## Releases
 
+- **The Deck's package, made and run on a Steam Deck (2026-12-26, for the next release).** SteamOS 3.9.5, `package-unix.sh` in an Ubuntu 24.04
+  container and the AppImage tool on SteamOS itself: 122 MB, needs glibc 2.39. Found on the way:
+  - Speed: the CPU shaded every vertex on integrated chips, 48 to 55 fps in a mission at any size. An AMD one shades them on the GPU now (Linux):
+    60 at 1x to 3x, 47 to 57 at 4x. **Auto stops at 3x on a Deck** (`auto_resolution`).
+  - A draw whose pipeline isn't compiled yet goes to the CPU there (`puts_off`, zakuro-gpu), not through the generic or the interpreting
+    shader, which took a small GPU to 12 fps. The very first mission runs at 27 to 41 fps for about 20 s; what's compiled is kept.
+  - Gaming Mode's gamescope parks an idle pointer in the corner. It counted as the mouse moved, so the keyboard's signs and the drawn
+    pointer came up. On X11 only the mouse's own motion counts now, and never the first place told.
+  - Zig adds debug data by itself, 8 times the code's size: `zig-cc` in the package has `-g0`.
+  - The camera crate's build needs libclang, which the container lacks.
+  - Hidden runs next to the same ones on Windows at 1280x800 (title, hub, missions, pause, "Continue?", results, credits, medal, combo, lesson,
+    scope, inventory, signals, "You are dead"): the same pictures but for the time. Missions are 16:9 with bands of 40 pixels, menus fill
+    16:10. Saves, 30 fps, a window, KDE and the sound's output too.
+  - The CAPCOM logo ran at 8 to 54 fps for about 10 seconds: its glow draws into 8 smaller and smaller buffers over the same memory, and
+    each change of shape waited for the GPU (up to 480 times in 600 batches). zakuro now copies those tiles between the images (`take_over`,
+    zakuro-gpu `raster/hardware.rs`): no waits, near 60 fps at 2x and 3x. `ZAKURO_GPU_TIMES=1` counts them ("for work done"); count them
+    again after any change to `surface_rows` or `holds`, the tests don't see them. Sound in the logo, first start: it ran short 65 times
+    before, once or twice now, and never at the next start. The title's film holds full speed.
+    Left: a buffer drawn in part and read whole as a texture, whose other rows are newer in memory, shows those rows old. Never seen in the game.
+  - Test displays nobody sees: `gamescope --backend headless`, and `dbus-run-session -- kwin_wayland --virtual`.
+  - zakuro's GPU tests on the Deck: all 200 pass with `ZAKURO_GPU_SHADERS=1`; without it one fails, it tests the stand-in shader that's off there.
+  - A first setup from nothing through the AppImage: 87 minutes (code 28:08 for 364 files, 35 without `-g0`; textures 58:44), 84 C at most, never
+    under 5 GB of memory free, 3.1 GB on the disk. `recomplauncher.json` says about 15 minutes.
+  - The user played it in Gaming Mode (2026-12-26): the first mission, the buttons, sound and sleep are fine. The logo was slow, and is fixed since
+    but not seen on the screen yet.
+  - Next: the trackpads and the filter for Steam's fake keys (`docs/DESIGN-CONTROLLERS.md`; the Deck's help names the trackpads already).
 - **The Mac's package, made and run on a Mac (2026-12-26, for the next release).** M1 Air, 8 GB, macOS 15.4.1, Command Line Tools with
   Apple clang 15, `package-unix.sh` with everything in cargo's cache and `build/release-deps`: 3 to 4 minutes, the dmg 53 MB, the zip 50 MB.
   Found on the way:

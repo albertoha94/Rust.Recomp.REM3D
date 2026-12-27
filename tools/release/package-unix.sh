@@ -239,8 +239,9 @@ if [ "$MODE" != --bare ]; then
         tar -xJf "$DEPS/zig.tar.xz" -C "$R/zig" --strip-components=1
         cat > "$R/zig/zig-cc" <<'EOF'
 #!/bin/sh
-# rem3d-setup's C compiler: Zig's clang for this computer
-exec "$(dirname "$0")/zig" cc -fno-sanitize=undefined "$@"
+# rem3d-setup's C compiler: Zig's clang for this computer. Zig adds debug data by itself, 8 times the
+# size of the code and half as long again to compile: -g0 leaves it out
+exec "$(dirname "$0")/zig" cc -g0 -fno-sanitize=undefined "$@"
 EOF
         chmod +x "$R/zig/zig-cc"
     fi

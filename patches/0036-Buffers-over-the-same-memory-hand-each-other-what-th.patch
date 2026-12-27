@@ -1,0 +1,632 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Sun, 27 Dec 2026 02:55:57 -0600
+Subject: [PATCH 36/36] Buffers over the same memory hand each other what they
+ drew on the GPU
+
+- A game that draws a glow through smaller and smaller buffers in one place
+  (RE: The Mercenaries 3D's logo) no longer waits for the GPU at each one
+- A fill over part of a buffer, rows not looked at yet, and rows drawn
+  between two others no longer end up with an older picture
+- Test: random draws, fills and reads over such buffers match the CPU's
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/zakuro-gpu/src/raster.rs          | 131 +++++++++-
+ crates/zakuro-gpu/src/raster/hardware.rs | 313 ++++++++++++++++++++++-
+ 2 files changed, 431 insertions(+), 13 deletions(-)
+
+diff --git a/crates/zakuro-gpu/src/raster.rs b/crates/zakuro-gpu/src/raster.rs
+index 4d38647..89a2e83 100644
+--- a/crates/zakuro-gpu/src/raster.rs
++++ b/crates/zakuro-gpu/src/raster.rs
+@@ -3198,7 +3198,13 @@ fn rasterize<M: GpuMemory>(registers: &[u32], memory: &mut M, resources: &mut Re
+         for (unit, drawn) in drawn.iter_mut().enumerate() {
+             // one memory holds as drawn is still the GPU's to copy, unless the unit reads smaller sizes after it, which memory has
+             let one_size = |texture: &DrawnTexture| level_count(registers, TEXTURE_UNIT_BASES[unit], texture.width, texture.height) == 1;
+-            *drawn = drawn_texture(registers, memory, unit)
++            let texture = drawn_texture(registers, memory, unit);
++            if let Some(texture) = &texture {
++                if let Err(error) = hardware.gather(memory, texture) {
++                    log::error!("the GPU could not copy a buffer's rows, {error}");
++                }
++            }
++            *drawn = texture
+                 .filter(|texture| hardware.holds(texture) || (one_size(texture) && hardware.holds_unchanged(memory, texture)));
+             if let Some(texture) = drawn {
+                 past[unit] = !hardware.covers(texture);
+@@ -4851,6 +4857,129 @@ mod tests {
+         assert!(colors.len() > 8, "only {} colors", colors.len());
+     }
+ 
++    /// draws into buffers of different shapes over the same memory, each taking what the others drew there on the GPU,
++    /// leave memory as when every draw comes down before the next and as the CPU draws them, w/ textures of them, fills and reads in between
++    #[cfg(feature = "vulkan")]
++    #[test]
++    fn buffers_over_the_same_memory_take_over_on_the_gpu() {
++        const BASE: u32 = 0x20_0000;
++        const TARGET: u32 = 0x30_0000;
++        const LEN: u32 = 64 * 128 * 4;
++        // the start of each in tiles, its width and its height, like a glow made smaller and smaller, and some across the others' rows
++        const SHAPES: [(u32, u32, u32); 9] =
++            [(0, 64, 128), (0, 32, 64), (0, 16, 32), (8, 16, 32), (16, 8, 16), (18, 8, 16), (20, 8, 8), (5, 24, 32), (64, 32, 32)];
++        for scale in [1, 3] {
++            let (Ok(first), Ok(second)) = (hardware::Hardware::new(), hardware::Hardware::new()) else { return };
++            let mut sides = [Some(first), Some(second), None].map(|mut hardware| {
++                if let Some(hardware) = &mut hardware {
++                    hardware.set_scale(scale);
++                }
++                (Resources { hardware, ..Default::default() }, ConsoleMemory::default())
++            });
++            let mut seed = 11u32;
++            let mut random = move |below: u32| {
++                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
++                (seed >> 8) % below
++            };
++            for step in 0..600 {
++                let (tile, width, height) = SHAPES[random(SHAPES.len() as u32) as usize];
++                let mut registers = target_registers();
++                registers[REG_DEPTH_STENCIL_WRITE] = 0;
++                registers[REG_COLOR_BUFFER_ADDRESS] = (BASE + tile * 256) >> 3;
++                registers[REG_FRAMEBUFFER_DIMENSIONS] = width | ((height - 1) << 12) | 1 << 24;
++                // whole tiles of it, so drawn at any scale they come down the same
++                let (across, up) = (1 + random(width / 8), 1 + random(height / 8));
++                let (x, y) = (random(width / 8 - across + 1) * 8, random(height / 8 - up + 1) * 8);
++                registers[REG_VIEWPORT_WIDTH] = float24(across as f32 * 4.0);
++                registers[REG_VIEWPORT_HEIGHT] = float24(up as f32 * 4.0);
++                registers[REG_VIEWPORT_XY] = x | y << 16;
++                let color = [random(256) as f32 / 255.0, random(256) as f32 / 255.0, random(256) as f32 / 255.0, 1.0];
++                let mut quad = cover(-0.5, color);
++                let kind = random(10);
++                // the buffer read as a texture comes down first or is drawn whole, a texture of one that others drew over since
++                // is taken from its image as it was
++                let mut whole = registers.clone();
++                whole[REG_VIEWPORT_WIDTH] = float24(width as f32 / 2.0);
++                whole[REG_VIEWPORT_HEIGHT] = float24(height as f32 / 2.0);
++                whole[REG_VIEWPORT_XY] = 0;
++                if kind < 3 {
++                    // one of the others as a texture, into a buffer apart
++                    registers[REG_COLOR_BUFFER_ADDRESS] = TARGET >> 3;
++                    registers[REG_FRAMEBUFFER_DIMENSIONS] = 64 | (127 << 12) | 1 << 24;
++                    registers[REG_VIEWPORT_WIDTH] = float24(width as f32 / 2.0);
++                    registers[REG_VIEWPORT_HEIGHT] = float24(height as f32 / 2.0);
++                    registers[REG_VIEWPORT_XY] = 0;
++                    registers[REG_TEXTURE_CONFIG] = 1;
++                    registers[REG_TEXTURE0_DIMENSIONS] = height | (width << 16);
++                    registers[REG_TEXTURE0_ADDRESS] = (BASE + tile * 256) >> 3;
++                    registers[0x0C0] = 0x3 | (0x3 << 16);
++                    for stage in [0x0C8, 0x0D0, 0x0D8, 0x0F0, 0x0F8] {
++                        registers[stage] = 0xF | (0xF << 16);
++                    }
++                    for (vertex, uv) in quad.iter_mut().zip([[0.0, 0.0], [2.0, 0.0], [0.0, 2.0]]) {
++                        vertex.texcoords[0] = uv;
++                    }
++                }
++                let (at, len) = (random(LEN / 256) * 256, (1 + random(16)) * 256);
++                let len = len.min(LEN - at);
++                let pixel = [random(256) as u8, random(256) as u8, random(256) as u8, 255];
++                for (side, (resources, memory)) in sides.iter_mut().enumerate() {
++                    // each step is a command list of its own, textures are looked at again
++                    resources.textures.begin_list();
++                    match kind {
++                        0 | 1 => {
++                            if let Some(hardware) = &mut resources.hardware {
++                                hardware.sync(memory, BASE + tile * 256, width * height * 4).unwrap();
++                            }
++                        }
++                        2 => {
++                            rasterize_shaded(&whole, memory, resources, &cover(-0.5, color));
++                        }
++                        _ => {}
++                    }
++                    match kind {
++                        8 => {
++                            if let Some(hardware) = &mut resources.hardware {
++                                hardware.sync(memory, BASE + at, len).unwrap();
++                            }
++                        }
++                        9 => {
++                            let fill = pixel.repeat(len as usize / 4);
++                            if let Some(hardware) = &mut resources.hardware {
++                                hardware.before_fill(memory, BASE + at, len, 4).unwrap();
++                            }
++                            memory.write(BASE + at, &fill);
++                            if let Some(hardware) = &mut resources.hardware {
++                                hardware.filled(BASE + at, &fill).unwrap();
++                            }
++                        }
++                        _ => {
++                            rasterize_shaded(&registers, memory, resources, &quad);
++                        }
++                    }
++                    if side == 1 {
++                        resources.hardware.as_mut().unwrap().flush(memory).unwrap();
++                    }
++                }
++                if step % 7 == 6 {
++                    let [first, second, third] = sides.each_mut().map(|(resources, memory)| {
++                        if let Some(hardware) = &mut resources.hardware {
++                            hardware.flush(memory).unwrap();
++                        }
++                        let mut bytes = vec![0u8; (TARGET + LEN - BASE) as usize];
++                        memory.read(BASE, &mut bytes);
++                        bytes
++                    });
++                    // the CPU rounds colors its own way
++                    for (other, name, off) in [(&second, "one at a time", 0), (&third, "on the CPU", 1)] {
++                        let wrong = first.iter().zip(other).position(|(a, b)| a.abs_diff(*b) > off);
++                        assert_eq!(wrong, None, "unlike {name} at {scale}x, step {step}, kind {kind}");
++                    }
++                }
++            }
++        }
++    }
++
+     /// a transfer out of the last rows of a buffer the GPU drew stays on the GPU when its output lies over the
+     /// buffer's first rows, which it doesn't read, like Monster Hunter 3 Ultimate's bottom screen does
+     /// over rows it reads, the CPU does it in order
+diff --git a/crates/zakuro-gpu/src/raster/hardware.rs b/crates/zakuro-gpu/src/raster/hardware.rs
+index 37324de..f93738b 100644
+--- a/crates/zakuro-gpu/src/raster/hardware.rs
++++ b/crates/zakuro-gpu/src/raster/hardware.rs
+@@ -435,6 +435,8 @@ struct Surface {
+     watch: Option<u64>,
+     /// the image is known to match guest memory in this batch
+     checked: bool,
++    /// the bytes it was checked for against what other surfaces drew, others may have drawn past them
++    looked: (u32, u32),
+     /// the rows drawn into since guest memory last got the image, rows of memory from the buffer's start, whole rows of tiles
+     dirty: Option<(u32, u32)>,
+     /// the rows of those whose reads the CPU was told to ask for first
+@@ -446,6 +448,9 @@ struct Surface {
+     /// bytes a fill wrote after the GPU drew there, from the buffer's start,
+     /// memory's from then on and none of the image's, what it drew past them still has to come down, around them
+     stale: Option<(u32, u32)>,
++    /// bytes it drew that another surface over the same memory took over on the GPU (see take_over), from the buffer's start,
++    /// neither its image nor memory has them as they are now, whoever took them does, till it takes them back
++    moved: Spans,
+     capture: Option<Capture>,
+     /// when drawing scaled, an image at the console's res the surface goes thru on its way to and from guest
+     /// memory, plus a copy of the scaled image for showing it
+@@ -543,7 +548,10 @@ impl Surface {
+     fn dirty_overlaps(&self, addr: u32, len: u32) -> bool {
+         self.dirty.is_some_and(|(start, end)| {
+             let (from, to) = (self.addr + start * self.row_bytes(), self.addr + end * self.row_bytes());
+-            let overlaps = |from: u32, to: u32| from < to && addr < to && from < addr + len;
++            let overlaps = |from: u32, to: u32| {
++                let (from, to) = (from.max(addr), to.min(addr + len));
++                from < to && !self.moved.hold((from - self.addr, to - self.addr))
++            };
+             match self.stale {
+                 // what a fill wrote over since is memory's
+                 Some((stale_from, stale_to)) => {
+@@ -626,6 +634,29 @@ impl Surface {
+         self.twinned = false;
+     }
+ 
++    /// another surface took over bytes it drew
++    fn give(&mut self, span: (u32, u32)) {
++        self.moved.add(span);
++        let step = 8 * self.row_bytes();
++        // rows of tiles all gone at either end of what it drew needn't be looked at again
++        self.dirty = self.dirty.and_then(|(from, to)| {
++            let (mut start, mut end) = (from * self.row_bytes(), to * self.row_bytes());
++            for &(first, last) in &self.moved.0 {
++                if first <= start && start < last {
++                    start = last / step * step;
++                }
++                if first < end && end <= last {
++                    end = first.div_ceil(step) * step;
++                }
++            }
++            (start < end).then(|| (start / self.row_bytes(), end / self.row_bytes()))
++        });
++        // the next draw guards what it draws again
++        self.guarded = None;
++        self.write_guarded = None;
++        self.checked = false;
++    }
++
+     /// something was drawn into the twin
+     fn twin_changed(&mut self) {
+         self.twin_generation += 1;
+@@ -752,6 +783,51 @@ fn without((start, end): (u32, u32), (from, to): (u32, u32)) -> Option<(u32, u32
+     }
+ }
+ 
++/// spans of bytes, in order and apart from each other
++#[derive(Debug, Clone, Default, PartialEq)]
++struct Spans(Vec<(u32, u32)>);
++
++impl Spans {
++    fn clear(&mut self) {
++        self.0.clear();
++    }
++
++    fn overlap(&self, (start, end): (u32, u32)) -> bool {
++        self.0.iter().any(|&(from, to)| from < end && start < to)
++    }
++
++    /// is all of a span in them, touching ones are one
++    fn hold(&self, (start, end): (u32, u32)) -> bool {
++        self.0.iter().any(|&(from, to)| from <= start && end <= to)
++    }
++
++    fn add(&mut self, (mut start, mut end): (u32, u32)) {
++        self.0.retain(|&(from, to)| {
++            let apart = to < start || end < from;
++            if !apart {
++                (start, end) = (start.min(from), end.max(to));
++            }
++            apart
++        });
++        let at = self.0.partition_point(|&(from, _)| from < start);
++        self.0.insert(at, (start, end));
++    }
++
++    fn remove(&mut self, (start, end): (u32, u32)) {
++        if self.overlap((start, end)) {
++            let left = |&(from, to): &(u32, u32)| [(from, to.min(start)), (from.max(end), to)];
++            self.0 = self.0.iter().flat_map(left).filter(|&(from, to)| from < to).collect();
++        }
++    }
++
++    /// what's left of a span without them
++    fn others(&self, span: (u32, u32)) -> Vec<(u32, u32)> {
++        let mut left = Spans(vec![span]);
++        self.0.iter().for_each(|&taken| left.remove(taken));
++        left.0
++    }
++}
++
+ /// where a pixel's bytes are in a buffer of guest memory, from its start
+ fn pixel_offset(tiled: bool, x: u32, y: u32, width: u32, bpp: u32) -> usize {
+     if tiled {
+@@ -2508,11 +2584,13 @@ impl Hardware {
+                     pixel: None,
+                     watch: None,
+                     checked: false,
++                    looked: (0, 0),
+                     dirty: None,
+                     guarded: None,
+                     write_guarded: None,
+                     cleared: None,
+                     stale: None,
++                    moved: Spans::default(),
+                     capture: None,
+                     native,
+                     screen: None,
+@@ -2526,18 +2604,42 @@ impl Hardware {
+                 self.surfaces.len() - 1
+             }
+         };
+-        if self.surfaces[index].checked {
+-            return Ok(index);
++        let bytes_used = {
++            let s = &self.surfaces[index];
++            rows.map_or((0, s.size()), |(start, end)| (start * s.row_bytes(), end * s.row_bytes()))
++        };
++        self.leave_between(index, bytes_used);
++        // bytes another surface took over have to come back first
++        if self.surfaces[index].checked && !self.surfaces[index].moved.overlap(bytes_used) {
++            let looked = self.surfaces[index].looked;
++            if looked.0 <= bytes_used.0 && bytes_used.1 <= looked.1 {
++                return Ok(index);
++            }
++            // other rows of it than b4, there's more to do only where another surface drew
++            let drawn = |(from, to): (u32, u32)| {
++                (0..self.surfaces.len()).any(|i| i != index && self.surfaces[i].dirty_overlaps(addr + from, to - from))
++            };
++            let all = (looked.0.min(bytes_used.0), looked.1.max(bytes_used.1));
++            if !drawn(all) {
++                self.surfaces[index].looked = all;
++                return Ok(index);
++            }
++            if !drawn(bytes_used) {
++                return Ok(index);
++            }
+         }
+         // what another surface over the same memory drew has to reach guest memory b4 this one reads it, where this one is used
+         let size = self.surfaces[index].size();
+-        let row = self.surfaces[index].row_bytes();
+-        let (from, to) = rows.map_or((addr, size), |(start, end)| (addr + start * row, (end - start) * row));
+-        let others: Vec<usize> = (0..self.surfaces.len())
++        let (from, to) = (addr + bytes_used.0, bytes_used.1 - bytes_used.0);
++        let used = bytes_used;
++        let mut others: Vec<usize> = (0..self.surfaces.len())
+             .filter(|&i| i != index && self.surfaces[i].dirty_overlaps(from, to))
+             .collect();
+-        if !others.is_empty() {
+-            self.write_back(memory, others)?;
++        // on the GPU when that can be, and thru memory otherwise, which waits for it
++        let taken = self.takes_over(index, &others, used);
++        let lost = self.surfaces[index].moved.overlap(used);
++        if taken.is_none() && !others.is_empty() {
++            self.write_back(memory, std::mem::take(&mut others))?;
+             self.begin()?;
+         }
+         // into the last lookup's buffer, allocating a surface's worth of bytes for each costs more than reading them
+@@ -2545,7 +2647,8 @@ impl Hardware {
+         let mut bytes = std::mem::take(&mut self.scratch);
+         let whole = 0..size as usize;
+         // bytes a fill wrote can hold what the shadow does and still be newer than the image
+-        let stale = self.surfaces[index].stale.is_some();
++        // and bytes another surface took are memory's once that one was written back
++        let stale = self.surfaces[index].stale.is_some() || (lost && taken.is_none());
+         // and none at all where nothing wrote over them since memory last held what the shadow does, a frame's buffers are MBs
+         let unchanged = !stale && self.surfaces[index].watch.is_some_and(|watch| memory.unchanged(addr, size, watch));
+         let same = unchanged
+@@ -2570,10 +2673,169 @@ impl Hardware {
+             // memory holds what the shadow does now, till something writes over it
+             self.surfaces[index].watch = memory.watch(addr, size);
+         }
++        let took = taken.is_some();
++        if let Some(taken) = taken {
++            self.take_over(memory, index, &taken)?;
++        }
++        if took {
++            self.leave_behind(index);
++        }
++        if lost || took {
++            self.surfaces[index].moved.remove(used);
++        }
+         self.surfaces[index].checked = true;
++        self.surfaces[index].looked = used;
+         Ok(index)
+     }
+ 
++    /// one span holds the rows a surface drew, when more of them join it what others drew between stays theirs
++    fn leave_between(&mut self, index: usize, used: (u32, u32)) {
++        let s = &self.surfaces[index];
++        let Some((first, last)) = s.dirty.map(|(first, last)| (first * s.row_bytes(), last * s.row_bytes())) else { return };
++        let (from, to) = if last < used.0 { (last, used.0) } else { (used.1, first) };
++        if from >= to {
++            return;
++        }
++        let (from, to, addr) = (s.addr + from, s.addr + to, s.addr);
++        for i in 0..self.surfaces.len() {
++            let o = &self.surfaces[i];
++            if i == index || !o.dirty_overlaps(from, to - from) {
++                continue;
++            }
++            let Some((first, last)) = o.dirty else { continue };
++            let (from, to) = ((o.addr + first * o.row_bytes()).max(from), (o.addr + last * o.row_bytes()).min(to));
++            let (at, spans) = (o.addr, o.moved.others((from - o.addr, to - o.addr)));
++            spans.into_iter().for_each(|(from, to)| self.surfaces[index].moved.add((at + from - addr, at + to - addr)));
++        }
++    }
++
++    /// what others of its format drew over the same memory stays w/ them, a surface's image lacks it
++    fn leave_behind(&mut self, index: usize) {
++        let s = &self.surfaces[index];
++        let end = s.addr + s.size();
++        let mut left = Vec::new();
++        for (i, o) in self.surfaces.iter().enumerate() {
++            let Some((first, last)) = o.dirty.filter(|_| i != index && o.kind == s.kind) else { continue };
++            let (from, to) = ((o.addr + first * o.row_bytes()).max(s.addr), (o.addr + last * o.row_bytes()).min(end));
++            if from < to {
++                let spans = o.moved.others((from - o.addr, to - o.addr));
++                left.extend(spans.into_iter().map(|(from, to)| (o.addr + from - s.addr, o.addr + to - s.addr)));
++            }
++        }
++        left.into_iter().for_each(|span| self.surfaces[index].moved.add(span));
++    }
++
++    /// has the image a texture is copied from take the texture's rows other surfaces of its format drew, where that can be on the GPU
++    /// the rows of a buffer past its picture are often another's, thru memory the texture would wait for the GPU
++    pub(crate) fn gather<M: GpuMemory>(&mut self, memory: &mut M, texture: &DrawnTexture) -> Result<(), String> {
++        let Some((index, row)) = self.texture_source(texture) else { return Ok(()) };
++        let s = &self.surfaces[index];
++        let used = (row * s.row_bytes(), (row + texture.height).min(s.height) * s.row_bytes());
++        if s.dirty.is_none() {
++            return Ok(());
++        }
++        let others: Vec<usize> = (0..self.surfaces.len())
++            .filter(|&i| i != index && self.surfaces[i].kind == s.kind && self.surfaces[i].dirty_overlaps(s.addr + used.0, used.1 - used.0))
++            .collect();
++        if self.takes_over(index, &others, used).is_some() {
++            let s = &mut self.surfaces[index];
++            // the rest of its rows are looked at too, memory may be newer there
++            s.checked = false;
++            let (addr, size, kind, rows) = (s.addr, (s.width, s.height), s.kind, (used.0 / s.row_bytes(), used.1 / s.row_bytes()));
++            self.surface_rows(memory, addr, size, kind, true, Some(rows))?;
++        }
++        Ok(())
++    }
++
++    /// can a surface take what others over the same memory drew in the bytes it's used in straight from their images,
++    /// and which bytes of each those are, none when any of it has to go thru memory
++    /// titles draw a glow into smaller and smaller buffers over the same memory, RE: The Mercenaries 3D's logo 8 a frame,
++    /// written back they waited for the GPU 3 times a frame, which is most of a frame on a small one
++    fn takes_over(&self, index: usize, others: &[usize], used: (u32, u32)) -> Option<Vec<(usize, (u32, u32))>> {
++        let s = &self.surfaces[index];
++        let plain = |s: &Surface| {
++            matches!(s.kind, Kind::Color(_)) && s.tiled && s.width.is_multiple_of(8) && !s.twinned && s.stale.is_none() && s.cleared.is_none()
++        };
++        if others.is_empty() || !plain(s) {
++            return None;
++        }
++        let tile = 64 * s.kind.bytes();
++        let (from, to) = (s.addr + used.0, s.addr + used.1);
++        let mut taken = Vec::new();
++        let mut spans = Vec::new();
++        for &other in others {
++            let o = &self.surfaces[other];
++            if !plain(o) || o.kind != s.kind || !o.addr.abs_diff(s.addr).is_multiple_of(tile) {
++                return None;
++            }
++            let (first, last) = o.dirty?;
++            let drawn = ((o.addr + first * o.row_bytes()).max(from), (o.addr + last * o.row_bytes()).min(to));
++            if drawn.0 >= drawn.1 || !(drawn.0 - o.addr).is_multiple_of(tile) || !(drawn.1 - o.addr).is_multiple_of(tile) {
++                return None;
++            }
++            for span in o.moved.others((drawn.0 - o.addr, drawn.1 - o.addr)) {
++                taken.push((other, span));
++                spans.push((o.addr + span.0, o.addr + span.1));
++            }
++        }
++        spans.sort_unstable();
++        // two that drew the same bytes, memory's order tells which is newer
++        if spans.windows(2).any(|pair| pair[1].0 < pair[0].1) {
++            return None;
++        }
++        // the bytes it lost itself have to be among them
++        let mut missing = s.moved.clone();
++        spans.iter().for_each(|&(start, end)| missing.remove((start - s.addr, end - s.addr)));
++        (!missing.overlap(used)).then_some(taken)
++    }
++
++    /// copies bytes other surfaces drew into one over the same memory, tile by tile like memory has them, and has it answer for them from now on
++    fn take_over<M: GpuMemory>(&mut self, memory: &mut M, index: usize, taken: &[(usize, (u32, u32))]) -> Result<(), String> {
++        self.begin()?;
++        self.end_rendering();
++        self.mark(Work::Copy, false);
++        self.barrier();
++        let n = self.scale;
++        let layers = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1);
++        for &(other, span) in taken {
++            let (s, o) = (&self.surfaces[index], &self.surfaces[other]);
++            let tile = 64 * s.kind.bytes();
++            let (across, from_across) = (s.width / 8, o.width / 8);
++            let (count, source, target) = ((span.1 - span.0) / tile, span.0 / tile, (o.addr + span.0 - s.addr) / tile);
++            // a row of the image's tiles up from its end, its rows run the other way from memory
++            let corner = |s: &Surface, tile: u32| {
++                let across = s.width / 8;
++                vk::Offset3D { x: (tile % across * 8 * n) as i32, y: ((s.height - (tile / across + 1) * 8) * n) as i32, z: 0 }
++            };
++            let mut regions = Vec::new();
++            let mut at = 0;
++            while at < count {
++                let (from, to) = (source + at, target + at);
++                let run = (count - at).min(from_across - from % from_across).min(across - to % across);
++                regions.push(
++                    vk::ImageCopy::default()
++                        .src_subresource(layers)
++                        .src_offset(corner(o, from))
++                        .dst_subresource(layers)
++                        .dst_offset(corner(s, to))
++                        .extent(vk::Extent3D { width: run * 8 * n, height: 8 * n, depth: 1 }),
++                );
++                at += run;
++            }
++            // safe bc we're recording, outside rendering, between two images of the same format in the general layout made for
++            // transfers, each run inside a row of tiles of both
++            unsafe {
++                self.unfenced = true;
++                self.device.cmd_copy_image(self.commands, o.image.image, vk::ImageLayout::GENERAL, s.image.image, vk::ImageLayout::GENERAL, &regions);
++            }
++            self.surfaces[other].give(span);
++            self.surfaces[index].drew((target / across * 8, (target + count).div_ceil(across) * 8));
++        }
++        self.uploads = true;
++        self.surfaces[index].guard_writes(memory);
++        Ok(())
++    }
++
+     /// the GPU drew rows of a surface that other surfaces over the same memory hold older,
+     /// the next use of one looks at memory again after what this one drew gets written back
+     /// the other buffer of the same draw is left alone, titles pack color and depth next to each other
+@@ -3219,6 +3481,7 @@ impl Hardware {
+                     // memory holds those rows like the image does now, what the GPU drew that hasn't come down is the rest
+                     // a buffer of another shape drawn over the filled rows doesn't get this one written back
+                     // first, Inazuma Eleven GO draws both screens thru one every frame
++                    surface.moved.remove((rows.0 * row as u32, rows.1 * row as u32));
+                     let left = surface.dirty.and_then(|dirty| without(dirty, rows));
+                     if left != surface.dirty {
+                         surface.dirty = left;
+@@ -3240,6 +3503,10 @@ impl Hardware {
+                 continue;
+             }
+             if surface.addr < addr || surface.addr as u64 + size as u64 > end {
++                // part of it, the next draw looks at memory again, or what it draws there would pass for older than the fill
++                if surface.overlaps(addr, bytes.len() as u32) {
++                    self.surfaces[index].checked = false;
++                }
+                 continue;
+             }
+             let offset = (surface.addr - addr) as usize;
+@@ -3259,6 +3526,7 @@ impl Hardware {
+                 surface.write_guarded = None;
+                 surface.cleared = None;
+                 surface.stale = None;
++                surface.moved.clear();
+                 surface.checked = false;
+                 continue;
+             }
+@@ -3309,6 +3577,7 @@ impl Hardware {
+             surface.write_guarded = None;
+             surface.cleared = None;
+             surface.stale = None;
++            surface.moved.clear();
+             surface.checked = false;
+             surface.replaced();
+         }
+@@ -4335,6 +4604,7 @@ impl Hardware {
+             surface.write_guarded = None;
+             surface.cleared = None;
+             surface.stale = None;
++            surface.moved.clear();
+             surface.checked = false;
+             surface.replaced();
+         }
+@@ -4677,7 +4947,21 @@ impl Hardware {
+         // nor where a fill wrote over what it drew
+         let row_bytes = surface.row_bytes();
+         let stale = surface.stale.is_some_and(|(from, to)| from < (row + texture.height) * row_bytes && row * row_bytes < to);
+-        surface.dirty.is_some() && !changed && !stale
++        // nor rows another surface took over
++        let moved = surface.moved.overlap((row * row_bytes, (row + texture.height) * row_bytes));
++        // nor rows it didn't draw where another buffer of its format did, its image can't have those, only that one's has
++        // a depth buffer or another format in the rows past a frame is left alone, no title shows those
++        let behind = surface.dirty.is_some_and(|(first, last)| {
++            [(row, first.min(row + texture.height)), (last.max(row), (row + texture.height).min(surface.height))].into_iter().any(|(from, to)| {
++                let at = surface.addr + from * row_bytes;
++                from < to
++                    && (0..self.surfaces.len()).any(|i| {
++                        let other = &self.surfaces[i];
++                        i != index && other.kind == surface.kind && other.dirty_overlaps(at, (to - from) * row_bytes)
++                    })
++            })
++        });
++        surface.dirty.is_some() && !changed && !stale && !moved && !behind
+     }
+ 
+     /// is a texture rows of a color surface guest memory got back and that hasn't changed since,
+@@ -4693,6 +4977,9 @@ impl Hardware {
+         }
+         let row_bytes = surface.row_bytes();
+         let rows = (surface.height - row).min(texture.height);
++        if surface.moved.overlap((row * row_bytes, (row + rows) * row_bytes)) {
++            return false;
++        }
+         let (at, len) = (surface.addr + row * row_bytes, rows * row_bytes);
+         // memory behind another surface drawn over it says nothing about this one
+         if (0..self.surfaces.len()).any(|i| i != index && self.surfaces[i].dirty_overlaps(at, len)) {
+@@ -5702,8 +5989,8 @@ impl Hardware {
+                 }
+             }
+         }
+-        // and the bytes a fill wrote over since are memory's whatever they hold
+-        if let Some((from, to)) = s.stale {
++        // and the bytes a fill wrote over since are memory's whatever they hold, those another surface took are for that one to write
++        for (from, to) in s.stale.into_iter().chain(s.moved.0.iter().copied()) {
+             let (from, to) = ((from as usize).max(rows.start), (to as usize).min(rows.end));
+             if from < to {
+                 let mut now = vec![0u8; to - from];
+@@ -6169,11 +6456,13 @@ mod tests {
+                 pixel: None,
+                 watch: None,
+                 checked: false,
++                looked: (0, 0),
+                 dirty: None,
+                 guarded: None,
+                 write_guarded: None,
+                 cleared: None,
+                 stale: None,
++                moved: Spans::default(),
+                 capture: None,
+                 native: None,
+                 screen: None,
+-- 
+2.35.1.windows.2
+
