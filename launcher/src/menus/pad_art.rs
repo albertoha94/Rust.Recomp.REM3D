@@ -76,6 +76,10 @@ const DECK: Art = Art {
     shoulder: &[[24.0, 128.0], [49.0, 98.0], [111.0, 78.0], [202.0, 76.0], [304.0, 84.0], [291.0, 131.0], [133.0, 136.0], [37.0, 152.0]],
 };
 
+/// the Deck's help says what its trackpads do. Off while they do nothing of their own (the user,
+/// 2026-12-27); on again once docs/DESIGN-CONTROLLERS.md's trackpads are built
+const TRACKPAD_LABELS: bool = false;
+
 /// the Deck's trackpads
 const TRACKPADS: [[f32; 2]; 2] = [[-68.38, 6.5], [68.49, 6.5]];
 
@@ -197,7 +201,7 @@ impl Canvas {
                 self.text(&textures.opt, letters[i], x + px + 1.0, y + py - 8.0 * scale + 1.0, scale, rgba(INK, 1.0), Align::Center, false, false);
             }
         }
-        if trackpads && kind == PadKind::Deck {
+        if TRACKPAD_LABELS && trackpads && kind == PadKind::Deck {
             let [l, r] = TRACKPADS.map(|at| place(at)).map(|[px, py]| [x + px, y + py]);
             self.trackpad(textures, "L", l, x - 26.0, true, &["Tap: Weapon,", "Grenade, Dash"]);
             self.trackpad(textures, "R", r, x + w * art.k + 26.0, false, &["Aim (hold L2)"]);

@@ -386,7 +386,7 @@ mod release {
     fn ask(why: &str) {
         let setup = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("rem3d-setup.exe")));
         let text = format!(
-            "{why}\n\nThe setup recompiles the game on this PC from your own copy of it (a decrypted .cci or .3ds of RE: The Mercenaries 3D, USA, Rev 1). The first time it takes about 10 minutes, after an update usually about a minute.\n\nRun the setup now?"
+            "{why}\n\nThe setup recompiles the game on this PC from your own copy of it (a decrypted .cci or .3ds of RE: The Mercenaries 3D, USA, Rev 1). The first time it takes about 15 minutes on a PC with a graphics card, after an update usually about a minute.\n\nRun the setup now?"
         );
         let answer = rfd::MessageDialog::new()
             .set_title(NAME)

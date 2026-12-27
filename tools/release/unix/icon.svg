@@ -1,6 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <rect x="8" y="8" width="240" height="240" rx="44" fill="#1d140d"/>
-  <path d="M56 92V56h36M200 92V56h-36M56 164v36h36M200 164v36h-36" fill="none" stroke="#e07a1f" stroke-width="12"/>
-  <circle cx="128" cy="128" r="38" fill="none" stroke="#f2e6d8" stroke-width="10"/>
-  <circle cx="128" cy="128" r="9" fill="#e07a1f"/>
+  <defs><linearGradient id="t" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a2811"/><stop offset="1" stop-color="#170b05"/></linearGradient></defs>
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#t)"/>
+  <rect x="11" y="11" width="234" height="234" rx="51" fill="none" stroke="#8a4a14" stroke-width="6"/>
+  <rect x="104" y="32" width="48" height="20" rx="6" fill="#ff8a14"/>
+  <rect x="118" y="46" width="20" height="24" fill="#ff8a14"/>
+  <path d="M182 84l14-14" fill="none" stroke="#ff8a14" stroke-width="22" stroke-linecap="round"/>
+  <circle cx="128" cy="144" r="68" fill="#170b05" stroke="#ff8a14" stroke-width="22"/>
+  <path d="M128 96v24M128 168v24M80 144h24M152 144h24" fill="none" stroke="#fff1df" stroke-width="16"/>
+  <circle cx="128" cy="144" r="10" fill="#fff1df"/>
 </svg>

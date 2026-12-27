@@ -58,16 +58,22 @@ fn main() {
             println!("cargo:rustc-link-lib=m");
         }
     }
-    // the game's own icon, build/icon.* from tools/icon.py: the exe's for Explorer, the raw one
-    // for the window (empty when there's none, and always in the release, which reads the window's
-    // from game\icon.rgba, written by the setup)
+    // the exe's icon for Explorer: the game's own, build/icon.ico from tools/icon.py, or in the
+    // release, which holds nothing of the game, a drawing of ours. The window's is the game's raw one
+    // (empty when there's none, and always in the release, which reads it from game\icon.rgba,
+    // written by the setup)
     let build = format!("{dir}/../build");
     println!("cargo:rerun-if-changed={build}/icon.ico");
     println!("cargo:rerun-if-changed={build}/icon.rgba");
     let rgba = if dll { Vec::new() } else { std::fs::read(format!("{build}/icon.rgba")).unwrap_or_default() };
     std::fs::write(format!("{out}/icon.rgba"), rgba).unwrap();
-    let ico = std::path::Path::new(&build).join("icon.ico");
-    if family == "windows" && ico.is_file() && !dll {
+    let ico = if dll { format!("{dir}/../tools/release/rem3d.ico") } else { format!("{build}/icon.ico") };
+    let ico = std::path::Path::new(&ico);
+    if dll {
+        println!("cargo:rerun-if-changed={}", ico.display());
+        assert!(family != "windows" || ico.is_file(), "no {}, the release's icon", ico.display());
+    }
+    if family == "windows" && ico.is_file() {
         let rc = format!("{out}/rem3d.rc");
         let ico = ico.canonicalize().unwrap().display().to_string().replace(r"\\?\", "").replace('\\', "/");
         std::fs::write(&rc, format!("1 ICON \"{ico}\"\n")).unwrap();

@@ -12,6 +12,7 @@ How sure each thing is:
 
 Built 2026-12-23, checked with scripts only: SDL3, labels, TYPE A, menus, help, notices and prompts. Not built: the Deck's
 trackpads, the filter for Steam's keys, the packages. The pictures are mock 20, approved with dark PS5 shapes.
+The Deck's help leaves its two trackpad labels out till the trackpads are built (the user, 2026-12-27).
 
 ## Decided
 

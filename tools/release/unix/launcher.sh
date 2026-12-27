@@ -113,7 +113,7 @@ say_error() {
 # Prints the chosen file, or nothing (cancelled, or no dialog is possible).
 pick_game() {
     [ -n "$HIDDEN" ] && return
-    text="Choose your copy of the 3DS game: Resident Evil: The Mercenaries 3D, USA, Rev 1, as a decrypted .cci or .3ds file. The setup then makes the game from it. This takes a while, and the game starts by itself."
+    text="Choose your copy of the 3DS game: Resident Evil: The Mercenaries 3D, USA, Rev 1, as a decrypted .cci or .3ds file. The setup then makes the game from it. This takes about 15 minutes on a PC with a graphics card and about an hour and a half on a Steam Deck (keep it plugged in). Then the game starts by itself."
     if [ -n "$MAC" ]; then
         osascript -e "POSIX path of (choose file with prompt \"$(as_text "$text")\" of type {\"cci\", \"3ds\"})" 2>/dev/null
     else

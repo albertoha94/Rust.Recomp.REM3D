@@ -1,7 +1,7 @@
 <#
 Makes the Windows release zip, build\release\Rust.Recomp.REM3D-v<version>-windows-x64.zip.
 
-The zip holds nothing of the game: no game file, no data, no code made from it, no icon. Its
+The zip holds nothing of the game: no game file, no data, no code made from it, not its icon. Its
 rem3d-setup.exe makes all of that on the player's PC from their own copy (setup\src\main.rs), and
 its rem3d.exe (launcher\, feature dll) loads the code the setup compiled. This script refuses a
 file that isn't on its list.
@@ -221,8 +221,8 @@ foreach ($program in 'rem3d.exe', 'rem3d-setup.exe') {
         if ($strings.IndexOf($folder, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$program names this PC's folder ${folder}: delete $out\target and run this again" }
     }
 }
-$resources = (& $readobj --coff-resources "$stage\rem3d.exe") -join "`n"
-if ($resources -match 'ICON') { throw 'rem3d.exe has an icon in it, which would be the game''s' }
+# (their icon is ours, tools\release\rem3d.ico, compared byte for byte: another one would be the game's)
+Invoke-Step 'check the programs'' icon' { & $python -I "$root\tools\release\exe-icon.py" "$root\tools\release\rem3d.ico" "$stage\rem3d.exe" "$stage\rem3d-setup.exe" }
 
 # 6. the zip, and its list
 if (Test-Path -LiteralPath $zip) { Remove-Item -Force -LiteralPath $zip }

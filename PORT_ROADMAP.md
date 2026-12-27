@@ -974,7 +974,8 @@ per mock 1; the game's own logic still runs them.
     under 5 GB of memory free, 3.1 GB on the disk. `recomplauncher.json` says about 15 minutes.
   - The user played it in Gaming Mode (2026-12-26): the first mission, the buttons, sound and sleep are fine. The logo was slow, and is fixed since
     but not seen on the screen yet.
-  - Next: the trackpads and the filter for Steam's fake keys (`docs/DESIGN-CONTROLLERS.md`; the Deck's help names the trackpads already).
+  - Next: the trackpads and the filter for Steam's fake keys (`docs/DESIGN-CONTROLLERS.md`). Till then the Deck's help leaves
+    the trackpads out (the user, 2026-12-27): `TRACKPAD_LABELS` in `launcher/src/menus/pad_art.rs` brings their labels back.
 - **The Mac's package, made and run on a Mac (2026-12-26, for the next release).** M1 Air, 8 GB, macOS 15.4.1, Command Line Tools with
   Apple clang 15, `package-unix.sh` with everything in cargo's cache and `build/release-deps`: 3 to 4 minutes, the dmg 53 MB, the zip 50 MB.
   Found on the way:
@@ -1022,7 +1023,9 @@ per mock 1; the game's own logic still runs them.
   - `tools/release/package-unix.sh` (`--bare`: the layout without the downloads) makes the dmg and zip, or the AppImage;
     `tools/release/unix/launcher.sh` starts both, asks for the game file, shows the setup's progress and passes on
     RecompLauncher's calls. `RECOMPLAUNCHER` with `--out=` is its setup step, with other arguments Play, which links
-    `{install}/game` into the data folder. The icon (`unix/icon.svg`) is a draft of our own: the user hasn't seen it.
+    `{install}/game` into the data folder. The icon (`unix/icon.svg`) is ours, a stopwatch (the user's
+    choice, 2026-12-27); `tools/release/rem3d.ico` is the same for Windows' `rem3d.exe` and `rem3d-setup.exe`, and `package.ps1`
+    stops at any other icon in them (`exe-icon.py`). A dev build's exe and every window keep the game's own.
   - `recomplauncher.json` names the AppImage with its version: change it with every version (package-unix.sh checks it).
   - Checked in WSL: the layout of `--bare`, a full setup from the .cci (360 files, clang, 3 jobs at low priority: 28 min; the
     library 221 MB), an update (1 file, 17 s) in a moved folder, a setup cut short, two at once, a wrong file, no compiler, the texture
@@ -1062,7 +1065,7 @@ per mock 1; the game's own logic still runs them.
   - Tests: `REM3D_DEVICE=ps5` (every controller taken as that), `REM3D_TEST_PADS=xbox,switch` (virtual SDL controllers pressed by
     `REM3D_PRESS`' `pad_` and `pad2_`; `pad_out` / `pad2_out` unplugs one), `ZAKURO_INPUT_LOG=<file>`.
   - "Change" in the options bars lights the D-pad's left and right arms now (since 0.1.0 neither lit), on Xbox too.
-  - Next: the Deck's trackpads and the filter for Steam's fake keys (help on the Deck already names the trackpads), packages with
+  - Next: the Deck's trackpads and the filter for Steam's fake keys, packages with
     `libusb-1.0.dll`, the Mac. Real controllers other than a scripted one are not tested yet.
 - **RecompLauncher settings (2026-12-21, for the next release).** `tools/release/recomplauncher.json` has three
   settings, all `"in": "args"`: Graphics (`--graphics=upscaled|original`), Window (`--window=fullscreen|windowed`),
