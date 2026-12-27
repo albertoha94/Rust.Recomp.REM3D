@@ -1209,6 +1209,25 @@ per mock 1; the game's own logic still runs them.
     right colours; a write-protected save (the message, the old save unchanged); simulated Xbox, PS5 and Switch
     controllers; the menus without `libusb-1.0.dll`.
   - Not tested: real PS5 and Switch controllers, TYPE B/C/D on a controller, Windows 10, RecompLauncher itself.
+- **0.4.0, Windows x64 and Steam Deck / Linux x86-64 (2026-12-27).** Both from ddac5c1 (zakuro 4df07a1). No Mac: its package still
+  has faults, so `recomplauncher.json` is made without the Mac part (`tools/release/no-mac-manifest.py`), the same file in both.
+  - Windows: `package.ps1 -Out build\release-0.4.0` makes `Rust.Recomp.REM3D-v0.4.0-windows-x64.zip` (92.4 MB, 383 files): 0.3.0's
+    files plus `overrides\lessons.c`, `pause.c`, `results.c`, `scope.c`. Both programs have icon B.
+  - Fresh unzip, PATH only Windows' folders, APPDATA empty: 13:34 (code 7:11 for 364 files, textures 6:02 for 617), 3.2 GB.
+  - Update over a set-up 0.3.0: 1:14, 71 of 364 files compiled, no texture made again; the game's DLL and the textures are then
+    byte for byte the fresh install's. Run again it says "set up already". A 0.3.0 save and its settings open unchanged.
+  - Hidden runs of the package on Windows: the logo at 60 fps and a cold start into 3-4; an empty save into 1-1 at 16:10, 30 fps;
+    OpenGL at 21:9 with the map; both graphics; pause, RESTART, QUIT; a death with "Continue?" Yes and No; results, save, 5-5's
+    save before the credits; the scope with the wheel; the lessons' lines; a write-protected save; simulated Xbox, PS5, Switch and
+    Deck controllers, without `libusb-1.0.dll`.
+  - Steam Deck: `package-unix.sh` in an Ubuntu 24.04 container, then `--appimage` on SteamOS, makes
+    `Rust.Recomp.REM3D-v0.4.0-linux-x86_64.AppImage` (122 MB, needs glibc 2.39). First start on an empty data folder, plugged in: 88
+    minutes (code 29 for 364 files, textures 58 for 617), stopped once and gone on with, 84 C at most. A wrong game file is refused.
+    Over the older test build's data it needs no setup; saves and settings stay.
+  - Hidden runs of the AppImage on the Deck at 1280x800: cold start into 3-4, pause, results, help, lessons, a medal, a combo,
+    5-4 and the mine. At Auto (3x) 60 fps once the graphics are prepared; before that 23-40 fps for about 20 seconds, the first time.
+  - Not tested: real PS5 and Switch controllers, TYPE B/C/D on a controller, Windows 10, another Linux PC, a Deck on a TV,
+    RecompLauncher itself.
 
 ## What stays 3DS-shaped, and why
 
