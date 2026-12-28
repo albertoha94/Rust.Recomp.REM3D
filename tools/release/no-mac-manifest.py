@@ -16,6 +16,8 @@ for step, windows in (("prepare", "rem3d-setup.exe"), ("start", "rem3d.exe")):
     if programs != [windows, appimage]:
         sys.exit(f"{sys.argv[1]}: {step} has to name {windows} and {appimage}, not {programs}")
     manifest[step]["program"] = programs
+# the setup's time on a Mac
+manifest["prepare"]["label"] = re.sub(r", [^,()]* on an? \w* ?Mac(?=[,)])", "", manifest["prepare"]["label"])
 system = manifest["system"]
 system.pop("macos", None)
 # the sentences of the notes about a Mac

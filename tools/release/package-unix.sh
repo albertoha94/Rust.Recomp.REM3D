@@ -227,6 +227,8 @@ if [ "$MODE" != --bare ]; then
     if [ -n "$MAC" ]; then
         # SDL loads it from beside rem3d
         cp build/libusb-mac/lib/libusb-1.0.0.dylib "$R/libusb-1.0.dylib"
+        # it lists the object files it was linked from too, with this computer's folders
+        strip -S -x "$R/libusb-1.0.dylib"
         cp build/libusb-mac/COPYING "$R/licenses/libusb.txt"
         # (one built elsewhere may ask for a newer macOS than the app does)
         usb_needs=$(otool -l "$R/libusb-1.0.dylib" | awk '$1 == "minos" { print $2; exit }')
@@ -322,6 +324,7 @@ grep -q "\"$NAME-linux-x86_64.AppImage\"" "$MANIFEST" || fail "tools/release/rec
 
 if [ -n "$MAC" ]; then
     cp "$UNIX/progress-mac.js" "$R/"
+    cp "$UNIX/rem3d.icns" "$TOP/"
     mkdir -p "$APP/Contents/MacOS"
     cp "$UNIX/launcher.sh" "$APP/Contents/MacOS/rem3d-launcher"
     chmod +x "$APP/Contents/MacOS/rem3d-launcher"
@@ -336,6 +339,8 @@ if [ -n "$MAC" ]; then
 	<string>$APP_NAME</string>
 	<key>CFBundleExecutable</key>
 	<string>rem3d-launcher</string>
+	<key>CFBundleIconFile</key>
+	<string>rem3d.icns</string>
 	<key>CFBundleIdentifier</key>
 	<string>io.github.albertoha94.rust-recomp-rem3d</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -373,6 +378,13 @@ Terminal=false
 EOF
 fi
 
+# none of this computer's folders, and so not the user's name, in any file, those of the other parts too
+for folder in "$HOME" "$CARGO_FOLDER" "$REPO"; do
+    names=$(LC_ALL=C grep -rlF "$folder/" "$TOP" || true)
+    [ -z "$names" ] || fail "these name this computer's folder $folder:
+$names"
+done
+
 fi # not --appimage
 [ -x "$R/rem3d" ] || fail "$STAGE: no laid-out files (run it without --appimage first)"
 
@@ -387,7 +399,7 @@ ALLOWED='^(rem3d|rem3d-setup|README\.md|LICENSE|THIRD-PARTY\.txt|progress-mac\.j
 ^zig/(zig|zig-cc|LICENSE|README\.md|(lib|doc)/.*)$'
 strays=$(cd "$R" && find . -type f | sed 's/^\.\///' | grep -vE "$ALLOWED" || true)
 others=$(cd "$TOP" && find . -type f ! -path './rem3d/*' | sed 's/^\.\///' |
-    grep -vE '^(Frameworks/libMoltenVK\.dylib|AppRun|recomplauncher\.json|rust-recomp-rem3d\.(svg|desktop))$' || true)
+    grep -vE '^(Frameworks/libMoltenVK\.dylib|rem3d\.icns|AppRun|recomplauncher\.json|rust-recomp-rem3d\.(svg|desktop))$' || true)
 [ -z "$strays$others" ] || fail "not on the list of what a release may hold:
 $strays
 $others"

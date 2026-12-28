@@ -30,7 +30,7 @@
       "{input:game}",
       "--out={install}/game"
     ],
-    "label": "Setting up the game from your copy (the first time about 15 minutes on a PC with a graphics card, an hour and a half on a Steam Deck)",
+    "label": "Setting up the game from your copy (the first time about 15 minutes on a PC with a graphics card, an hour and a half on a Steam Deck, an hour and a quarter on an M1 Mac)",
     "done": [
       "{install}/game/code.version",
       "{install}/game/romfs/.extracted",
@@ -208,6 +208,6 @@
     "macos": {
       "version": "12"
     },
-    "notes": "Without Vulkan 1.3 the game falls back to OpenGL or to drawing in software, which is slower and hasn't been tested. Setup needs about 4.5 GB of free disk space and takes about 15 minutes the first time on a PC with a graphics card, an hour and a half on a Steam Deck; a good part of it is upscaling the game's textures on the graphics chip; without Vulkan the game keeps its original textures. On Linux only a Steam Deck has been tested. On a Mac, setup needs Apple's Command Line Tools (xcode-select --install in Terminal). After an update it makes only what changed."
+    "notes": "Without Vulkan 1.3 the game falls back to OpenGL or to drawing in software, which is slower and hasn't been tested. Setup needs about 4.5 GB of free disk space and takes about 15 minutes the first time on a PC with a graphics card, an hour and a half on a Steam Deck; a good part of it is upscaling the game's textures on the graphics chip; without Vulkan the game keeps its original textures. On Linux only a Steam Deck has been tested. On a Mac, setup needs Apple's Command Line Tools (xcode-select --install in Terminal) and takes about an hour and a quarter on an M1. After an update it makes only what changed."
   }
 }

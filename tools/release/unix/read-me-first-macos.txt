@@ -6,8 +6,9 @@ It needs a Mac with Apple Silicon (M1 or later) and macOS 12 or later.
 No game files are included. The first time you open the app it asks for your
 own copy of the 3DS game: Resident Evil: The Mercenaries 3D, USA, Rev 1, as a
 decrypted .cci or .3ds file. It then makes the game from it on your Mac. That
-takes a while; the game starts by itself when it is done. From then on the app
-starts the game straight away.
+takes about an hour and a quarter on an M1 (keep it plugged in; if you stop it,
+the next start goes on with what is left). The game starts by itself when it is
+done. From then on the app starts the game straight away.
 
 1. Drag "RE The Mercenaries 3D" into Applications.
 
@@ -31,6 +32,10 @@ If the images stay as on the 3DS because they couldn't be upscaled, this tries
 again:
 
     "/Applications/RE The Mercenaries 3D.app/Contents/MacOS/rem3d-launcher" --setup
+
+Controllers: connect an Xbox-style controller with its USB cable. Known problem:
+with PowerA's wireless USB adapter the controller does nothing on a Mac; connect
+it by cable instead.
 
 On a MacBook hold fn for F1 (help), F2 and F11 (full screen or window). macOS may
 take F11 for itself (Show Desktop); OPTIONS > RECOMP SETTINGS has the window too.

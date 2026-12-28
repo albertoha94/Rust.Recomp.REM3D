@@ -1228,6 +1228,23 @@ per mock 1; the game's own logic still runs them.
     5-4 and the mine. At Auto (3x) 60 fps once the graphics are prepared; before that 23-40 fps for about 20 seconds, the first time.
   - Not tested: real PS5 and Switch controllers, TYPE B/C/D on a controller, Windows 10, another Linux PC, a Deck on a TV,
     RecompLauncher itself.
+- **Mac package (Apple Silicon), built and tested 2026-12-27, not published.** From 8928adf (zakuro 4df07a1) with the
+  packaging fixes below; `rem3d` and `rem3d-setup` are the same bytes with and without them.
+  - `libusb-1.0.dylib` listed the folders it was built in, with the user's name: it is stripped now, and
+    `package-unix.sh` stops if any file names a folder of the computer it runs on.
+  - The app has our icon (`unix/rem3d.icns`); the texts give the setup time on a Mac.
+  - First start on an empty data folder on an M1 Air (8 GB, macOS 15.4.1), at low priority: 71 minutes (code 12:34 for 364
+    files, textures 58:13 for 617), 2.9 GB. macOS reported heat only in the last 10 minutes.
+  - Hidden runs: a real save in a copy, a cold start into 3-4, pause, results, death, time up, scope, lessons, an EX stage: 60
+    fps apart from loading and the moments a picture was taken. zakuro's GPU tests with MoltenVK: 194 pass, the 5
+    known ones fail; `programs_translate_while_drawing_goes_on` left out (it hangs the M1's GPU).
+  - macOS refuses a copy with the download mark (no Apple developer signature): "Open Anyway" is needed once.
+  - Known problem: PowerA's wireless adapter (20d6:4015) sends one report and then nothing; Windows does a security handshake
+    with it first. By cable (20d6:4036) the controller works in the game; pulled out during play the game pauses, and
+    plugged in again the controller is found and play goes on.
+  - By hand on the M1 Air: the downloaded copy opened after macOS's refusal, "Cancel" at the question for the game file, and
+    play with the controller by cable, with the setup made before.
+  - Not tested: a complete setup by hand from the app's windows, macOS 12 to 14 and 26, another Mac.
 
 ## What stays 3DS-shaped, and why
 
