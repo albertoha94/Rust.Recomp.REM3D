@@ -20,13 +20,20 @@
  *
  * REM3D_INV_LOG=<file> logs the slots on each change, and the picks. REM3D_INV_GIVE=h,a,b sets
  * the herb's and the two grenade slots' counts at each mission start and the first time a pack is there, where there's one (tests).
- * Grenades are 0x80050900 (hand) and 0x80050920 (flash); when the one in hand runs out, 0x4FF2E4
+ * Grenades are 0x80050900 (hand), 0x80050920 (flash) and 0x80050930 (the proximity bomb, uWpMine);
+ * when the one in hand runs out, 0x4FF2E4
  * says so and 0x4FF1B4 goes back to +0x38, the slot held before. Which grenade goes in slot 4 and
  * which in 5 is the mission's: a pickup (the pack's vf7, 0x4FFFA8) puts the mission's first
  * grenade kind in 4 and its second in 5, from the mission's list (*0x8D58D4 +0x58: count +0x84,
  * entries +0x90, an entry's kind +4; 0x715620 / 0x71531C). The slots' kinds handed over are those,
  * so the names and pictures follow the game's counts (the user's mission had the flash grenade
- * in slot 4).
+ * in slot 4). Only those kinds drop: the roll for what a dead enemy or a box leaves (0x55DCF0) rolls
+ * again for a grenade that isn't one of the two (0x55E25C).
+ *
+ * sGamePad +0x2A9 isn't "the player acts" alone: uPl<Chris>::vf34 (0x58AC7C) sets it from the player's
+ * state (+0xD48), but to 0 while the proximity bomb is in hand, which isn't aimed (the aim button
+ * places it). rem3d_player_acts is the state's part, for what doesn't need the aim: the grid, D-pad
+ * left and the controller's layout (keyboard.c). They were off with the bomb in hand (2026-12-27).
  *
  * Tests only: REM3D_INV_SKILLS=id.level,id.level,id.level shows those skills (id as the hub's,
  * 0-29; 30 none) instead of the character's; REM3D_INV_LOADOUT=slot:kind,... writes those kinds
@@ -67,6 +74,8 @@ enum { INV_TAKEN = 1, INV_REFUSED = 2 };
 #define PICK_FRAMES 8 /* game frames */
 #define MISSION_PTR 0x008D58D4u
 #define LOADOUT 0x008ACA90u
+#define PROXIMITY_BOMB 0x80050930u
+#define ACTS_BY_STATE 0x008157D8u /* 4 bytes, by the player's +0xD48 */
 
 static int own = -1;
 static FILE *inv_log;
@@ -108,6 +117,15 @@ static uint32_t pack_of(Context *ctx) {
 
 static uint32_t in_slot(Context *ctx, uint32_t pack, uint32_t slot) {
     return mem_read32(ctx, pack + 4 + slot * 4);
+}
+
+/* whether the player acts: sGamePad +0x2A9, or what 0x58AC7C sets it to for any weapon but the bomb */
+int rem3d_player_acts(Context *ctx) {
+    uint32_t pad = mem_read32(ctx, GAMEPAD_PTR), pack = pack_of(ctx), hand = pack ? mem_read32(ctx, pack + 0x2C) : 9;
+    if (!pad) return 0;
+    if (mem_read8(ctx, pad + 0x2A9)) return 1;
+    uint32_t object = hand < 9 ? in_slot(ctx, pack, hand) : 0, state = object ? mem_read8(ctx, player + 0xD48) : 4;
+    return state < 4 && kind_of(ctx, object) == PROXIMITY_BOMB && mem_read8(ctx, player + 0xCC0) == 1 && mem_read8(ctx, ACTS_BY_STATE + state) != 0;
 }
 
 static void answer(uint32_t outcome) {
@@ -167,8 +185,8 @@ static int test_skills(uint32_t *packed) {
 }
 
 /* once a game frame (aim.c): play is a mission in play w/ the pad taken, pages its start pages
- * (in play, the pad not taken yet: each start and restart, not a pause), acts sGamePad's +0x2A9 */
-void inventory_frame(Context *ctx, int play, int pages, unsigned acts) {
+ * (in play, the pad not taken yet: each start and restart, not a pause) */
+void inventory_frame(Context *ctx, int play, int pages) {
     if (!inventory_on()) return;
     inv_frame++;
     static int was_pages;
@@ -179,6 +197,7 @@ void inventory_frame(Context *ctx, int play, int pages, unsigned acts) {
     if (!play && !pages) loadout(ctx);
 
     uint32_t pack = play ? pack_of(ctx) : 0;
+    int acts = rem3d_player_acts(ctx);
     uint32_t state = (uint32_t)(starts & 0xFF) << 16 | (play ? INV_PLAY : 0) | (acts ? INV_ACTS : 0);
     uint32_t save = mem_read32(ctx, SAVE_PTR), skills = mem_read32(ctx, SKILL_PTR);
     if (pack && save) {

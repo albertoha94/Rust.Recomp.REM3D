@@ -738,9 +738,9 @@ per mock 1; the game's own logic still runs them.
   Frontend::grid gives it Tab (in play only; nothing elsewhere) and Esc, and keeps every
   input but Start from the game while it's up. Mission starts are counted at the start pages
   (each start and restart); the prompt shows for 8 s from the first frame of play.
-  Grenades: 0x80050900 hand, 0x80050920 flash; no character's starting set has any (table
-  0x8ACA90), so a real grenade wasn't picked in a test; from the code, when the one in hand runs
-  out the game goes back to the slot held before (+0x38). Grenade names follow the item sheet's
+  Grenades: 0x80050900 hand, 0x80050920 flash, 0x80050930 proximity bomb; no character's starting
+  set has any (table 0x8ACA90); when the one in hand runs out the game goes back to the slot held
+  before (+0x38). Picked up and used in play on 2026-12-27 (below, "The proximity bomb"). Grenade names follow the item sheet's
   order (green hand, blue flash), as the touch panel draws slots 4 and 5.
   "Tab Inventory" stands beside "F1 Help" while Tab opens the grid (2026-12-26, mock 11 a6), in every
   control type. The controller: TYPE A's Y (below); the prompt isn't drawn on it.
@@ -785,9 +785,8 @@ per mock 1; the game's own logic still runs them.
   few frames before the D-pad; a signal clears the arm (0x58B270), so letting B go after it
   doesn't taunt. REM3D_PAD_LOG=<file> logs what the layout gives; REM3D_PAD_AIM tunes the stick;
   scripts can lean the sticks ("pad_lstick=0x1", "pad_rstick=1x0"). Fast forward is gone from zakuro.
-  Not checked in a game run: a real grenade and D-pad up/down back from a grenade (from the code:
-  0x4FF1B4 goes back to +0x38, the slot held before). No state or start set has one, and
-  REM3D_INV_LOADOUT can't make one (2026-12-22: grenade kinds in loadout entries 1-8 leave those
+  D-pad up/down go back from a grenade to the slot held before (+0x38, 0x4FF1B4; played 2026-12-27).
+  No start set has a grenade, and REM3D_INV_LOADOUT can't make one (2026-12-22: grenade kinds in loadout entries 1-8 leave those
   slots empty; weapons there do change): only a pickup in play fills slots 4/5. D-pad left with
   none was checked: nothing changes (the "no" sound; muted run).
   Grab prompts ("Break Free", 2026-12-22, measured): a cActionCommand press-button param; one
@@ -946,6 +945,20 @@ per mock 1; the game's own logic still runs them.
   them. They are instances of uGUI_CockpitMain (0x87BF58): +0x2CC, +0x2D0 and +0x2D4 (points), +0x2D8, run by 0x4B97D0.
   The count grows to the left; the points to the right, 11.5 of the 400 pixels a figure, so they go back by that.
   Test: `REM3D_TEST_COMBO=<ms>,<count>,<points>`.
+- **The proximity bomb** (2026-12-27, GitHub issue 1: "they drop where they can't be used and don't appear in the inventory"). The
+  drops were right, our grid wasn't:
+  - A mission lists up to two grenade kinds (`game/mission/<stage>/<stage>.msn`), the first goes to the pack's slot 4, the second to 5.
+    What an enemy or a box leaves is rolled at 0x55DCF0 (kinds 0x814D18, chances 0x814D48), and a grenade the mission doesn't list is
+    rolled again (0x55E25C), so none ever drops. No object in any mission forces one (all 3,885 uItem entries).
+  - Our grid knew two kinds, so the bomb showed as "Flash Grenade" (or as the hand grenade), its count and use being the bomb's.
+    15 missions have it: 3-5, 4-1, 4-2, 4-3 (listed twice), 4-5, 5-2 to 5-5, EX-1 to EX-4, EX-7 and EX-8 (files 6-1 to 6-9).
+  - With the bomb in hand sGamePad +0x2A9 is 0 on purpose (0x58AC7C: it isn't aimed), which we read as "the player can't act": no
+    grid, no D-pad left, no TYPE A layout, no pause on lost focus. `rem3d_player_acts` (overrides/inventory.c) is what they ask now.
+  - The grid now shows what the game's touch panel shows, seen side by side in 4-2, 4-3 and EX-4.
+  - Grenades by kind, other missions: none in 1-1 to 1-3, 2-2 and 2-3; hand only 2-1 and EX-5; flash only 3-1 to 3-3 and EX-6; hand
+    and flash 3-4, 4-4, 5-1 and EX-9.
+  - Next, for the user: an "LT" on the controller's "Place" sign (it says R), a way to a grenade on a controller in TYPE B, C and D
+    (there is none), and a hint on the keyboard that Tab holds the grenades (only 3-1 tells of them, not how to take one).
 
 ## Releases
 

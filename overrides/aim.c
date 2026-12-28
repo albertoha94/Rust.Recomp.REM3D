@@ -80,7 +80,8 @@ uint32_t zakuro_frontend_get(uint32_t slot);
 #define SLOT_PAD_STICK_Y 85
 #define SLOT_PAD_LAYER 86 /* the launcher's: PAD_LAYER_ON, its TYPE A controller layout is on */
 #define PAD_LAYER_ON 1u
-void inventory_frame(Context *ctx, int play, int pages, unsigned acts); /* inventory.c */
+void inventory_frame(Context *ctx, int play, int pages); /* inventory.c */
+int rem3d_player_acts(Context *ctx);
 void keyboard_frame(Context *ctx, int in_play); /* keyboard.c */
 
 #define GAMEPAD_PTR 0x008BE7D8u /* -> sGamePad (sPad) */
@@ -255,7 +256,7 @@ void aim_game_frame(Context *ctx) {
     else if (quiet_reads <= PLAY_FRESH) quiet_reads++;
     aim_reads = 0;
     uint32_t pad = mem_read32(ctx, GAMEPAD_PTR);
-    unsigned takes = pad ? mem_read8(ctx, pad + 0x2A8) : 0, acts = pad ? mem_read8(ctx, pad + 0x2A9) : 0;
+    unsigned takes = pad ? mem_read8(ctx, pad + 0x2A8) : 0, acts = (unsigned)rem3d_player_acts(ctx);
     unsigned stepping = quiet_reads <= PLAY_FRESH;
     if (!stepping) pad_taken = 0;
     else if (takes) pad_taken = 1;
@@ -266,7 +267,7 @@ void aim_game_frame(Context *ctx) {
     menu_buttons_frame(!playing);
     help_frame(ctx, playing, takes);
     type_c_frame(ctx, in_play && takes && !hub_is_up());
-    inventory_frame(ctx, playing && takes, in_play && !takes, acts);
+    inventory_frame(ctx, playing && takes, in_play && !takes);
     keyboard_frame(ctx, in_play && takes);
     continue_frame(ctx);
     loading_frame(ctx);

@@ -68,6 +68,7 @@ void zakuro_action_button(uint32_t buttons, uint32_t blocked_by); /* zakuro, see
 void zakuro_move_adds(uint32_t adds, uint32_t when);
 uint32_t zakuro_frontend_get(uint32_t slot);
 int hub_is_up(void); /* menus.c */
+int rem3d_player_acts(Context *ctx); /* inventory.c */
 
 #define GAMEPAD_PTR 0x008BE7D8u
 #define SLOT_INV_FLAGS 80 /* the launcher's: INV_KEYBOARD, the keyboard and mouse used last */
@@ -312,7 +313,7 @@ void keyboard_frame(Context *ctx, int in_play) {
     log_set_up();
     prompt_frame();
     uint32_t pad = mem_read32(ctx, GAMEPAD_PTR), buttons = 0, blocked = 0, walk = 0, type_a = 0;
-    if (in_play && pad && !hub_is_up() && mem_read8(ctx, pad + 0x2A8) && (mem_read8(ctx, pad + 0x2A9) || action_waits)) {
+    if (in_play && pad && !hub_is_up() && mem_read8(ctx, pad + 0x2A8) && (rem3d_player_acts(ctx) || action_waits)) {
         uint8_t type = mem_read8(ctx, pad + 0x145);
         int c = type == TYPE_C;
         buttons = c ? HID_R : HID_Y;

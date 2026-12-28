@@ -63,8 +63,8 @@ Older decisions and how they were built: `PORT_ROADMAP.md`, M7.
 
 ## Waiting for the user
 
-Only if dev-recomp finds that D-pad up / down don't leave a grenade in hand (see "D-pad left: grenades"): from a grenade,
-should D-pad up / down go back to the weapon held before it (recommended), or something else?
+The proximity bomb's "Place" sign on a controller (see "D-pad left: grenades"): "LT", the button that places it, in place of the
+game's R?
 
 TYPE B, C, D are not planned yet.
 
@@ -322,8 +322,10 @@ grenades and the herb only on its touch screen; the grid is ours, not the touch 
 - The box opens on what is in hand. WASD (the circle pad's keys) and the arrows move it, held keys repeat after 0.4 s every
   0.15 s; it doesn't wrap and skips what can't be chosen (an item at 0, a slot with nothing). The mouse over a slot moves the
   box there; our pointer shows over the grid while the mouse is in use (2026-12-20, it used to hide over the plates).
-- Which grenade is in slot 4 and which in 5 is the mission's (its first and second grenade kinds): names, pictures and
-  counts follow it. Item pictures are centred on the icon, not the sheet's cell.
+- Which grenade is in slot 4 and which in 5 is the mission's (its first and second grenade kinds: hand grenade, flash
+  grenade or proximity bomb, 15 missions have the bomb): names, pictures and counts follow it. A mission with one kind shows
+  what the touch panel shows in the other place: the hand grenade beside a flash grenade or a bomb, the flash beside a hand
+  grenade. Item pictures are centred on the icon, not the sheet's cell.
 - The skill plate (mock 13): the effect at Font_eng 3.0, 62 apart from the plate's top + 400, wrapped at 530; the plate's
   height, max(560, 400 + 62 (n - 1) + 88), is set when the grid opens from the longest of the three skills at their
   levels and kept till it closes. "LV.n" (the game's skill_level_0n) at its top right.
@@ -464,22 +466,23 @@ same path the grid uses (overrides/inventory.c: the answers to "touched?" 0x6F91
 - With a grenade in hand, a press switches to the other grenade if it has a count: grenade 1, grenade 2, grenade 1...
 - With one kind and it already in hand, a press does nothing (no sound: nothing was refused).
 - With no grenade that has a count: the game's "no" sound (4, as a refused grid pick), nothing else.
-- **Back to a weapon:** D-pad up / down, the game's own weapon change. Unchecked: dev-recomp checks first that the game's
-  D-pad up / down really leave a grenade in hand (and to which weapon). If they don't, recommended: from a grenade, D-pad
-  up / down pick the weapon held before it (+0x38, where the game itself goes back when a grenade runs out) through the
-  same pick path; that waits for the user's yes (Waiting). The grid also always goes back to a weapon.
-- **Checked so far (2026-12-22):** with none, D-pad left changes nothing (muted run, so the sound was not heard). One and
-  two kinds and D-pad up / down from a grenade are **still unchecked in play**: no saved state has a grenade, and the
-  test loadout switch can't make one (the pack takes grenades only from a pickup). The order is covered by unit tests
-  only. A tester picking up a grenade by hand (a mission that drops them, e.g. the flash grenade seen in the user's
-  mission) is the next step.
+- **Back to a weapon:** D-pad up / down, the game's own weapon change: both go back to the weapon held before the
+  grenade (+0x38), the next press to the one after. The grid also goes back to a weapon.
+- **Checked in play (2026-12-27, 5-3 with hand grenades and bombs picked up there):** a weapon to grenade 1, 2, 1...; D-pad up and
+  down from a grenade; a last grenade thrown and a last bomb placed go back to the weapon. On the keyboard 1, 3 and the wheel do
+  the same from a grenade, 2 and 4 nothing. With none, D-pad left changes nothing (muted run, so the sound was not heard).
+- **The proximity bomb isn't aimed:** with it in hand the game turns its aiming flag off (sGamePad +0x2A9), and the aim button
+  places it (LT; the right mouse button), with the sign "Place". Until 2026-12-27 we took that flag for "the player can't act":
+  with the bomb in hand Tab, Y, D-pad left, the rest of TYPE A's layout and the pause on lost focus did nothing. Now those go
+  by the player's own state (`rem3d_player_acts`, overrides/inventory.c). The sign shows the game's letter, R, on a
+  controller, though LT answers it (Waiting: the user's yes for an "LT" there).
 - A grenade thrown until none is left: the game goes back to the weapon held before (+0x38), as today.
 - Refused by the game (reloading, hit, grabbed, or not asked within PICK_FRAMES): its "no" sound, as with the grid. No
   sign is drawn (the grid's "no use" sign is on the grid's slot only).
 - One press, one step; a held D-pad left does not repeat. Not while B is held (that is a signal).
 - What the game itself does with D-pad left in TYPE A in play is unchecked (the roadmap's "What the buttons do" names only
   up / down and right; TYPE C reloads on it). dev-recomp logs its readers first; the port keeps D-pad left from the game in
-  TYPE A play except under B (signals). Also unchecked: D-pad up / down with a grenade in hand (the game's own order).
+  TYPE A play except under B (signals).
 
 **What the code says about the buttons involved** (keyboard.c, the roadmap's "What the buttons do"; dev-recomp confirms
 by logging every reader of the 3DS A, B, X, Y, R and D-pad left bits in a TYPE A mission before building):

@@ -101,13 +101,15 @@ impl Pack {
         pack
     }
 
-    /// a grenade slot's kind: the mission's, else the one the other slot doesn't have
+    /// a grenade slot's kind: the mission's, else (a mission w/ one kind or none; 4-3 lists the
+    /// proximity bomb twice, and only slot 4 ever gets it) what the touch panel shows there: a
+    /// grenade the other slot doesn't have, the hand grenade beside the bomb
     fn grenade(&self, slot: usize) -> u32 {
         let (own, other) = (self.grenades[slot - 4], self.grenades[9 - slot - 4]);
         match own {
-            HAND_GRENADE | FLASH_GRENADE => own,
+            HAND_GRENADE | FLASH_GRENADE | PROXIMITY_BOMB if slot == 4 || own != other => own,
             _ if other == HAND_GRENADE => FLASH_GRENADE,
-            _ if other == FLASH_GRENADE => HAND_GRENADE,
+            _ if other == FLASH_GRENADE || other == PROXIMITY_BOMB => HAND_GRENADE,
             _ if slot == 4 => HAND_GRENADE,
             _ => FLASH_GRENADE,
         }
@@ -250,15 +252,20 @@ fn way_keys() -> [Vec<Key>; 4] {
 /// the game's grenade kinds (overrides/inventory.c)
 const HAND_GRENADE: u32 = 0x8005_0900;
 const FLASH_GRENADE: u32 = 0x8005_0920;
+/// uWpMine, the first or second kind of 15 missions
+const PROXIMITY_BOMB: u32 = 0x8005_0930;
 
 /// an item slot's name and the middle of its picture in the item sheet (256 x 256, icons ~56
-/// across that don't keep to the 64 x 64 cells: the grenades sit 4 above theirs, the herb 6 left
-/// of its), a grenade slot w/ none in it too. Which grenade a slot holds is the mission's
+/// across that don't keep to the 64 x 64 cells: the grenades sit 4 above theirs, the bomb 10 left
+/// of its, the herb 6), a grenade slot w/ none in it too. Which grenade a slot holds is the mission's
 fn item_of(pack: &Pack, slot: usize) -> (&'static str, [f32; 2]) {
     match slot {
         3 => ("item_04", [90.0, 29.5]),
-        _ if pack.grenade(slot) == HAND_GRENADE => ("item_02", [31.0, 210.0]),
-        _ => ("item_03", [91.0, 210.0]),
+        _ => match pack.grenade(slot) {
+            HAND_GRENADE => ("item_02", [31.0, 210.0]),
+            PROXIMITY_BOMB => ("item_01", [150.5, 211.0]),
+            _ => ("item_03", [91.0, 210.0]),
+        },
     }
 }
 
@@ -849,6 +856,18 @@ mod tests {
         assert_eq!((p.grenade(4), p.grenade(5)), (HAND_GRENADE, FLASH_GRENADE));
         p.grenades = [FLASH_GRENADE, 0];
         assert_eq!(p.grenade(5), HAND_GRENADE);
+        // the proximity bomb, w/ a grenade and alone
+        p.grenades = [HAND_GRENADE, PROXIMITY_BOMB];
+        assert_eq!((item_of(&p, 4).0, item_of(&p, 5).0), ("item_02", "item_01"));
+        p.grenades = [FLASH_GRENADE, PROXIMITY_BOMB];
+        assert_eq!((item_of(&p, 4).0, item_of(&p, 5).0), ("item_03", "item_01"));
+        p.grenades = [PROXIMITY_BOMB, HAND_GRENADE];
+        assert_eq!((item_of(&p, 4).0, item_of(&p, 5).0), ("item_01", "item_02"));
+        p.grenades = [PROXIMITY_BOMB, 0];
+        assert_eq!((item_of(&p, 4).0, item_of(&p, 5).0), ("item_01", "item_02"));
+        // 4-3 lists it twice: its pickups all go to slot 4
+        p.grenades = [PROXIMITY_BOMB, PROXIMITY_BOMB];
+        assert_eq!((item_of(&p, 4).0, item_of(&p, 5).0), ("item_01", "item_02"));
         // none known: as the sheet orders them
         p.grenades = [0, 0];
         assert_eq!((p.grenade(4), p.grenade(5)), (HAND_GRENADE, FLASH_GRENADE));
