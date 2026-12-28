@@ -137,18 +137,27 @@ RECOMP_OVERRIDE(0x00226260) {
 
 /* a GUI unit is drawn (single_screen.c). The slot is cleared a while after the line's last frame, since pictures are
  * still being drawn then; the box's next texts have no signs */
+static uint64_t line_seen;
+static uint32_t line_shown;
 void lessons_unit(Context *ctx, uint32_t unit) {
-    static uint64_t seen;
-    static uint32_t shown;
     uint32_t test = test_line();
     if (test && box && line & HINT_ENGLISH) line = test | HINT_ENGLISH;
     if (box && unit == box && mem_read32(ctx, unit) == TUTORIAL_VTABLE) {
-        seen = now_ms();
-        if (shown != line) zakuro_frontend_set(SLOT_HINT, line);
-        shown = line;
+        line_seen = now_ms();
+        if (line_shown != line) zakuro_frontend_set(SLOT_HINT, line);
+        line_shown = line;
     }
-    if (shown && now_ms() - seen > HINT_AFTER_MS) {
+    if (line_shown && now_ms() - line_seen > HINT_AFTER_MS) {
         zakuro_frontend_set(SLOT_HINT, 0);
-        shown = 0;
+        line_shown = 0;
     }
+}
+
+/* into the save states and back, see remember in aim.c */
+void zakuro_state_memory(const char *name, void *at, size_t size);
+void zakuro_state_time(const char *name, uint64_t *at, uint64_t (*now)(void));
+#define REMEMBER(what) zakuro_state_memory("lessons." #what, &what, sizeof what)
+#define REMEMBER_TIME(what) zakuro_state_time("lessons." #what, &what, now_ms)
+void lessons_remember(void) {
+    REMEMBER(box); REMEMBER(line); REMEMBER(sign_at); REMEMBER_TIME(line_seen); REMEMBER(line_shown);
 }

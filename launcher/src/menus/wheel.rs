@@ -115,6 +115,16 @@ pub(super) struct Wheel {
 }
 
 impl Wheel {
+    /// a save state was loaded: its mission's start and its last gesture are over
+    pub(super) fn start_over(now: Instant) -> Wheel {
+        Wheel {
+            starts: zakuro::frontend_value(SLOT_INV_STATE) >> 16 & 0xFF,
+            acted: now.checked_sub(BANNER).or(Some(now)),
+            emotion: zakuro::frontend_value(SLOT_EMOTION),
+            ..Wheel::default()
+        }
+    }
+
     /// one frame of the front end: help or the grid up, the scheme used last
     pub(super) fn update(&mut self, now: Instant, help: bool, grid: bool, scheme: Scheme) {
         let play = zakuro::frontend_value(pad::SLOT_PLAY) == 1;

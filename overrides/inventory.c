@@ -84,7 +84,7 @@ static uint32_t pick_slot = 9, pick_serial; /* 9: none */
 static unsigned pick_age;
 static int pick_asked; /* 0x584574 took it */
 static uint32_t starts, last_state = 0xFFFFFFFFu;
-static int give_due;
+static int give_due, was_pages;
 static unsigned inv_frame; /* game frames, for the log */
 
 static int inventory_on(void) {
@@ -195,7 +195,6 @@ static int test_skills(uint32_t *packed) {
 void inventory_frame(Context *ctx, int play, int pages) {
     if (!inventory_on()) return;
     inv_frame++;
-    static int was_pages;
     if (pages && !was_pages) starts++, give_due = 1;
     was_pages = pages;
     play = play && !hub_is_up();
@@ -309,4 +308,12 @@ RECOMP_OVERRIDE(0x006F930C) {
         RETURN_TO(ctx->r[14]);
     }
     TAIL_CALL(RECOMP_ORIGINAL(0x006F930C));
+}
+
+/* into the save states and back, see remember in aim.c */
+void zakuro_state_memory(const char *name, void *at, size_t size);
+#define REMEMBER(what) zakuro_state_memory("inventory." #what, &what, sizeof what)
+void inventory_remember(void) {
+    REMEMBER(player); REMEMBER(player_vtable); REMEMBER(pick_slot); REMEMBER(pick_serial); REMEMBER(pick_age);
+    REMEMBER(pick_asked); REMEMBER(starts); REMEMBER(give_due); REMEMBER(was_pages);
 }

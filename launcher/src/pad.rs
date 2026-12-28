@@ -475,6 +475,21 @@ static ASKS: Mutex<Asks> = Mutex::new(Asks { grid_toggle: false, grenade: false,
 static HOLD: Mutex<PadHold> = Mutex::new(PadHold { serial: 0, held: false, dpad: false, spoiled: false, aiming: false });
 static GRID_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// a save state was loaded: presses waiting for the grid and an aim button pressed once are of the moment before
+pub fn state_loaded() {
+    set_grid_up(false);
+    let mut asks = ASKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *asks = Asks { grid: GridPad { held: asks.grid.held, ..GridPad::default() }, ..Asks::default() };
+    drop(asks);
+    if let Some(layout) = LAYOUT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
+        layout.aim = AimLatch::default();
+    }
+    AIM_ENDS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// the latches of AimToggle, which main.rs holds, let go at the next frame
+static AIM_ENDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// the grid is up or not (inventory.rs, each frame)
 pub fn set_grid_up(up: bool) {
     GRID_UP.store(up, std::sync::atomic::Ordering::Relaxed);
@@ -540,6 +555,9 @@ impl AimToggle {
     /// in a mission only: elsewhere the buttons are the menus'
     pub fn filter(&mut self, keys: u32, pads: u32) -> [u32; 2] {
         let own = controls::now();
+        if AIM_ENDS.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.latches = Default::default();
+        }
         let playing = zakuro::frontend_value(SLOT_AIM_TYPE);
         if playing == 0 {
             *self = AimToggle::default();

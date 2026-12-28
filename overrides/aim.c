@@ -260,7 +260,35 @@ static unsigned game_frame, last_key = 0xFFFFFFFFu, quiet_reads = PLAY_FRESH + 1
 static int playing;
 static unsigned unstepped, stepped; /* since the step stopped; frames it ran since playing began */
 static int pad_taken; /* the pad was taken since the step began running: past the start pages */
+/* What the overrides keep of the game between calls (which menu of its is up, what they waited for, counts the launcher
+ * follows) belongs to the moment played, so it goes into a save state and comes back with it (zakuro_state_memory; the
+ * front end's slots go along). Before, loading a mission's state in the hub left the hub over the game: only the hub's
+ * own change of state takes it down, and a load skips that. A state saved without them puts them all as they start.
+ * Each file names its own, in <file>_remember; settings, set-up marks, files and logs aren't the game's and stay out.
+ * A new variable that says what the game is at belongs in its file's list */
+void menus_remember(void);
+void pause_remember(void);
+void loading_remember(void);
+void results_remember(void);
+void inventory_remember(void);
+void keyboard_remember(void);
+void lessons_remember(void);
+void single_screen_remember(void);
+void scope_remember(void);
+void type_c_remember(void);
+void signal_wheel_remember(void);
+void framerate_remember(void);
+void aim_remember(void);
+static void remember(void) {
+    static int done;
+    if (done) return;
+    done = 1;
+    menus_remember(), pause_remember(), loading_remember(), results_remember(), inventory_remember(), keyboard_remember(), lessons_remember();
+    single_screen_remember(), scope_remember(), type_c_remember(), signal_wheel_remember(), framerate_remember(), aim_remember();
+}
+
 void aim_game_frame(Context *ctx) {
+    remember();
     if (!play_set_up) {
         play_set_up = 1;
         const char *p = getenv("REM3D_PLAY_LOG");
@@ -314,4 +342,11 @@ RECOMP_OVERRIDE(0x006E012C) { /* getAimVector, sGamePad's */
 RECOMP_OVERRIDE(0x006F8804) { /* its twin */
     aim_vector(ctx, 0x006F8804u);
     RETURN_TO(ctx->r[14]);
+}
+
+/* into the save states and back, see remember in aim.c */
+void zakuro_state_memory(const char *name, void *at, size_t size);
+#define REMEMBER(what) zakuro_state_memory("aim." #what, &what, sizeof what)
+void aim_remember(void) {
+    REMEMBER(aim_reads); REMEMBER(quiet_reads); REMEMBER(playing); REMEMBER(unstepped); REMEMBER(stepped); REMEMBER(pad_taken);
 }

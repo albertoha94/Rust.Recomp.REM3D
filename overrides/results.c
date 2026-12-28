@@ -251,18 +251,18 @@ RECOMP_OVERRIDE(0x004BCA30) { /* uGUI_ResultSub is set up */
     TAIL_CALL(RECOMP_ORIGINAL(0x004BCA30));
 }
 
+static uint32_t gains_back;
 RECOMP_OVERRIDE(0x005CE044) { /* sProgress: what a clear opens. For a test's gains alone: it comes back here */
-    static uint32_t back;
-    if (back) {
-        ctx->r[14] = back, back = 0;
+    if (gains_back) {
+        ctx->r[14] = gains_back, gains_back = 0;
         test_gains(ctx);
         RETURN_TO(ctx->r[14]);
     }
     if (test.on > 0 && ctx->r[14] == 0x004BCAB0u) {
-        back = ctx->r[14];
+        gains_back = ctx->r[14];
         ctx->r[14] = 0x005CE044u;
         if (RECOMP_ORIGINAL(0x005CE044)(ctx) == RECOMP_STOPPED) return RECOMP_STOPPED;
-        ctx->r[14] = back, back = 0;
+        ctx->r[14] = gains_back, gains_back = 0;
         test_gains(ctx);
         RETURN_TO(ctx->r[14]);
     }
@@ -285,9 +285,9 @@ static int gain(Context *ctx, uint32_t at) {
 }
 
 /* hands the results over; what of them isn't known, NULL when all is */
+static uint32_t results_count;
 static const char *hand_over(Context *ctx, uint32_t main) {
     static const uint8_t missions[] = {3, 3, 5, 5, 5, 9};
-    static uint32_t count;
     uint32_t mission = mem_read32(ctx, MISSION_PTR), skills = mem_read32(ctx, SKILL_PTR), net = mem_read32(ctx, NET_PTR);
     uint32_t gains = mem_read32(ctx, sub + 0x7A0), rank = 0, words[SLOTS_GAINS] = {0};
     if (!mission || !skills || got.seen != 0x1F) return "a number";
@@ -319,7 +319,7 @@ static const char *hand_over(Context *ctx, uint32_t main) {
     for (uint32_t i = 0; i < SLOTS_GAINS; i++) zakuro_frontend_set(SLOT_GAINS + i, words[i]);
     rem3d_hub_data(ctx);
     zakuro_frontend_take(SLOT_ASK);
-    zakuro_frontend_set(SLOT_RESULTS, 1 | (mem_read32(ctx, main + 0x184) != 0) << 4 | rank << 5 | gains << 8 | (++count & 0xFFFF) << 16);
+    zakuro_frontend_set(SLOT_RESULTS, 1 | (mem_read32(ctx, main + 0x184) != 0) << 4 | rank << 5 | gains << 8 | (++results_count & 0xFFFF) << 16);
     return NULL;
 }
 
@@ -420,8 +420,8 @@ static void test_combo(Context *ctx, int in_play) {
 }
 
 /* every game frame (aim.c's aim_game_frame) */
+static uint32_t other_was;
 void results_frame(Context *ctx, int in_play) {
-    static uint32_t other;
     test_frame(ctx, in_play);
     test_medals(ctx, in_play);
     test_combo(ctx, in_play);
@@ -439,8 +439,8 @@ void results_frame(Context *ctx, int in_play) {
     uint32_t value = (medal_idle <= 2 ? medal : 0) | (uint32_t)(credits_idle <= 2 && credits_skip) << 8;
     if (medals_play) value |= 1u << 9 | fade_black << 16;
     fade_black = 0;
-    if (value != other) zakuro_frontend_set(SLOT_OTHER, value);
-    other = value;
+    if (value != other_was) zakuro_frontend_set(SLOT_OTHER, value);
+    other_was = value;
 }
 
 /* "credits seen", the word it's in, 0 not found */
@@ -516,17 +516,29 @@ RECOMP_OVERRIDE(0x004E3C08) { /* aMerceStaffRoll::vf8, its update */
 /* the credits: a press skips them (the game's: A, B, Start) once they've been there a moment, so the
  * last one of before doesn't */
 #define CREDITS_GUARD 1000u /* ms */
+static uint64_t credits_since;
 RECOMP_OVERRIDE(0x004BFC1C) { /* uGUI_StaffRoll::vf8, its update */
-    static uint64_t since;
     uint32_t unit = ctx->r[0], pad = mem_read32(ctx, PAD_PTR);
     if (rem3d_own_menus() && pad) {
-        if (credits_idle > 2) since = now_ms();
+        if (credits_idle > 2) credits_since = now_ms();
         credits_idle = 0;
         int may = !mem_read8(ctx, unit + 0x175) && mem_read8(ctx, unit + 0x176) != 1 && mem_read8(ctx, unit + 0x17C) != 0xFB;
-        credits_skip = may && now_ms() - since >= CREDITS_GUARD;
+        credits_skip = may && now_ms() - credits_since >= CREDITS_GUARD;
         uint32_t ask = zakuro_frontend_take(SLOT_ASK), pressed = mem_read32(ctx, pad + 0x94);
         if (!credits_skip) mem_write32(ctx, pad + 0x94, pressed & ~(PAD_A | PAD_B | PAD_START | PAD_TOUCH));
         else if (ask & ASK_CREDITS_SKIP) mem_write32(ctx, pad + 0x94, pressed | PAD_A);
     }
     TAIL_CALL(RECOMP_ORIGINAL(0x004BFC1C));
+}
+
+/* into the save states and back, see remember in aim.c */
+void zakuro_state_memory(const char *name, void *at, size_t size);
+void zakuro_state_time(const char *name, uint64_t *at, uint64_t (*now)(void));
+#define REMEMBER(what) zakuro_state_memory("results." #what, &what, sizeof what)
+#define REMEMBER_TIME(what) zakuro_state_time("results." #what, &what, now_ms)
+void results_remember(void) {
+    REMEMBER(sub); REMEMBER(ours); REMEMBER(answered); REMEMBER(sent); REMEMBER(sounds); REMEMBER(got); REMEMBER(coins);
+    REMEMBER(special); REMEMBER(gains_back); REMEMBER(results_count); REMEMBER(shown); REMEMBER(medals_ours);
+    REMEMBER(medals_play); REMEMBER(medal_idle); REMEMBER(medal); REMEMBER(credits_idle); REMEMBER(fade_black);
+    REMEMBER(credits_skip); REMEMBER(other_was); REMEMBER_TIME(credits_since);
 }

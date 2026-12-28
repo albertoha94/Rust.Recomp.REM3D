@@ -165,18 +165,18 @@ static void hub_notice_frame(Context *ctx);
 static void person_game_frame(Context *ctx);
 static uint32_t title_unit;                 /* uTitleMerce, the last one drawn */
 static int title_idle = 99, option_idle_for = 99; /* game frames since it drew, and the options */
+static int black_shown, black_from, black_gone; /* the black set; what was left of it when the unit went, frames since */
 void continue_frame(Context *ctx) {
     if (title_idle < 99) title_idle++;
     if (option_idle_for < 99) option_idle_for++;
     hub_notice_frame(ctx);
     person_game_frame(ctx);
-    static int shown, gone_from, gone; /* the black set; what was left of it when the unit went, frames since */
     int black = 0;
     if (continue_drawn) {
         if (!continue_up) continue_up = 1, continue_age = continue_answered = continue_after = 0;
         continue_drawn = continue_idle = 0;
     } else if (continue_up && ++continue_idle >= CONTINUE_GONE) {
-        continue_up = 0, gone_from = shown, gone = 0;
+        continue_up = 0, black_from = black_shown, black_gone = 0;
     }
     if (continue_up) {
         int t = continue_age++;
@@ -192,12 +192,12 @@ void continue_frame(Context *ctx) {
         else if (t >= CONTINUE_LIGHTS) black = 255 - (t - CONTINUE_LIGHTS) * 255 / CONTINUE_FADE;
         else if (t >= CONTINUE_BLACK) black = 255;
         else if (t >= CONTINUE_DARKENS) black = (t - CONTINUE_DARKENS) * 255 / (CONTINUE_BLACK - CONTINUE_DARKENS);
-    } else if (gone_from) {
-        black = ++gone < CONTINUE_FADE ? gone_from * (CONTINUE_FADE - gone) / CONTINUE_FADE : 0;
-        if (!black) gone_from = 0;
+    } else if (black_from) {
+        black = ++black_gone < CONTINUE_FADE ? black_from * (CONTINUE_FADE - black_gone) / CONTINUE_FADE : 0;
+        if (!black) black_from = 0;
     }
-    if (black != shown) zakuro_frontend_set(SLOT_BLACK, (uint32_t)black);
-    shown = black;
+    if (black != black_shown) zakuro_frontend_set(SLOT_BLACK, (uint32_t)black);
+    black_shown = black;
 }
 
 static int mission_menu(uint32_t vtable) {
@@ -564,6 +564,7 @@ static void title_mouse(Context *ctx, uint32_t unit) {
  * update run again before sPad's next update */
 static int quit_state(uint8_t state) { return state >= 10 && state <= 13; }
 static uint8_t quit_last_state;
+static uint32_t quit_asks;
 
 static void title_quit(Context *ctx, uint32_t unit) {
     uint8_t state = mem_read8(ctx, unit + 0x17C);
@@ -576,8 +577,7 @@ static void title_quit(Context *ctx, uint32_t unit) {
     uint32_t pressed = mem_read32(ctx, pad + 0x94);
     if (!(pressed & PAD_B)) return;
     mem_write32(ctx, pad + 0x94, pressed & ~PAD_B);
-    static uint32_t asks;
-    zakuro_frontend_set(SLOT_QUIT_ASK, ++asks);
+    zakuro_frontend_set(SLOT_QUIT_ASK, ++quit_asks);
 }
 
 /* the launcher's dialog is open: the title sees no presses */
@@ -705,19 +705,19 @@ uint32_t help_sound(Context *ctx, uint32_t at) {
 #define TITLE_FADES_IN 0x10u /* title +0x194 */
 #define TITLE_LIST 19        /* title +0x17C: the list takes presses */
 #define TITLE_OPTIONS 1      /* title +0x184: the box on OPTIONS */
+static int options_wait;
 static void title_options_wait(Context *ctx, uint32_t unit) {
-    static int waits;
     uint32_t pad = mem_read32(ctx, PAD_PTR);
     if (!pad || mem_read8(ctx, unit + 0x17C) != TITLE_LIST || mem_read32(ctx, unit + 0x184) != TITLE_OPTIONS) {
-        waits = 0;
+        options_wait = 0;
         return;
     }
     uint32_t pressed = mem_read32(ctx, pad + 0x94);
     if (mem_read32(ctx, unit + 0x194) & TITLE_FADES_IN) {
-        if (pressed & PAD_A) waits = 1;
+        if (pressed & PAD_A) options_wait = 1;
         mem_write32(ctx, pad + 0x94, pressed & ~PAD_A);
-    } else if (waits) {
-        waits = 0;
+    } else if (options_wait) {
+        options_wait = 0;
         mem_write32(ctx, pad + 0x94, pressed | PAD_A);
     }
 }
@@ -1831,16 +1831,16 @@ static void person_collect(Context *ctx, uint32_t pad, uint32_t repeat, uint32_t
 /* at a game frame's start: ours shows 0.25 s after the hub's press, the game's screen comes 0.8 s
  * after it; what's pressed till then waits for it too. The pad still has the last frame's presses;
  * the same ones twice are a frame w/o a new reading */
+static uint32_t person_was[2];
 static void person_game_frame(Context *ctx) {
-    static uint32_t last[2];
     person_answering = 0;
     uint32_t pad = sub_opens ? mem_read32(ctx, PAD_PTR) : 0;
     uint32_t now[2] = {pad ? mem_read32(ctx, pad + 0x8C) & 0xF0000000u : 0 /* the hub has its own way with +0xA0 */, pad ? mem_read32(ctx, pad + 0x94) : 0};
     if (pad) {
-        person_collect(ctx, pad, now[0] & ~last[0], now[1] & ~last[1]);
+        person_collect(ctx, pad, now[0] & ~person_was[0], now[1] & ~person_was[1]);
         zakuro_menu_input_mark(sub_opens == 7 ? MEDAL_KEYS : PERSON_KEYS);
     }
-    last[0] = now[0], last[1] = now[1];
+    person_was[0] = now[0], person_was[1] = now[1];
 }
 
 /* before the screen's update: the pad's presses and the launcher's requests wait till it takes
@@ -1905,30 +1905,30 @@ static uint32_t person_input(Context *ctx, uint32_t sub) {
 }
 
 /* before uGUI_CutIn's update, w/ its question up: B is No, and the launcher's answers */
+static uint32_t answer_press, answer_frames;
 static void person_answer(Context *ctx, uint32_t box, uint32_t pad) {
-    static uint32_t press, frames;
     uint32_t ask = zakuro_frontend_take(SLOT_PERSON_ANSWER), pressed = mem_read32(ctx, pad + 0x94);
     uint32_t anim = mem_read32(ctx, box + 0x188);
     if (!anim || mem_read8(ctx, box + 0x175) != 3 || mem_read8(ctx, box + 0x177) || mem_read32(ctx, anim + 0xC) == 0xC) {
-        press = 0;
+        answer_press = 0;
         return;
     }
     if (ask & 0xFF && mem_read32(ctx, box + 0x17C) != (ask & 0xFF) - 1) mem_write32(ctx, pad + 0xA0, mem_read32(ctx, pad + 0xA0) | PAD_LEFT_REPEAT);
-    if (!press && ask >> 8) press = ask >> 8, frames = 0;
-    else if (!press && pressed & (PAD_A | PAD_B)) press = pressed & PAD_B ? OPT_B : OPT_A, frames = 0;
-    if (!press) return;
-    if (++frames > MOUSE_GIVE_UP) {
-        press = 0, person_answered = 0;
+    if (!answer_press && ask >> 8) answer_press = ask >> 8, answer_frames = 0;
+    else if (!answer_press && pressed & (PAD_A | PAD_B)) answer_press = pressed & PAD_B ? OPT_B : OPT_A, answer_frames = 0;
+    if (!answer_press) return;
+    if (++answer_frames > MOUSE_GIVE_UP) {
+        answer_press = 0, person_answered = 0;
         return;
     }
     /* the one the mouse asked for takes this frame */
-    if (ask & 0xFF && frames == 1) return;
-    if (press == OPT_B) {
+    if (ask & 0xFF && answer_frames == 1) return;
+    if (answer_press == OPT_B) {
         mem_write32(ctx, box + 0x17C, 0);
         mem_write8(ctx, box + 0x180, 3); /* its sound, back */
     }
     person_answered = mem_read32(ctx, box + 0x17C) == 1 ? 2 : 1;
-    person_answering = 1, person_pressed = frames == 1 ? 0 : pressed;
+    person_answering = 1, person_pressed = answer_frames == 1 ? 0 : pressed;
     mem_write32(ctx, pad + 0xA0, mem_read32(ctx, pad + 0xA0) & 0x0FFFFFFFu);
     mem_write32(ctx, pad + 0x94, (pressed & ~PAD_B) | PAD_A);
 }
@@ -2038,6 +2038,7 @@ RECOMP_OVERRIDE(0x004BAE38) { /* uGUI_CutIn: a message with one button (box, mes
 #define SCREEN_IDLE 3 /* game frames: it still draws */
 #define TITLE_ASKS 0x10 /* the title's state while NEW GAME's question is up */
 int rem3d_own_menus(void) { return own_menus_on(); }
+uint64_t rem3d_now_ms(void) { return now_ms(); }
 void rem3d_hub_data(Context *ctx) { hub_data(ctx); }
 uint32_t rem3d_title_asks(Context *ctx) {
     return title_idle < SCREEN_IDLE && mem_read8(ctx, title_unit + 0x17C) == TITLE_ASKS ? mem_read32(ctx, CUTIN_PTR) : 0;
@@ -2066,8 +2067,9 @@ static void hub_notice_frame(Context *ctx) {
 }
 
 /* what of it shows, each time the top screen updates */
+static uint32_t hub_top; /* the top unit's, the update before */
 static void hub_show(Context *ctx) {
-    static uint32_t last, last_top;
+    static uint32_t last;
     uint32_t main_state = hub_state(ctx, 1);
     if (!main_state) return;
     uint32_t up = mem_read32(ctx, hub_flow + 0x20), before = mem_read32(ctx, hub_flow + 0x24);
@@ -2092,11 +2094,11 @@ static void hub_show(Context *ctx) {
     } else if (up == 5 || up == 6) {
         static const uint8_t opened_by[] = {HUB_CHARACTER, HUB_DUO};
         focus = opened_by[up - 5];
-        if (up == 5 && last_top == 2 && !top && !mem_read8(ctx, top_unit + 0x188)) hub_back_ms = now;
+        if (up == 5 && hub_top == 2 && !top && !mem_read8(ctx, top_unit + 0x188)) hub_back_ms = now;
         if (hub_back_ms && now - hub_back_ms < HUB_WAIT_MS) phase = HUB_OPENING;
         else if (!hub_sub_drawn && now - hub_flow_ms < HUB_WAIT_MS) phase = HUB_LEAVING;
     }
-    last_top = top;
+    hub_top = top;
     if (up == 1 && (phase == HUB_PERSON || phase == HUB_MEDALS) && !sub_opens) sub_opens = phase == HUB_PERSON ? 5 : 7, person_held = 1, person_queued = 0;
     uint32_t value = phase | focus << 8 | (up == 1 && before < 4 ? HUB_FROM_BLACK : 0);
     if (value != last) hub_log(ctx, "shows", value, up);
@@ -2182,6 +2184,19 @@ RECOMP_OVERRIDE(0x004CA6B0) { /* uGUI_MainMenuMain::vf8, its update */
     TAIL_CALL(RECOMP_ORIGINAL(0x004CA6B0));
 }
 
+/* aMerceMain::vf8, its update: the flow is at its +0x1C (+4 not 0 while it runs). A state saved before the overrides'
+ * memory went into them says nothing of the hub it was made in, so it's found here (REMEMBER, aim.c) */
+static int hub_looked; /* 0: nothing said yet whether the hub is up */
+RECOMP_OVERRIDE(0x004E40A8) {
+    uint32_t flow = ctx->r[0] + 0x1C;
+    if (!hub_looked && mem_read32(ctx, flow + 4)) {
+        hub_looked = 1;
+        uint32_t states = mem_read32(ctx, flow + 0x18), first = states ? mem_read32(ctx, states + 4) : 0;
+        if (first && mem_read32(ctx, first) == HUB_STATE_VTABLE && mem_read32(ctx, flow + 0x20) != 2) hub_flow = flow, hub_log(ctx, "found", mem_read32(ctx, flow + 0x20), 0);
+    }
+    TAIL_CALL(RECOMP_ORIGINAL(0x004E40A8));
+}
+
 RECOMP_OVERRIDE(0x004E4994) { /* a flow changes state (the flow, the state) */
     uint32_t states = mem_read32(ctx, ctx->r[0] + 0x18), first = states ? mem_read32(ctx, states + 4) : 0;
     if (first && mem_read32(ctx, first) == HUB_STATE_VTABLE) {
@@ -2192,6 +2207,7 @@ RECOMP_OVERRIDE(0x004E4994) { /* a flow changes state (the flow, the state) */
         memset(&select_ask, 0, sizeof select_ask);
         hub_back_ms = 0;
         hub_flow_ms = now_ms();
+        hub_looked = 1;
         hub_flow = ctx->r[1] == 2 ? 0 : ctx->r[0];
         if (!hub_flow && own_menus_on()) {
             zakuro_frontend_set(SLOT_HUB_STATE, HUB_NONE);
@@ -2224,4 +2240,26 @@ RECOMP_OVERRIDE(0x005AC1D8) {
     }
     if (rem3d_save_sound(ctx) || rem3d_results_sound(ctx)) RETURN_TO(ctx->r[14]);
     TAIL_CALL(RECOMP_ORIGINAL(0x005AC1D8));
+}
+
+/* into the save states and back, see remember in aim.c */
+void zakuro_state_memory(const char *name, void *at, size_t size);
+void zakuro_state_time(const char *name, uint64_t *at, uint64_t (*now)(void));
+#define REMEMBER(what) zakuro_state_memory("menus." #what, &what, sizeof what)
+#define REMEMBER_TIME(what) zakuro_state_time("menus." #what, &what, now_ms)
+void menus_remember(void) {
+    REMEMBER(hub_sub_drawn); REMEMBER_TIME(cockpit_ms); REMEMBER(pause_unit); REMEMBER(pause_idle); REMEMBER(pause_blank);
+    REMEMBER(pause_level); REMEMBER(pause_list); REMEMBER(pause_list_idle); REMEMBER(continue_up); REMEMBER(continue_drawn);
+    REMEMBER(continue_age); REMEMBER(continue_idle); REMEMBER(continue_answered); REMEMBER(continue_after);
+    REMEMBER(title_unit); REMEMBER(title_idle); REMEMBER(option_idle_for); REMEMBER(black_shown); REMEMBER(black_from);
+    REMEMBER(black_gone); REMEMBER(title_frames); REMEMBER(options_seen); REMEMBER(mouse); REMEMBER(quit_last_state);
+    REMEMBER(quit_asks); REMEMBER(sound_call); REMEMBER(options_wait); REMEMBER(recomp_row); REMEMBER(recomp_asks);
+    REMEMBER(recomp_unit); REMEMBER(option_frames); REMEMBER(hub_flow); REMEMBER(option_ask); REMEMBER(hub_left);
+    REMEMBER_TIME(hub_flow_ms); REMEMBER_TIME(hub_back_ms); REMEMBER(hub_picked); REMEMBER(select_cards); REMEMBER(hub_frames);
+    REMEMBER(hub_moves); REMEMBER(person_picked); REMEMBER(select_ask); REMEMBER(cutin_message); REMEMBER(person_screen);
+    REMEMBER(person_next); REMEMBER(person_next_frames); REMEMBER(sub_opens); REMEMBER(person_answered);
+    REMEMBER(person_answering); REMEMBER(person_pressed); REMEMBER(person_left); REMEMBER(person_back); REMEMBER(person_held);
+    REMEMBER(person_focus); REMEMBER(person_new); REMEMBER(person_queue); REMEMBER(person_queued); REMEMBER(person_was);
+    REMEMBER(answer_press); REMEMBER(answer_frames); REMEMBER(medal_left); REMEMBER(notice_level); REMEMBER(hub_top);
+    REMEMBER(hub_looked); REMEMBER(hub_ask);
 }

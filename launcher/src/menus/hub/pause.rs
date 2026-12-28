@@ -21,7 +21,7 @@ use super::{low, Texts, View};
 
 /// overrides/pause.c: what shows, and what the mouse asks for
 const SLOT_PAUSE: usize = 6;
-const SLOT_ASK: usize = 7;
+pub(super) const SLOT_ASK: usize = 7;
 const ASK_PRESS: u32 = 0x100;
 const ASK_ANY: u32 = 0x10000;
 

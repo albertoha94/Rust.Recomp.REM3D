@@ -113,20 +113,21 @@ static int up;
 /* focus_pause.c */
 int rem3d_mission_loads(void) { return up && load_kind == LOAD_MISSION; }
 
+static uint32_t load_count;
+static int load_idle;
 static void load_frame(Context *ctx) {
-    static uint32_t count, last;
-    static int idle;
+    static uint32_t last;
     uint32_t loading = mem_read32(ctx, LOADING_PTR), unit = loading ? mem_read32(ctx, loading + 0x18) : 0;
     if (unit && mem_read32(ctx, unit + 4) & LOADING_DRAWN) {
-        if (!up) count++;
-        up = 1, idle = 0;
-    } else if (up && ++idle >= LOADING_END) up = 0;
+        if (!up) load_count++;
+        up = 1, load_idle = 0;
+    } else if (up && ++load_idle >= LOADING_END) up = 0;
     int own = rem3d_own_menus();
     if (up && own) {
         rem3d_hub_data(ctx);
         rem3d_hud_covered();
     }
-    uint32_t value = up ? (uint32_t)load_kind | (count & 0xFFFFFF) << 8 : 0;
+    uint32_t value = up ? (uint32_t)load_kind | (load_count & 0xFFFFFF) << 8 : 0;
     if (value != last) told("load", value & 0xFF, value >> 8);
     last = value;
     zakuro_frontend_set(SLOT_LOAD, own ? value : 0);
@@ -226,6 +227,7 @@ static int closing(Context *ctx, uint32_t window) {
     return playing == 2 || playing == 0xC;
 }
 
+uint64_t rem3d_now_ms(void); /* menus.c, the clock of rem3d_save_messages */
 static uint64_t notice_since;
 
 /* a failed auto save tries again by itself this long, from its first failure */
@@ -313,4 +315,15 @@ void loading_frame(Context *ctx) {
     frame++;
     load_frame(ctx);
     if (save_value && ++save_idle > SAVE_QUIET) save_shows(0);
+}
+
+/* into the save states and back, see remember in aim.c */
+void zakuro_state_memory(const char *name, void *at, size_t size);
+void zakuro_state_time(const char *name, uint64_t *at, uint64_t (*now)(void));
+#define REMEMBER(what) zakuro_state_memory("loading." #what, &what, sizeof what)
+#define REMEMBER_TIME(what) zakuro_state_time("loading." #what, &what, rem3d_now_ms)
+void loading_remember(void) {
+    REMEMBER(load_kind); REMEMBER(up); REMEMBER(load_count); REMEMBER(load_idle); REMEMBER(save_value); REMEMBER(save_idle);
+    REMEMBER(answer); REMEMBER(quiet_owner); REMEMBER(back_owner); REMEMBER_TIME(notice_since); REMEMBER_TIME(retry_since);
+    REMEMBER(retries);
 }

@@ -23,7 +23,7 @@ const SLOT_OPEN: usize = 35;
 const SLOT_RANKS: usize = 36;
 const SLOT_BEST: usize = 40;
 // and what we ask (select_input): index + 1 | AT_* << 8 | PRESS_* << 16
-const SLOT_ASK: usize = 42;
+pub(super) const SLOT_ASK: usize = 42;
 const AT_LEVEL: u32 = 1;
 const AT_MISSION: u32 = 2;
 /// a mission, from the levels too

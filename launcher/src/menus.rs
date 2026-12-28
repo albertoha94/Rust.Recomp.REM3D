@@ -280,6 +280,25 @@ fn upload(ctx: &egui::Context, name: &str, image: &Image, options: TextureOption
     ctx.load_texture(name, ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.pixels), options)
 }
 
+/// a save state was loaded: the menus start over at the next frame (TitleMenu::start_over)
+static STATE_LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// what the title's menus asked of the game or told it of themselves: void once another moment is loaded, as the options'
+/// and the hub's (their ASKS). A new slot of the launcher's belongs in one, unless it's told again each frame or is a setting
+const ASKS: [usize; 4] = [SLOT_MOUSE_ROW, SLOT_MOUSE_PRESS, SLOT_DIALOG_OPEN, SLOT_DIALOG_SOUND];
+
+/// zakuro's call right after a save state was loaded (Frontend::state_loaded): the slots the game sets are the loaded
+/// moment's by then. The menus' own state is of the moment before, so it goes: whatever shows next is what the game says
+pub fn state_loaded() {
+    for slot in ASKS.into_iter().chain(options::ASKS).chain(hub::ASKS) {
+        zakuro::set_frontend_value(slot, 0);
+    }
+    zakuro::set_help_up(zakuro::Help::Away);
+    zakuro::set_grid_up(false);
+    crate::pad::state_loaded();
+    STATE_LOADED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// the title's menus, drawn while the game shows them
 pub struct TitleMenu {
     options: options::OptionsMenu,
@@ -363,9 +382,29 @@ impl TitleMenu {
         }
     }
 
+    /// a save state was loaded: nothing of what showed before stays, the pictures and the player's device do. The
+    /// counts the game goes on from are the ones now, so only what it shows from here on counts as shown
+    fn start_over(&mut self, now: Instant) {
+        self.options.start_over();
+        self.hub.start_over();
+        self.help = help::HelpScreen::new();
+        self.wheel = wheel::Wheel::start_over(now);
+        self.screens = Screens::default();
+        self.whole = screens::Fade::default();
+        self.shown_mark = zakuro::frontend_value(SLOT_TITLE_SHOWN);
+        self.shown_at = None;
+        self.last = (0, 0);
+        self.dialog = None;
+        self.quit_ask = zakuro::frontend_value(SLOT_QUIT_ASK);
+        self.options_last = None;
+    }
+
     /// draws the menu the game shows now, if it's one of ours, and the ones still fading out
     pub fn paint(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
+        if STATE_LOADED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.start_over(now);
+        }
         // the mouse, followed even while no menu of ours is up, so one sitting still where a menu
         // comes up doesn't count as moving there
         let mouse = self.mouse(ctx);

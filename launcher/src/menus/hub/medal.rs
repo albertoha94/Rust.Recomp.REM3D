@@ -21,8 +21,8 @@ use super::LIGHT;
 const SLOT_STATE: usize = 58;
 const SLOT_WON: [usize; 2] = [59, 60];
 // and what we ask (medal_input): cell + 1 | (page + 1) << 8; page + 1
-const SLOT_ASK: usize = 61;
-const SLOT_PAGE: usize = 62;
+pub(super) const SLOT_ASK: usize = 61;
+pub(super) const SLOT_PAGE: usize = 62;
 
 /// opening and closing
 const GLIDE: Duration = Duration::from_millis(250);

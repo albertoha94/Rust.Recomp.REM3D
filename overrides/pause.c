@@ -108,8 +108,8 @@ static struct {
 static struct {
     int idle, up, age, set, after;
     uint32_t unit, shows, focus, going, takes;
-    uint64_t due, pressed;
 } ends = {.idle = IDLE + 1};
+static uint64_t ends_due, ends_pressed; /* now_ms */
 static struct { uint32_t to, press, shows, frames; } ask;
 
 static uint32_t hud_unit(Context *ctx, uint32_t at, uint32_t vtable) {
@@ -191,11 +191,11 @@ static void words_look(Context *ctx) {
     if (unit_shown(ctx, dead)) ends.shows = SHOWS_DEAD;
 }
 
-static void ends_due(uint64_t now) {
+static void ends_ready(uint64_t now) {
     int ready = ends.shows == SHOWS_DEAD || ends.age >= BLACK;
-    if (!ends.due && ((ends.set && ready) || ends.age >= LATEST)) ends.due = now;
-    uint64_t since = ends.due ? now - ends.due : 0;
-    ends.takes |= ends.set && ((since >= WORDS_IN + GUARD_READ && now - ends.pressed >= GUARD_QUIET) || since >= WORDS_IN + GUARD_LAST);
+    if (!ends_due && ((ends.set && ready) || ends.age >= LATEST)) ends_due = now;
+    uint64_t since = ends_due ? now - ends_due : 0;
+    ends.takes |= ends.set && ((since >= WORDS_IN + GUARD_READ && now - ends_pressed >= GUARD_QUIET) || since >= WORDS_IN + GUARD_LAST);
     if (ends.going) ends.takes = 0;
 }
 
@@ -229,12 +229,12 @@ void rem3d_pause_frame(Context *ctx) {
         if (!ends.up) {
             uint32_t unit = ends.unit;
             memset(&ends, 0, sizeof ends);
-            ends.unit = unit, ends.up = 1, ends.shows = SHOWS_TIME_UP, ends.pressed = now, openings++;
+            ends.unit = unit, ends.up = 1, ends.shows = SHOWS_TIME_UP, ends_due = 0, ends_pressed = now, openings++;
         }
         ends.age++;
         ends_look(ctx);
         words_look(ctx);
-        ends_due(now);
+        ends_ready(now);
         if (ends.going) ends.after++;
         if (ends.after <= MARKED_AFTER) {
             zakuro_menu_input_mark(0);
@@ -243,7 +243,7 @@ void rem3d_pause_frame(Context *ctx) {
         if (!ends.after) rem3d_hub_data(ctx);
         rem3d_hud_covered();
         uint32_t dark = ends.age >= BLACK ? 255 : ends.age > DARKENS ? (uint32_t)(ends.age - DARKENS) * 255 / (BLACK - DARKENS) : 0;
-        value = ends.shows | ends.focus << 4 | (ends.takes ? TAKES : 0) | ends.going << 8 | (ends.due ? DUE : 0) | dark << 12 | openings << 20;
+        value = ends.shows | ends.focus << 4 | (ends.takes ? TAKES : 0) | ends.going << 8 | (ends_due ? DUE : 0) | dark << 12 | openings << 20;
     } else ends.up = 0;
     if (value != last) zakuro_frontend_set(SLOT_PAUSE, value);
     last = value;
@@ -321,7 +321,7 @@ static void continue_input(Context *ctx, uint32_t unit) {
     uint32_t value = zakuro_frontend_take(SLOT_PAUSE_ASK);
     uint32_t yes = mem_read32(ctx, unit + 0x1A8), no = mem_read32(ctx, unit + 0x1AC);
     uint32_t pressed = mem_read32(ctx, pad + 0x94), ways = mem_read32(ctx, pad + 0xA0);
-    if (value & ASK_ANY || pressed & (PAD_A | PAD_B | PAD_START)) ends.pressed = now_ms();
+    if (value & ASK_ANY || pressed & (PAD_A | PAD_B | PAD_START)) ends_pressed = now_ms();
     if (ends.up && !ends.set && yes && no && mem_read32(ctx, no + 0xC) == 1) {
         ends.set = 1;
         button_state(ctx, yes, 1);
@@ -353,4 +353,13 @@ RECOMP_OVERRIDE(0x004AFEB4) { /* uPauseSubMerce::vf8, its update */
 RECOMP_OVERRIDE(0x004AF5EC) { /* uGUI_Continue::vf8, its update */
     continue_input(ctx, ctx->r[0]);
     TAIL_CALL(RECOMP_ORIGINAL(0x004AF5EC));
+}
+
+/* into the save states and back, see remember in aim.c */
+void zakuro_state_memory(const char *name, void *at, size_t size);
+void zakuro_state_time(const char *name, uint64_t *at, uint64_t (*now)(void));
+#define REMEMBER(what) zakuro_state_memory("pause." #what, &what, sizeof what)
+#define REMEMBER_TIME(what) zakuro_state_time("pause." #what, &what, now_ms)
+void pause_remember(void) {
+    REMEMBER(openings); REMEMBER(pause); REMEMBER(ends); REMEMBER_TIME(ends_due); REMEMBER_TIME(ends_pressed); REMEMBER(ask);
 }

@@ -12,4 +12,7 @@ RECOMP_OVERRIDE(0x00123456) {   /* Class::method, see build/symbols.csv */
 }
 ```
 
+A variable that says what the game is at (not a setting, a log or a set-up mark) goes
+into its file's `<file>_remember`, so save states have it: see `remember` in aim.c.
+
 See 3dsrecomp's docs/overrides.md for the calling convention.

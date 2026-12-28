@@ -297,16 +297,15 @@ static uint32_t prompt_getter(Context *ctx, uint32_t self, struct icon_call *cal
     uint32_t back = original(ctx);
     return back == self ? icon_back(ctx, call) : back;
 }
+static struct icon_call icon_calls[2];
 RECOMP_OVERRIDE(0x0049CC10) {
-    static struct icon_call call;
-    return prompt_getter(ctx, 0x0049CC10u, &call, RECOMP_ORIGINAL(0x0049CC10));
+    return prompt_getter(ctx, 0x0049CC10u, &icon_calls[0], RECOMP_ORIGINAL(0x0049CC10));
 }
 RECOMP_OVERRIDE(0x003BDF34) {
-    static struct icon_call call;
-    return prompt_getter(ctx, 0x003BDF34u, &call, RECOMP_ORIGINAL(0x003BDF34));
+    return prompt_getter(ctx, 0x003BDF34u, &icon_calls[1], RECOMP_ORIGINAL(0x003BDF34));
 }
+static uint32_t prompt_was;
 static void prompt_frame(void) {
-    static uint32_t last;
     uint32_t asks = prompt_asks & 0xF000u;
     prompt_asks = 0;
     if (keys_log && action_asked != action_waits) {
@@ -317,13 +316,13 @@ static void prompt_frame(void) {
     action_asked = 0;
     zakuro_frontend_set(SLOT_PAD_PROMPT, asks);
     if (asks) icon_clear_in = 0;
-    else if (last) icon_clear_in = ICON_CLEAR_FRAMES;
+    else if (prompt_was) icon_clear_in = ICON_CLEAR_FRAMES;
     else if (icon_clear_in && !--icon_clear_in) zakuro_frontend_set(SLOT_PROMPT_ICON, 0), icon_param = 0;
-    if (keys_log && asks != last) {
+    if (keys_log && asks != prompt_was) {
         fprintf(keys_log, "%7.2f s prompt waits for %04X\n", now_s() - log_since, asks);
         fflush(keys_log);
     }
-    last = asks;
+    prompt_was = asks;
 }
 
 /* The walk key, see above. The launcher's extra control (launcher/src/main.rs, extras) */
@@ -442,4 +441,12 @@ RECOMP_OVERRIDE(0x006F8934) {
         RETURN_TO(ctx->r[14]);
     }
     TAIL_CALL(RECOMP_ORIGINAL(0x006F8934));
+}
+
+/* into the save states and back, see remember in aim.c */
+void zakuro_state_memory(const char *name, void *at, size_t size);
+#define REMEMBER(what) zakuro_state_memory("keyboard." #what, &what, sizeof what)
+void keyboard_remember(void) {
+    REMEMBER(prompt_asks); REMEMBER(action_asked); REMEMBER(action_waits); REMEMBER(icon_clear_in); REMEMBER(icon_param);
+    REMEMBER(icon_calls); REMEMBER(prompt_was);
 }

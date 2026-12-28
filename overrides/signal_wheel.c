@@ -68,21 +68,29 @@ RECOMP_OVERRIDE(0x005664B8) {
 }
 
 /* once a game frame (aim.c): in play w/ the pad taken, the player acting */
+static uint32_t holds;
+static int x_was, dpad_seen;
 void signal_wheel_frame(Context *ctx, int in_play, unsigned acts) {
-    static uint32_t presses, last = 0xFFFFFFFFu;
-    static int x_was, dpad_seen;
+    static uint32_t last = 0xFFFFFFFFu;
     log_set_up();
     uint32_t pad = mem_read32(ctx, GAMEPAD_PTR);
     uint32_t held = pad ? mem_read32(ctx, pad + 0x8C) : 0, pressed = pad ? mem_read32(ctx, pad + 0x94) : 0;
     int x = (held & PAD_X) != 0;
-    if (x && !x_was) presses = (presses + 1) & 0xFFFFu, dpad_seen = 0;
+    if (x && !x_was) holds = (holds + 1) & 0xFFFFu, dpad_seen = 0;
     if (x && (pressed & PAD_DPAD)) dpad_seen = 1;
     x_was = x;
-    uint32_t value = (in_play && acts ? 1u << 31 : 0) | (uint32_t)x << 30 | (uint32_t)dpad_seen << 29 | (uint32_t)((held & PAD_R) != 0) << 28 | presses;
+    uint32_t value = (in_play && acts ? 1u << 31 : 0) | (uint32_t)x << 30 | (uint32_t)dpad_seen << 29 | (uint32_t)((held & PAD_R) != 0) << 28 | holds;
     zakuro_frontend_set(SLOT_KEY_SIGNAL, value);
     if (wheel_log && value != last) {
-        fprintf(wheel_log, "%7.2f s keys play %u X %d D-pad %d R %u hold %u\n", (double)clock() / CLOCKS_PER_SEC, value >> 31, x, dpad_seen, value >> 28 & 1, presses);
+        fprintf(wheel_log, "%7.2f s keys play %u X %d D-pad %d R %u hold %u\n", (double)clock() / CLOCKS_PER_SEC, value >> 31, x, dpad_seen, value >> 28 & 1, holds);
         fflush(wheel_log);
     }
     last = value;
+}
+
+/* into the save states and back, see remember in aim.c */
+void zakuro_state_memory(const char *name, void *at, size_t size);
+#define REMEMBER(what) zakuro_state_memory("signal_wheel." #what, &what, sizeof what)
+void signal_wheel_remember(void) {
+    REMEMBER(emotion_count); REMEMBER(holds); REMEMBER(x_was); REMEMBER(dpad_seen);
 }

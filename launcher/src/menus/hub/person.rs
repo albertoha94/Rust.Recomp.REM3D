@@ -27,9 +27,9 @@ const SLOT_LEVELS: usize = 51;
 const SLOT_POINTS: usize = 53;
 const SLOT_MESSAGE: usize = 55;
 // and what we ask (person_input): index + 1 | (Page + 1) << 8 | PRESS_* << 16
-const SLOT_ASK: usize = 56;
+pub(super) const SLOT_ASK: usize = 56;
 // person_answer: 1 to No, 2 to Yes | PRESS_A << 8
-const SLOT_ANSWER: usize = 57;
+pub(super) const SLOT_ANSWER: usize = 57;
 const PRESS_PROFILE: u32 = 6;
 const PRESS_WEAPON: u32 = 7;
 const PRESS_SKILL: u32 = 8;

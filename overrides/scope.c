@@ -172,3 +172,12 @@ RECOMP_OVERRIDE(0x004D39A8) {
     ctx->r[0] = type;
     RETURN_TO(ctx->r[14]);
 }
+
+/* into the save states and back, see remember in aim.c */
+void zakuro_state_memory(const char *name, void *at, size_t size);
+void zakuro_state_time(const char *name, uint64_t *at, uint64_t (*now)(void));
+#define REMEMBER(what) zakuro_state_memory("scope." #what, &what, sizeof what)
+#define REMEMBER_TIME(what) zakuro_state_time("scope." #what, &what, now_ms)
+void scope_remember(void) {
+    REMEMBER(up); REMEMBER_TIME(closed_ms); REMEMBER(held); REMEMBER(moving); REMEMBER(target); REMEMBER(left);
+}

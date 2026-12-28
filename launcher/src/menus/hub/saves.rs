@@ -21,7 +21,7 @@ use super::{loading, low, smooth};
 
 /// what shows, 0 none, and our answers (overrides/loading.c, SAVE_*)
 const SLOT_SAVE: usize = 97;
-const SLOT_ASK: usize = 98;
+pub(super) const SLOT_ASK: usize = 98;
 const PRESSED: u32 = 1 << 8;
 
 /// the old words go this long, then the new ones come

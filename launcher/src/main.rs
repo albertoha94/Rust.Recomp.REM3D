@@ -263,6 +263,7 @@ fn main() {
         resolution: outside.resolution,
         volume: outside.volume.map(|volume| volume as f32 / 100.0),
         resolution_update: Some((recomp::RESOLUTION_UPDATE.0.to_owned(), recomp::RESOLUTION_UPDATE.1)),
+        state_loaded: own_menus.then_some(menus::state_loaded as fn()),
     };
 
     // our own menus (M7), drawn from the game's files; without them the game's own stay

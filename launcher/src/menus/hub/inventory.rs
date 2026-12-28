@@ -29,7 +29,7 @@ const SLOT_STATE: usize = 64;
 const SLOT_SLOTS: usize = 65;
 const SLOT_KINDS: usize = 71;
 const SLOT_SKILLS: usize = 77;
-const SLOT_ASK: usize = 78;
+pub(super) const SLOT_ASK: usize = 78;
 const SLOT_ANSWER: usize = 79;
 /// to overrides/keyboard.c: KEYBOARD, the keyboard and mouse used last (R alone reloads then)
 const SLOT_FLAGS: usize = 80;
@@ -332,6 +332,11 @@ impl Inventory {
             prompt_shown: Fade::default(),
             scheme: Scheme::Keyboard,
         }
+    }
+
+    /// a save state was loaded: closed, its mission's prompt over, and the next pick isn't one the game answered before
+    pub(super) fn start_over() -> Inventory {
+        Inventory { starts: Pack::read().starts, serial: zakuro::frontend_value(SLOT_ANSWER) & 0xFF, ..Inventory::new() }
     }
 
     /// up, or on its way out

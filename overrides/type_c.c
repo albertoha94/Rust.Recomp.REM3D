@@ -143,3 +143,12 @@ RECOMP_OVERRIDE(0x006F9C40) {
     if (asks(ctx, USE_HERB)) { ctx->r[0] = 1; RETURN_TO(ctx->r[14]); }
     TAIL_CALL(RECOMP_ORIGINAL(0x006F9C40));
 }
+
+/* into the save states and back, see remember in aim.c */
+void zakuro_state_memory(const char *name, void *at, size_t size);
+void zakuro_state_time(const char *name, uint64_t *at, uint64_t (*now)(void));
+#define REMEMBER(what) zakuro_state_memory("type_c." #what, &what, sizeof what)
+#define REMEMBER_TIME(what) zakuro_state_time("type_c." #what, &what, now_ms)
+void type_c_remember(void) {
+    REMEMBER(pressed); REMEMBER(weapon); REMEMBER_TIME(change_ms);
+}

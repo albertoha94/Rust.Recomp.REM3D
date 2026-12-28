@@ -93,3 +93,10 @@ void rem3d_gui_unit_drawn(Context *ctx, uint32_t unit) {
     lessons_unit(ctx, unit);
     if (mem_read32(ctx, unit) == COCKPIT_SUB_VTABLE) hud_idle = 0;
 }
+
+/* into the save states and back, see remember in aim.c */
+void zakuro_state_memory(const char *name, void *at, size_t size);
+#define REMEMBER(what) zakuro_state_memory("single_screen." #what, &what, sizeof what)
+void single_screen_remember(void) {
+    REMEMBER(hud_idle); REMEMBER(covered_idle); REMEMBER(level);
+}

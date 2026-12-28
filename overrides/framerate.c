@@ -299,3 +299,10 @@ static void step_frame(Context *ctx) {
     gun.lr = 0;
     throw_.lr = 0;
 }
+
+/* into the save states and back, see remember in aim.c */
+void zakuro_state_memory(const char *name, void *at, size_t size);
+#define REMEMBER(what) zakuro_state_memory("framerate." #what, &what, sizeof what)
+void framerate_remember(void) {
+    REMEMBER(spin); REMEMBER(gun); REMEMBER(throw_);
+}

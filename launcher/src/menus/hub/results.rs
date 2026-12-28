@@ -23,7 +23,7 @@ use super::person::{one_line, SOFT};
 use super::{loading, low, medal, saves, smooth, Button, Skill, Texts, View};
 
 /// what we ask for (overrides/results.c, ASK_*)
-const SLOT_ASK: usize = 95;
+pub(super) const SLOT_ASK: usize = 95;
 const ASK_SKIP_SOUND: u32 = 1;
 const ASK_HIGH_SOUND: u32 = 2;
 const ASK_OK: u32 = 4;

@@ -37,6 +37,8 @@ const SLOT_VOLUME: usize = 19;
 // page << 8; and ours: the page is open
 const SLOT_RECOMP: usize = 81;
 const SLOT_RECOMP_OPEN: usize = 82;
+/// what goes to the game, void once a save state is loaded
+pub(super) const ASKS: [usize; 4] = [SLOT_ROW, SLOT_PRESS, SLOT_VOLUME, SLOT_RECOMP_OPEN];
 /// the list's rows: the game's four and RECOMP SETTINGS
 const LIST_ROWS: usize = 5;
 
@@ -604,6 +606,17 @@ impl OptionsMenu {
             recomp_asks: None,
             recomp_model: None,
         }
+    }
+
+    /// a save state was loaded: all of it but the pictures as at the start
+    pub(super) fn start_over(&mut self) {
+        self.shown_mark = zakuro::frontend_value(SLOT_SHOWN);
+        (self.shown_at, self.painted, self.last, self.drag) = (None, None, None, None);
+        (self.dialog, self.details, self.whole, self.question) = Default::default();
+        self.screens = super::Screens::default();
+        self.help = super::Screens::default();
+        (self.recomp, self.recomp_model) = (None, None);
+        self.recomp_asks = Some(zakuro::frontend_value(SLOT_RECOMP) >> 8);
     }
 
     /// one of the game's texts the options use, by its label; another text as it is

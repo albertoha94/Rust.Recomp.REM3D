@@ -57,6 +57,21 @@ const SLOT_NOTICE_CLOSE: usize = 44;
 // and what we ask (hub_input): button + 1; PRESS_* | (button + 1) << 8
 const SLOT_FOCUS: usize = 30;
 const SLOT_PRESS: usize = 31;
+/// what goes to the game from every screen here, void once a save state is loaded
+pub(super) const ASKS: [usize; 12] = [
+    SLOT_FOCUS,
+    SLOT_PRESS,
+    SLOT_NOTICE_CLOSE,
+    select::SLOT_ASK,
+    person::SLOT_ASK,
+    person::SLOT_ANSWER,
+    medal::SLOT_ASK,
+    medal::SLOT_PAGE,
+    inventory::SLOT_ASK,
+    pause::SLOT_ASK,
+    saves::SLOT_ASK,
+    results::SLOT_ASK,
+];
 const PRESS_A: u32 = 1;
 
 /// how long the game may go without updating it before the title being up counts
@@ -386,6 +401,28 @@ impl HubMenu {
             log: std::env::var_os("REM3D_MENU_DUMP").is_some_and(|path| !path.is_empty()),
             logged: None,
         })
+    }
+
+    /// a save state was loaded: every screen as at the start, but for the pictures
+    pub(super) fn start_over(&mut self) {
+        let messages = &self.messages;
+        self.select = Select::new(messages);
+        self.person = Person::new(messages);
+        self.medals = Medals::new(messages);
+        self.inventory = Inventory::start_over();
+        self.loading = Loading::new(messages);
+        self.saves = Saves::new(messages);
+        self.pause = Pause::new(messages);
+        self.results = Results::new(messages);
+        self.notice = Fade::default();
+        self.shown_mark = zakuro::frontend_value(SLOT_SHOWN);
+        self.shown_at = None;
+        self.title_mark = zakuro::frontend_value(super::SLOT_TITLE_SHOWN);
+        self.moves = zakuro::frontend_value(SLOT_MOVES);
+        (self.show, self.view) = (Show::Hidden, None);
+        (self.focus, self.reached_from) = (Button::Start, Button::Start);
+        self.heat = [0.0; 5];
+        self.painted = None;
     }
 
     /// takes what the game hands over and the mouse (at: in the 16:9 canvas' units), and asks

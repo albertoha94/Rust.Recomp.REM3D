@@ -999,6 +999,22 @@ per mock 1; the game's own logic still runs them.
   - A bought set counts for every character (sProgress +0x2C + set).
   - Test: `REM3D_COINS_LOG=<file>`, with `REM3D_TEST_RESULTS`.
 
+- **A save state left our menus as they were (fixed 2026-12-28, zakuro change not a patch yet).** F8 with the hub, CHARACTER
+  SELECT or the inventory open left them over the loaded mission, which ran underneath; a state made in the hub or on the
+  results brought up the game's own screens. Also in 0.4.0.
+  - Cause: what our menus know is kept beside the console (the overrides' variables, the front end's slots, the launcher's
+    screens), and a state had none of it. The hub goes only when its flow changes state (0x4E4994), which a load skips.
+  - Now the overrides name those variables (`REMEMBER`, the notes above `remember` in overrides/aim.c), and zakuro puts them and
+    the slots the game's side set after the console's data in the file, w/ a checksum and a mark at the end. Times go in as
+    ages, since the clock is another after a restart. No pointers of the program: the addresses in there are the game's.
+  - After a load the launcher's menus start over (`menus::state_loaded`), and their requests to the game are dropped (`ASKS`).
+  - **A new variable that says what the game is at goes into its file's `_remember`; a new meaning needs a new name.**
+  - A state from before, or w/ a damaged part, puts them all as at the start. The hub is found again from aMerceMain (its flow
+    at +0x1C, 0x4E40A8). Results in such a state show as the game's own screen; OK goes on to our hub.
+  - 0.4.0 loads a new state as it does its own: it ignores the part at the end.
+  - Tested hidden: each screen -> mission and back, states of 0.4.0 and of the build before, cut and changed files, a start
+    straight from a state. Not tested: the credits, an online or DUO game, a controller, the Mac and the Deck.
+
 ## Releases
 
 - **The Deck's package, made and run on a Steam Deck (2026-12-26, for the next release).** SteamOS 3.9.5, `package-unix.sh` in an Ubuntu 24.04
