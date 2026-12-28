@@ -47,6 +47,7 @@ void zakuro_escape_starts(int starts);
 uint32_t zakuro_frontend_take(uint32_t slot);
 uint32_t zakuro_frontend_get(uint32_t slot);
 int zakuro_save_lost(void);
+uint32_t rem3d_play_coins(Context *ctx); /* play_coins.c */
 
 /* loading.c */
 int rem3d_unit_hidden(Context *ctx, uint32_t unit);
@@ -1493,7 +1494,7 @@ enum {
     SLOT_PERSON_OWNED,      /* a bit each */
     SLOT_PERSON_NEW,
     SLOT_PERSON_LEVELS,     /* 2 words, 2 bits a skill */
-    SLOT_PERSON_POINTS = 53, /* of the skill whose details show, and how many the next level takes */
+    SLOT_PERSON_POINTS = 53, /* of the skill whose details show, and how many the next level takes | the Play Coins << 16 */
     SLOT_PERSON_MESSAGE = 55, /* the message, 0 none | PERSON_ASKS.. | the price << 20 */
     /* the launcher's requests: what to focus, index + 1 | PERSON_AT_* << 8, and a press (OPT_*) << 16 */
     SLOT_PERSON_ASK = 56,
@@ -1719,7 +1720,7 @@ static void person_data(Context *ctx, uint32_t sub) {
     zakuro_frontend_set(SLOT_PERSON_LEVELS, levels[0]);
     zakuro_frontend_set(SLOT_PERSON_LEVELS + 1, levels[1]);
     zakuro_frontend_set(SLOT_PERSON_POINTS, points);
-    zakuro_frontend_set(SLOT_PERSON_POINTS + 1, next);
+    zakuro_frontend_set(SLOT_PERSON_POINTS + 1, next | rem3d_play_coins(ctx) << 16);
     uint32_t message = sub ? person_message(ctx, sub) : 0;
     if (!sub || !mem_read32(ctx, sub + 0x1BC)) person_answered = 0;
     else if (person_answered != 1) message |= PERSON_BUSY;

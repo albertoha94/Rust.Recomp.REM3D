@@ -985,6 +985,20 @@ per mock 1; the game's own logic still runs them.
     counts as held with a bomb in hand.
   - Not in it, from the approved list for later: LOOK AROUND, GRABS, FIELD OF VIEW; key names by the player's own keyboard layout; the 3D's filter.
 
+- Play Coins (2026-12-27, approved mock 29): the console gave them for steps walked, so here the 42 of a new player were all there would
+  ever be. **A cleared mission brings 5**, any mission, any number of times, up to 300. Cleared = the results come up with points: a
+  failed, retried or quit one has no results, and 0 points bring nothing (no rank either).
+  - Paid as the results open (0x4BCA30, `rem3d_play_coins_earned`), before a press can end them. The line comes in with the Skill Points.
+  - The game reads the coins once, at the start (0x4AEF90, into sBioGUI, `*0x8B5CA8 + 0x90`), and compares a price with that number first
+    (0x4AEF24, used by CHARACTER SELECT only). So what's earned goes there too. -2 is "You do not have enough Play Coins.", -1 "Cannot
+    access Play Coins." (messages 0xF5 and 0xF7).
+  - The console's library (0x470EA0, 0x470BA4) can't add coins and doesn't tell of a failed write. `overrides/play_coins.c` takes its place;
+    zakuro reads and writes the file in one go (`zakuro_play_coins`), so it's never open in between. A file that can't be written: no coins,
+    no line, a note on stderr, and the results go on. A set can't be bought then either: "Cannot access Play Coins."
+  - The file is outside the game's states: loading one doesn't take coins back or give them again, the number in memory follows the file.
+  - A bought set counts for every character (sProgress +0x2C + set).
+  - Test: `REM3D_COINS_LOG=<file>`, with `REM3D_TEST_RESULTS`.
+
 ## Releases
 
 - **The Deck's package, made and run on a Steam Deck (2026-12-26, for the next release).** SteamOS 3.9.5, `package-unix.sh` in an Ubuntu 24.04

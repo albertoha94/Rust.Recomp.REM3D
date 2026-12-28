@@ -65,6 +65,7 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | Our own pause menu, with the mission and its stage: RESUME, RESTART, OPTIONS, QUIT and their questions; the mission stays in view, dimmed, and the screen only gets darker on the way out | ✅ Tested |
 | Our own "Continue?": it starts on Yes, and buttons still being hammered don't answer it | ✅ Tested |
 | Our own mission results: score, rank, gains and the skills in use with their progress on one screen; one press shows everything, the next goes on | ✅ Tested |
+| Play Coins are earned by playing: 5 for every mission cleared, any mission, any number of times, up to 300 (a new player has 42). The results say so, the weapon sets show how many you have. A set costs 10, the special one 15, and is then there for every character | ⚠️ Only in automated runs |
 | The instructor's lessons name your keys or your controller's buttons instead of the 3DS's | ✅ Tested in TYPE A; ⚠️ TYPE B, C and D only in automated runs |
 | A medal won in a mission shows its name under the score | ✅ Tested |
 | "F1 Help" and "Tab Inventory" shown for 8 s when a mission starts (keyboard and mouse) | ✅ Tested |
@@ -340,6 +341,7 @@ nothing elsewhere. Tab also goes from the help screen to the inventory in a miss
 | `REM3D_FOCUS_PAUSE=0` | a mission doesn't pause when the window loses focus |
 | `REM3D_DITHER=1` | the 3DS's dot pattern over the picture, and its 16-bit colours; `REM3D_DITHER = true` under `[frontend]` in `settings.toml` keeps it on |
 | `REM3D_WEAPON_LOG=<file>` | logs the weapon in hand, the wheel and TYPE C's own controls, and the scope's zoom |
+| `REM3D_COINS_LOG=<file>` | logs every change of the Play Coins |
 | `REM3D_WHEEL_LOG=<file>` | logs the signal wheel: the gestures the game starts, and (`<file>.launcher.log`) when the wheel shows and goes |
 | `REM3D_OWN_MENUS=0` | the game's own menus instead of ours |
 | `REM3D_TEXTURES=<folder>` | where the setup's `textures.version` and `textures` are (default `build`, or `game` beside `rem3d.exe`) |

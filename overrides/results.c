@@ -64,6 +64,9 @@ void rem3d_hub_data(Context *ctx);
 uint32_t rem3d_unit_sound(Context *ctx, uint32_t at, uint32_t unit, uint32_t id);
 int help_sound_back(Context *ctx, uint32_t at);
 void rem3d_hud_covered(void); /* single_screen.c */
+/* play_coins.c */
+uint32_t rem3d_play_coins(Context *ctx);
+uint32_t rem3d_play_coins_earned(Context *ctx, uint32_t score);
 
 enum {
     SLOT_ASK = 95,     /* the launcher's: ASK_* */
@@ -71,7 +74,8 @@ enum {
     SLOT_NUMBERS = 100,/* kills, combo, score, skill points */
     SLOT_BEFORE = 104, /* the skills in use: number (31 none) | level << 5 | it goes up << 7 | points << 8 */
     SLOT_AFTER = 107,  /* points | what the next level needs << 16, 0 at the last */
-    SLOT_NEEDED = 110, /* what the next level needed before: 16 bits each, two words */
+    SLOT_NEEDED = 110, /* what the next level needed before: 16 bits each, two words; in the last's upper half
+                        * the Play Coins the mission brought << 25 (0 none) and how many there are then << 16 */
     SLOT_OTHER = 112,  /* the medal told now | the credits can be skipped << 8 | the medal is a mission's in play << 9 | how black the game's fade is << 16 */
     SLOT_GAINS = 113,  /* a byte each: number | GAIN_* << 6 */
     SLOTS_GAINS = 15,
@@ -109,6 +113,7 @@ static int ours = -1; /* these results: 1 ours, 0 the game's, -1 not looked at y
 static int answered, sent; /* OK asked, given to the game */
 static uint32_t sounds;    /* ASK_*_SOUND waiting */
 static struct { uint32_t seen, number[4], skill[3], level[3], points[3]; } got;
+static uint32_t coins;     /* the Play Coins these results brought */
 enum { GOT_KILLS, GOT_COMBO, GOT_SCORE, GOT_POINTS, GOT_SKILLS };
 
 static int special;       /* the credits' way: SPECIAL_* */
@@ -241,6 +246,8 @@ RECOMP_OVERRIDE(0x004D23B8) { /* a text from a format and a number (unit, text, 
 
 RECOMP_OVERRIDE(0x004BCA30) { /* uGUI_ResultSub is set up */
     sub = ctx->r[0];
+    /* once for each results: only a mission that was cleared has them, and points */
+    coins = rem3d_play_coins_earned(ctx, got.number[GOT_SCORE]);
     TAIL_CALL(RECOMP_ORIGINAL(0x004BCA30));
 }
 
@@ -307,7 +314,7 @@ static const char *hand_over(Context *ctx, uint32_t main) {
         zakuro_frontend_set(SLOT_AFTER + i, (now & 0xFFFF) | need << 16);
     }
     zakuro_frontend_set(SLOT_NEEDED, before[0] | before[1] << 16);
-    zakuro_frontend_set(SLOT_NEEDED + 1, before[2]);
+    zakuro_frontend_set(SLOT_NEEDED + 1, before[2] | (coins ? coins << 25 | rem3d_play_coins(ctx) << 16 : 0));
     for (uint32_t i = 0; i < 4; i++) zakuro_frontend_set(SLOT_NUMBERS + i, got.number[i]);
     for (uint32_t i = 0; i < SLOTS_GAINS; i++) zakuro_frontend_set(SLOT_GAINS + i, words[i]);
     rem3d_hub_data(ctx);

@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Sun, 27 Dec 2026 22:48:02 -0600
+Subject: [PATCH 39/39] Front end: the console's Play Coins, read and changed by a
+ game's own C code
+
+- zakuro_play_coins for a recompiled game's own C patches: how many the
+  console's coin file holds, and more or fewer of them in one go, 300 at most
+- The file is replaced whole. One that can't be read or written, or that
+  holds too few, stays as it was, and the game is told which
+- Tests: 0 and 300 as the ends, a broken or missing file, a locked one
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/zakuro-core/src/services/fs.rs | 103 ++++++++++++++++++++++++--
+ crates/zakuro/src/lib.rs              |  18 +++++
+ 2 files changed, 116 insertions(+), 5 deletions(-)
+
+diff --git a/crates/zakuro-core/src/services/fs.rs b/crates/zakuro-core/src/services/fs.rs
+index ee04c63..54f43a5 100644
+--- a/crates/zakuro-core/src/services/fs.rs
++++ b/crates/zakuro-core/src/services/fs.rs
+@@ -439,18 +439,73 @@ fn open_host_archive(system: &System, archive_id: u32, path: &[u8]) -> Result<Ho
+ /// the shared extra data w/ the play coins, every console has it and titles open it w/o ever creating it
+ const PLAY_COINS: u32 = 0xF000_000B;
+ 
+-/// makes the play coins' extra data like a console that never walked anywhere has it (couch potato), a magic,
+-/// 42 coins, no steps and the date they were last counted
++/// makes the play coins' extra data like a console that never walked anywhere has it (couch potato)
+ fn make_play_coins(archive: &HostArchive) -> Result<(), ResultCode> {
+     archive.format(FormatInfo::default())?;
++    let file = archive.resolve(PLAY_COINS_FILE)?;
++    std::fs::write(file, new_play_coins()).map_err(|_| errors::FS_NOT_FORMATTED)
++}
++
++const PLAY_COINS_FILE: &str = "gamecoin.dat";
++const PLAY_COINS_MAGIC: u32 = 0x4F00;
++const PLAY_COINS_MOST: u16 = 300;
++
++/// a magic, 42 coins, no steps and the date they were last counted
++fn new_play_coins() -> Vec<u8> {
+     let mut coins = Vec::with_capacity(20);
+-    coins.extend_from_slice(&0x4F00u32.to_le_bytes());
++    coins.extend_from_slice(&PLAY_COINS_MAGIC.to_le_bytes());
+     coins.extend_from_slice(&42u16.to_le_bytes());
+     coins.extend_from_slice(&[0; 10]);
+     coins.extend_from_slice(&2014u16.to_le_bytes());
+     coins.extend_from_slice(&[12, 29]);
+-    let file = archive.resolve("gamecoin.dat")?;
+-    std::fs::write(file, coins).map_err(|_| errors::FS_NOT_FORMATTED)
++    coins
++}
++
++/// why the play coins stay as they are
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum PlayCoinsError {
++    /// fewer than asked for
++    TooFew,
++    /// their file can't be read or written, it's in the log
++    File,
++}
++
++/// the play coins under a data folder's "user", `change` of them more or fewer first: how many there are then, 300 at
++/// most. The file is replaced whole, so one that can't be written stays as it was
++pub fn play_coins(user_dir: &Path, change: i32) -> Result<u16, PlayCoinsError> {
++    let archive = HostArchive::ext_data(user_dir, PLAY_COINS as u64, true);
++    let failed = |what: &str, error: &dyn std::fmt::Display| {
++        log::warn!("fs: the play coins can't be {what}: {error}");
++        PlayCoinsError::File
++    };
++    if !archive.exists() {
++        make_play_coins(&archive).map_err(|code| failed("made", &format!("{:#010X}", code.0)))?;
++    }
++    let file = archive.resolve(PLAY_COINS_FILE).map_err(|_| PlayCoinsError::File)?;
++    let mut data = match std::fs::read(&file) {
++        Ok(data) => data,
++        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
++        Err(error) => return Err(failed("read", &error)),
++    };
++    // gone or not one, a console makes a new one too
++    if data.len() < 20 || data[..4] != PLAY_COINS_MAGIC.to_le_bytes() {
++        data = new_play_coins();
++    }
++    let has = u16::from_le_bytes([data[4], data[5]]).min(PLAY_COINS_MOST);
++    let coins = has as i32 + change;
++    if coins < 0 {
++        return Err(PlayCoinsError::TooFew);
++    }
++    let coins = coins.min(PLAY_COINS_MOST as i32) as u16;
++    if coins != has {
++        data[4..6].copy_from_slice(&coins.to_le_bytes());
++        let written = SaveFile::begin(&file).and_then(|mut new| {
++            new.write_at(0, &data)?;
++            new.finish()
++        });
++        written.map_err(|error| failed("written", &error))?;
++    }
++    Ok(coins)
+ }
+ 
+ /// the writable archive an archive handle refers to
+@@ -1364,6 +1419,44 @@ mod tests {
+         (FsState { user_dir, ..FsState::default() }, archive, path)
+     }
+ 
++    #[test]
++    fn play_coins_go_up_to_300_and_never_below_0() {
++        let user_dir = std::env::temp_dir().join(format!("zakuro-fs-coins-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&user_dir);
++        let coins = |change| play_coins(&user_dir, change);
++        assert_eq!(coins(0), Ok(42), "a new console's");
++        assert_eq!((coins(5), coins(0)), (Ok(47), Ok(47)));
++        assert_eq!((coins(-10), coins(-38), coins(-37)), (Ok(37), Err(PlayCoinsError::TooFew), Ok(0)));
++        assert_eq!((coins(298), coins(5), coins(5)), (Ok(298), Ok(300), Ok(300)));
++        let file = HostArchive::ext_data(&user_dir, PLAY_COINS as u64, true).resolve(PLAY_COINS_FILE).unwrap();
++        let data = std::fs::read(&file).unwrap();
++        assert_eq!((data.len(), &data[..6], &data[16..]), (20, &[0, 0x4F, 0, 0, 0x2C, 1][..], &[0xDE, 7, 12, 29][..]), "the rest stays");
++        // a file the title takes for broken is a new one
++        std::fs::write(&file, b"no").unwrap();
++        assert_eq!(coins(5), Ok(47));
++        std::fs::remove_file(&file).unwrap();
++        assert_eq!(coins(0), Ok(42));
++        let _ = std::fs::remove_dir_all(&user_dir);
++    }
++
++    #[test]
++    fn play_coins_that_cant_be_written_stay() {
++        let user_dir = std::env::temp_dir().join(format!("zakuro-fs-coins-locked-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&user_dir);
++        assert_eq!(play_coins(&user_dir, 5), Ok(47));
++        let file = HostArchive::ext_data(&user_dir, PLAY_COINS as u64, true).resolve(PLAY_COINS_FILE).unwrap();
++        let lock = |on: bool| {
++            let mut permissions = std::fs::metadata(&file).unwrap().permissions();
++            permissions.set_readonly(on);
++            std::fs::set_permissions(&file, permissions).unwrap();
++        };
++        lock(true);
++        assert_eq!((play_coins(&user_dir, 5), play_coins(&user_dir, 0)), (Err(PlayCoinsError::File), Ok(47)));
++        lock(false);
++        assert_eq!(play_coins(&user_dir, 5), Ok(52));
++        let _ = std::fs::remove_dir_all(&user_dir);
++    }
++
+     fn open(fs: &mut FsState, path: &Path) -> u32 {
+         fs.add_file(OpenFile { path: "/save.dat".into(), backing: FileBacking::Host(path.to_owned()) })
+     }
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 9928193..f0980fd 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -323,6 +323,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         report::to_file(dir);
+         bring_saves(dir);
+     }
++    let _ = PLAY_COINS_IN.set(data_dir.as_ref().map_or_else(|| PathBuf::from("user"), |dir| dir.join("user")));
+ 
+     set_console_keys(&settings.keys, &settings.pad);
+     let (kind, background, tests) = frontend().map_or((None, false, &[][..]), |frontend| (frontend.pad_kind, frontend.background, &frontend.test_pads[..]));
+@@ -3870,6 +3871,23 @@ pub extern "C" fn zakuro_save_lost() -> i32 {
+     zakuro_core::services::fs::save_lost() as i32
+ }
+ 
++/// the folder the running game's play coins are in
++static PLAY_COINS_IN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
++
++/// for a recompiled game's own C patches: the console's play coins, `change` more of them (up to 300) or fewer
++/// first; how many there are then, -1 when their file can't be read or written, -2 when there are too few. After
++/// both they're as many as before
++#[no_mangle]
++pub extern "C" fn zakuro_play_coins(change: i32) -> i32 {
++    use zakuro_core::services::fs::{play_coins, PlayCoinsError};
++    let Some(dir) = PLAY_COINS_IN.get() else { return -1 };
++    match play_coins(dir, change) {
++        Ok(coins) => coins as i32,
++        Err(PlayCoinsError::File) => -1,
++        Err(PlayCoinsError::TooFew) => -2,
++    }
++}
++
+ /// for a recompiled game's own C patches: the pieces belong on screen this frame; they go away a
+ /// few frames after the game stops calling this
+ #[no_mangle]
+-- 
+2.35.1.windows.2
+

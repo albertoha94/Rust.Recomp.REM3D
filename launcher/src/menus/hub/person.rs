@@ -42,6 +42,9 @@ const IN_USE: [u8; 3] = [230, 190, 60];
 pub(super) const SOFT: [u8; 3] = [224, 200, 172];
 /// "Use Play Coins?"
 const ASK_COINS: u32 = 0xF4;
+/// "You do not have enough Play Coins."
+const NO_COINS: u32 = 0xF5;
+const CANT_ACCESS: u32 = 0xF7;
 /// each set's weapons, as the game's own screen names them: their weapon_ messages
 pub(super) const SETS: [[Option<u8>; 3]; 9] = [
     [Some(0), Some(18), Some(23)],
@@ -105,6 +108,8 @@ pub(super) struct View {
     levels: [u32; 2],
     /// the details' points, and how many the next level takes
     points: [u32; 2],
+    /// Play Coins
+    coins: u32,
     message: Option<Message>,
     /// a message is up or coming
     busy: bool,
@@ -142,7 +147,8 @@ impl View {
             owned,
             new_skills: new,
             levels,
-            points,
+            points: [points[0], points[1] & 0xFFFF],
+            coins: points[1] >> 16,
             message: (number != 0).then_some(Message {
                 number,
                 yes: (message >> 16 & 1 != 0).then_some(message >> 17 & 1 != 0),
@@ -276,6 +282,7 @@ impl Texts {
                 let price = if message.coins == 15 { "game_coin_02" } else { "game_coin_01" };
                 vec![self.one(price), self.one("game_coin_04")]
             }
+            NO_COINS => vec![self.one("game_coin_05"), super::coin::HOW.to_owned()],
             number @ 0xF1..=0xF7 => vec![self.one(&format!("game_coin_{:02}", number - 0xF0))],
             number @ SAVES_FIRST..=SAVES_LAST => super::saves::words(&self.messages, number),
             _ => vec![self.one("level_warning")],
@@ -721,7 +728,7 @@ impl Person {
         }
         let bar = match view.message {
             Some(Message { yes: Some(_), .. }) => Bar::List,
-            Some(Message { waits: false, number: SAVES_FIRST..=SAVES_LAST, .. }) => Bar::Ok,
+            Some(Message { waits: false, number: NO_COINS | CANT_ACCESS | SAVES_FIRST..=SAVES_LAST, .. }) => Bar::Ok,
             Some(Message { waits: false, .. }) => Bar::Back,
             _ if view.busy => Bar::None,
             _ if view.profile => Bar::Profile,
@@ -956,6 +963,7 @@ impl Person {
             }
         }
         canvas.say(&textures.opt, &self.texts.weapon, 730.0, 180.0, 3.0, rgba(ACCENT_HI, 1.0));
+        super::coin::counter(canvas, textures, view.coins, [730.0, 239.0]);
         let [y, h] = places.set_panel();
         panel(canvas, &places.layout.beside_line(y, h, 26.0));
         let row = |i: usize| y + 16.0 + places.low(0.2) + i as f32 * (124.0 + places.low(0.1));

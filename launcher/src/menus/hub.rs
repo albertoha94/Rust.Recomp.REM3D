@@ -18,6 +18,7 @@ use super::screens::Fade;
 use super::{rgba, Canvas, Mouse, Textures, BLACK};
 
 mod art;
+mod coin;
 mod draw;
 mod inventory;
 mod loading;

@@ -16,6 +16,7 @@ use zakuro::Scheme;
 use super::super::screens::Fade;
 use super::super::{circle_keys, keys, rgba, size, Canvas, FontTex, Mouse, Prompt, Textures, ACCENT, ACCENT_HI, BLACK, MOUSE_WHEEL, WHITE};
 use super::art::{self, Art, Pictures, Ranks};
+use super::coin::{Earned, Strip};
 use super::draw::{cut_by, Layout, Point, Scene, GAP};
 use super::inventory::on_picture;
 use super::person::{one_line, SOFT};
@@ -154,12 +155,14 @@ struct Data {
     numbers: [u32; 4],
     skills: [Option<Progress>; 3],
     gains: Vec<Gain>,
+    /// Play Coins
+    earned: Option<Earned>,
 }
 
 impl Data {
     fn read(state: u32) -> Data {
         let slot = zakuro::frontend_value;
-        let needed = [slot(SLOT_NEEDED) & 0xFFFF, slot(SLOT_NEEDED) >> 16, slot(SLOT_NEEDED + 1)];
+        let needed = [slot(SLOT_NEEDED) & 0xFFFF, slot(SLOT_NEEDED) >> 16, slot(SLOT_NEEDED + 1) & 0xFFFF];
         let gains: Vec<u8> = (0..SLOTS_GAINS).flat_map(|i| slot(SLOT_GAINS + i).to_le_bytes()).collect();
         Data {
             view: View::read(),
@@ -168,6 +171,7 @@ impl Data {
             numbers: [0, 1, 2, 3].map(|i| slot(SLOT_NUMBERS + i)),
             skills: [0, 1, 2].map(|i| Progress::unpack(slot(SLOT_BEFORE + i), slot(SLOT_AFTER + i), needed[i])),
             gains: gains.into_iter().take((state >> 8 & 0xFF) as usize).map(Gain::unpack).collect(),
+            earned: Earned::unpack(slot(SLOT_NEEDED + 1)),
         }
     }
 }
@@ -552,6 +556,11 @@ impl Shown {
         let places = Places::new(&layout, skills);
         self.numbers(canvas, &places, textures, pictures, labels, t);
         self.rank(canvas, &places, textures, pictures, labels, t);
+        // it comes w/ the Skill Points
+        let come = out((t - ROWS[3][0] + 0.15) / 0.3);
+        if let (Some(earned), true) = (self.data.earned, come > 0.0) {
+            places.coins().paint(&canvas.moved((come - 1.0) * 60.0).faded(come), textures, earned);
+        }
         if skills {
             self.progress(canvas, &places, textures, pictures, t);
         }
@@ -834,6 +843,14 @@ impl Places {
         [(from + to) / 2.0 + 6.0, y, h + self.layout.y * 0.1]
     }
 
+    /// what the mission brought in Play Coins, beside the Skill Points: under the rank's foot, over the skills
+    fn coins(&self) -> Strip {
+        let [y, h] = self.rows[3];
+        let (y, h, scale) = if self.beside { (y + 35.0, 68.0, 1.75) } else { (y + h / 2.0 - 48.0, 96.0, 2.3) };
+        let (left, right) = (|y: f32| self.edge(y) + 24.0, |y: f32| self.layout.line(y) - 20.0);
+        Strip { corners: [[left(y), y], [right(y), y], [right(y + h), y + h], [left(y + h), y + h]], scale }
+    }
+
     /// the skills' panel: its top and height
     fn skills(&self) -> [f32; 2] {
         let y = self.bottom() + 24.0;
@@ -1114,6 +1131,14 @@ mod tests {
                     assert!(x - half > places.edge(y) && x + half < layout.line(y), "{w}x{h}: the rank");
                     assert!(y - high / 2.0 - 68.0 > 218.0, "{w}x{h}: the rank's word over the mission");
                 }
+            }
+            for beside in [false, true] {
+                let places = Places::new(&layout, beside);
+                let strip = places.coins().corners;
+                let [_, middle, high] = places.rank(1);
+                assert!(strip[0][1] > middle + high / 2.0, "{w}x{h}: the coins over the rank");
+                assert!(strip[2][1] < if beside { places.skills()[0] - 6.0 } else { layout.h - 90.0 }, "{w}x{h}: the coins over the skills");
+                assert!(strip[3][0] > places.edge(strip[3][1]) + 10.0 && strip[1][0] < layout.line(strip[1][1]), "{w}x{h}: the coins' sides");
             }
             let [y, high] = Places::new(&layout, true).skills();
             assert!((high - 20.0) / 3.0 > 70.0 && y + high < layout.h - 66.0, "{w}x{h}: {high}");

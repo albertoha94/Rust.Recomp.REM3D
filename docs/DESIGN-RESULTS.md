@@ -54,6 +54,8 @@ Mock: `screenshots/mock/m7/22_results.html`. Code: `overrides/results.c` (what t
 - **After OK** the results' window is still there under the save's messages: from then on it leaves the pad alone. It once took A away from
   "Overwrite save data?" (AUTO SAVE off) and from "Failed to save game.".
 - **16:10** has the missions' dark bands above and below: the game's picture is only 16:9 or 21:9 here. The mock fills them.
+- **Play Coins** (2026-12-27, mock 29): the 5 a cleared mission brings and the total, beside the Skill Points and coming in with them. No step,
+  press or sound of its own. Not there with 0 points, at 300 coins, or when they couldn't be written.
 - **For tests:** `REM3D_TEST_RESULTS` (see `test_set_up` in `results.c`).
 
 ## What the game does today
