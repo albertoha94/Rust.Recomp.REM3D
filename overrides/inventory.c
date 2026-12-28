@@ -128,6 +128,12 @@ int rem3d_player_acts(Context *ctx) {
     return state < 4 && kind_of(ctx, object) == PROXIMITY_BOMB && mem_read8(ctx, player + 0xCC0) == 1 && mem_read8(ctx, ACTS_BY_STATE + state) != 0;
 }
 
+/* whether a proximity bomb is in the player's hand */
+int rem3d_bomb_in_hand(Context *ctx) {
+    uint32_t pack = pack_of(ctx), hand = pack ? mem_read32(ctx, pack + 0x2C) : 9, object = hand < 9 ? in_slot(ctx, pack, hand) : 0;
+    return object && kind_of(ctx, object) == PROXIMITY_BOMB;
+}
+
 static void answer(uint32_t outcome) {
     zakuro_frontend_set(SLOT_INV_ANSWER, pick_serial | outcome << 8);
     if (outcome == INV_REFUSED) zakuro_frontend_set(SLOT_DIALOG_SOUND, zakuro_frontend_get(SLOT_DIALOG_SOUND) | INV_NO_SOUND);

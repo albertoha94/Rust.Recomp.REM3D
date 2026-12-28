@@ -1070,7 +1070,7 @@ pub(super) fn put<S: Clone>(screens: &mut Screens<S>, now: Instant, key: u32, sh
 /// always has in this menu (zakuro's MENU_LETTERS)
 pub(super) fn prompt(button: &'static str, scheme: Scheme) -> Prompt {
     if scheme == Scheme::Controller {
-        return Prompt::Button(super::super::pad_letter(button));
+        return Prompt::Button(super::super::menu_letter(button));
     }
     let key = match button {
         "X" => "Q",

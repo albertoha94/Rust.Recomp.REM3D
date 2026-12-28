@@ -32,6 +32,7 @@ use zakuro::Scheme;
 use crate::assets::{self, Font, Image};
 use crate::labels::{self, Look};
 
+mod controls_page;
 mod help;
 mod hub;
 mod lessons;
@@ -956,7 +957,14 @@ fn keys(names: &[&str]) -> Prompt {
 /// the circle pad's keys (in menus they're the D-pad too): one keycap "WASD" when they're four
 /// letters, else a keycap each, up left down right
 fn circle_keys() -> Prompt {
-    let names = ["Circle pad up", "Circle pad left", "Circle pad down", "Circle pad right"].map(key_name);
+    move_keys(["Circle pad up", "Circle pad left", "Circle pad down", "Circle pad right"].map(key_name))
+}
+
+fn move_keys(names: [String; 4]) -> Prompt {
+    // the arrows always move in a menu; one of these keeps its own job there, whatever else it does in play
+    if names.iter().any(|name| [NOT_SET, "Enter", "Space", "Backspace", "Q", "E"].contains(&name.as_str())) {
+        return Prompt::Keys(["Up", "Left", "Down", "Right"].map(str::to_owned).to_vec());
+    }
     if names.iter().all(|name| name.chars().count() == 1) {
         Prompt::Key(names.concat())
     } else {
@@ -983,10 +991,13 @@ enum Prompt {
     DPad,
 }
 
-/// what's printed on the controller button a console button is on
-fn pad_letter(button: &str) -> &'static str {
-    labels::at(zakuro::pad_kind(), pad_place(button))
+/// what's printed on the controller button that presses a console button in a menu, where the buttons stay where they are by default (Frontend::no_menu)
+fn menu_letter(button: &str) -> &'static str {
+    labels::at(zakuro::pad_kind(), default_place(button))
 }
+
+/// what stands where a control is on nothing
+const NOT_SET: &str = "Not set";
 
 /// the place of the controller button a console button is on (zakuro's bindings), by the Xbox
 /// controller's name for it
@@ -1004,18 +1015,27 @@ fn pad_place(button: &str) -> &'static str {
         Some("Start") => "Menu",
         Some("LeftThumb") => "LS",
         Some("RightThumb") => "RS",
-        _ => match button {
-            // w/o zakuro's bindings (tests), its defaults
-            "A" => "B",
-            "B" => "A",
-            "X" => "Y",
-            "Y" => "X",
-            "L" => "LB",
-            "R" => "RB",
-            "Start" => "Menu",
-            "Select" => "View",
-            _ => "?",
-        },
+        Some("DPadUp") => "D-pad up",
+        Some("DPadDown") => "D-pad down",
+        Some("DPadLeft") => "D-pad left",
+        Some("DPadRight") => "D-pad right",
+        _ if crate::controls::told() => NOT_SET,
+        // w/o zakuro's bindings (tests), its defaults
+        _ => default_place(button),
+    }
+}
+
+fn default_place(button: &str) -> &'static str {
+    match button {
+        "A" => "B",
+        "B" => "A",
+        "X" => "Y",
+        "Y" => "X",
+        "L" => "LB",
+        "R" => "RB",
+        "Start" => "Menu",
+        "Select" => "View",
+        _ => "?",
     }
 }
 
@@ -1053,7 +1073,16 @@ fn menu_prompt(button: &'static str, scheme: Scheme) -> Prompt {
 
 /// the key a console button is on, as a keycap says it
 fn key_name(button: &str) -> String {
-    let name = zakuro::console_key_name(button).unwrap_or_else(|| button.to_owned());
+    match zakuro::console_bind(button) {
+        Some(bind) => bind_name(bind),
+        None if crate::controls::told() => NOT_SET.to_owned(),
+        None => button.to_owned(),
+    }
+}
+
+/// a key or a mouse button, as a keycap says it
+fn bind_name(bind: zakuro::Bind) -> String {
+    let name = zakuro::bind_name(bind);
     match name.as_str() {
         "Escape" => "Esc".to_owned(),
         "ShiftLeft" | "ShiftRight" => "Shift".to_owned(),
@@ -1266,6 +1295,18 @@ impl Canvas {
     fn faded(&self, opacity: f32) -> Canvas {
         let mut canvas = self.clone();
         canvas.painter.multiply_opacity(opacity);
+        canvas
+    }
+
+    /// w/ its corner at x, y, this large
+    fn scaled(&self, x: f32, y: f32, scale: f32) -> Canvas {
+        Canvas { painter: self.painter.clone(), origin: self.pos(x, y), k: self.k * scale }
+    }
+
+    /// draws nothing: to know how wide something is
+    fn unseen(&self) -> Canvas {
+        let mut canvas = self.clone();
+        canvas.painter.set_invisible();
         canvas
     }
 
@@ -1821,6 +1862,17 @@ fn inside(polygon: &[(f32, f32)], x: f32, y: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bar_shows_keys_that_move_in_a_menu() {
+        let bar = |keys: [&str; 4]| move_keys(keys.map(str::to_owned));
+        let arrows = Prompt::Keys(["Up", "Left", "Down", "Right"].map(str::to_owned).to_vec());
+        assert_eq!(bar(["W", "A", "S", "D"]), Prompt::Key("WASD".to_owned()));
+        assert_eq!(bar(["Tab", "A", "S", "D"]), Prompt::Keys(["Tab", "A", "S", "D"].map(str::to_owned).to_vec()));
+        for key in ["Enter", "Space", "Q", "E", NOT_SET] {
+            assert_eq!(bar([key, "A", "S", "D"]), arrows, "{key}");
+        }
+    }
 
     #[test]
     fn the_notice_fades_in_shows_and_fades_out() {

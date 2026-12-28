@@ -11,12 +11,12 @@
 //! player's bindings, asked each time it's drawn, so a line follows them while it is up.
 
 use zakuro::texture_watch::{Put, Seen};
-use zakuro::{Bind, ExtraInput, KeyCode, MouseButton, PadButton, PadKind, Scheme};
+use zakuro::{Bind, MouseButton, PadKind, Scheme};
 
-use super::help::grid_key_free;
 use super::options::type_a_pad;
 use super::prompt_keys::{picture, Place};
 use super::prompt_sign::{Line, Lit, Mark, Piece, Sign, Way};
+use crate::controls::{self, Act, Far, On, Own, Slot};
 use crate::labels;
 
 /// overrides/lessons.c: the game's text is English, on top of the line's number
@@ -35,15 +35,15 @@ pub(super) struct Who<'a> {
     pub control: u8,
     /// TYPE A's controller layout of the port (pad.rs) is on
     pub layout: bool,
+    /// the aim button is pressed once, not held (CAMERA AND AIM)
+    pub toggle: bool,
     pub kind: PadKind,
-    /// Tab opens the inventory
-    pub tab: bool,
     /// the sign of the key or mouse button a console button is on
     pub key: &'a dyn Fn(&str) -> Option<Mark>,
     /// the place of the controller button it's on ("A", "LB", "D-pad up"), by the Xbox controller's name
     pub pad: &'a dyn Fn(&str) -> Option<&'static str>,
-    /// one of the port's own keys or buttons is not taken by a binding
-    pub free: &'a dyn Fn(ExtraInput) -> bool,
+    /// the sign of what one of the port's own controls is on (controls.rs)
+    pub own: &'a dyn Fn(Slot) -> Option<Mark>,
 }
 
 /// what goes where the game draws a sign of a lesson: `line` is overrides/lessons.c's
@@ -53,11 +53,11 @@ pub(super) fn decide(seen: &Seen, line_now: u32, games: Games, width: f32, scale
         // help.rs SLOT_PLACE: the control type in its second byte
         control: (zakuro::frontend_value(63) >> 8 & 0xFF) as u8,
         layout: false,
+        toggle: controls::now().aim_toggle[(zakuro::input_scheme() == Scheme::Controller) as usize],
         kind: zakuro::pad_kind(),
-        tab: grid_key_free(),
         key: &key,
         pad: &pad,
-        free: &zakuro::extra_free,
+        own: &sign_of,
     };
     let who = Who { layout: type_a_pad(who.control, who.keyboard), ..who };
     let number = line_now & !ENGLISH;
@@ -77,25 +77,36 @@ pub(super) fn decide(seen: &Seen, line_now: u32, games: Games, width: f32, scale
 
 /// the sign of the key or mouse button a console button is on
 fn key(button: &str) -> Option<Mark> {
-    Some(match zakuro::console_bind(button)? {
+    Some(bind_sign(zakuro::console_bind(button)?))
+}
+
+fn bind_sign(bind: Bind) -> Mark {
+    match bind {
         Bind::Mouse(mouse @ (MouseButton::Left | MouseButton::Right)) => Mark::Mouse(Lit::Button(mouse)),
-        _ => match super::key_name(button).as_str() {
+        _ => match super::bind_name(bind).as_str() {
             // there's room for it here
             "Bksp" => Mark::Key("Backspace".into()),
             name => Mark::Key(name.to_owned()),
         },
-    })
+    }
+}
+
+/// the sign of what a control is on now, on the controller used last; none on nothing
+pub(super) fn sign_of(slot: Slot) -> Option<Mark> {
+    match controls::now().get(slot) {
+        On::Nothing => None,
+        On::Bind(bind) => Some(bind_sign(bind)),
+        On::Pad(button) => {
+            let place = controls::place(button);
+            Some(printed(if matches!(slot, Slot::A(_)) { labels::doing(place) } else { labels::at(zakuro::pad_kind(), place) }))
+        }
+    }
 }
 
 /// the place of the controller button a console button is on
 fn pad(button: &str) -> Option<&'static str> {
-    Some(match zakuro::console_pad_button(button)?.as_str() {
-        "DPadUp" => "D-pad up",
-        "DPadDown" => "D-pad down",
-        "DPadLeft" => "D-pad left",
-        "DPadRight" => "D-pad right",
-        _ => super::pad_place(button),
-    })
+    zakuro::console_pad_button(button)?;
+    Some(super::pad_place(button))
 }
 
 /// what a line names in braces, as signs; none: nothing is on it
@@ -105,8 +116,7 @@ fn marks(name: &str, who: &Who) -> Vec<Mark> {
         let marks: Vec<Mark> = names.iter().filter_map(|name| bound(name, who)).collect();
         if marks.len() == names.len() { marks } else { Vec::new() }
     };
-    let place = |place: &'static str| vec![printed(labels::at(who.kind, place))];
-    let own = |button, name| if (who.free)(ExtraInput::Pad(button)) { place(name) } else { Vec::new() };
+    let own = |slot| (who.own)(slot).into_iter().collect::<Vec<Mark>>();
     if who.keyboard {
         return match name {
             "move" => all(&["Circle pad up", "Circle pad left", "Circle pad down", "Circle pad right"]),
@@ -119,24 +129,26 @@ fn marks(name: &str, who: &Who) -> Vec<Mark> {
             "turn" => all(&[if type_c { "D-pad up" } else { "B" }]),
             "also" => all(&["L"]),
             "weapon" => vec![Mark::Mouse(Lit::Wheel)],
-            "herb" if type_c => (who.free)(ExtraInput::Key(KeyCode::KeyF)).then(|| Mark::Key("F".into())).into_iter().collect(),
+            "herb" if type_c => own(Slot::Own(Own::Herb)),
             "herb" => all(&["A"]),
-            "inventory" => vec![Mark::Key("Tab".into())],
-            "settings" => vec![Mark::Key("F2".into())],
+            "inventory" => own(Slot::Own(Own::Inventory)),
+            "walk" => own(Slot::Own(Own::Walk)),
             _ => Vec::new(),
         };
     }
     if who.layout {
-        let own = match name {
-            "aim" => Some("LT"),
-            "shoot" => Some("RT"),
-            "reload" | "turn" => Some("X"),
-            "herb" => Some("RB"),
-            "inventory" => Some("Y"),
+        let act = match name {
+            "aim" => Some(Act::Aim),
+            "shoot" => Some(Act::Shoot),
+            "reload" | "turn" => Some(Act::Reload),
+            "herb" => Some(Act::Herb),
+            "inventory" => Some(Act::Inventory),
+            "previous" => Some(Act::Previous),
+            "next" => Some(Act::Next),
             _ => None,
         };
-        if let Some(button) = own {
-            return place(button);
+        if let Some(act) = act {
+            return own(Slot::A(act));
         }
     }
     match name {
@@ -149,16 +161,15 @@ fn marks(name: &str, who: &Who) -> Vec<Mark> {
         "shoot" => all(&[if type_c { "R" } else { "Y" }]),
         "reload" => all(&[if type_c { "D-pad left" } else { "B" }]),
         "turn" => all(&[if type_c { "D-pad up" } else { "B" }]),
-        "previous" if type_c => own(PadButton::LeftTrigger2, "LT"),
-        "next" if type_c => own(PadButton::RightTrigger2, "RT"),
+        "previous" if type_c => own(Slot::Far(Far::Previous)),
+        "next" if type_c => own(Slot::Far(Far::Next)),
         "previous" => all(&["D-pad up"]),
         "next" => all(&["D-pad down"]),
-        "weapon" if type_c => ["previous", "next"].iter().flat_map(|name| marks(name, who)).collect(),
-        "weapon" => match all(&["D-pad up", "D-pad down"])[..] {
-            [Mark::Dpad(Way::Up), Mark::Dpad(Way::Down)] => vec![Mark::Dpad(Way::UpDown)],
-            _ => all(&["D-pad up", "D-pad down"]),
+        "weapon" => match [marks("previous", who), marks("next", who)].concat() {
+            both if both[..] == [Mark::Dpad(Way::Up), Mark::Dpad(Way::Down)] => vec![Mark::Dpad(Way::UpDown)],
+            both => both,
         },
-        "herb" if type_c => own(PadButton::RightThumb, "RS"),
+        "herb" if type_c => own(Slot::Far(Far::Herb)),
         "herb" => all(&["A"]),
         // the face buttons by where they are, TYPE C's aim
         "0" | "1" | "2" | "3" => {
@@ -167,14 +178,8 @@ fn marks(name: &str, who: &Who) -> Vec<Mark> {
             let at = name.parse::<usize>().unwrap_or(0);
             places.get(at).filter(|_| places.len() == 4).map(|place| printed(labels::at(who.kind, place))).into_iter().collect()
         }
-        "settings" => vec![Mark::Key(home(who.kind).into())],
         _ => Vec::new(),
     }
-}
-
-/// the controller's button that opens the menu F2 opens (docs/DESIGN-CONTROLLERS.md)
-fn home(kind: PadKind) -> &'static str {
-    if kind == PadKind::Ps5 { "PS" } else { "Home" }
 }
 
 /// the sign of what a console button is on
@@ -212,15 +217,20 @@ fn words(line: u32, who: &Who) -> &'static [&'static str] {
     match line {
         0x234 if keys => &["Move with {move} in the direction / you wanna go."],
         0x234 => &["Move {move} in the direction / you wanna go."],
+        // the walk key (overrides/keyboard.c); TYPE D walks as it is
+        0x237 if keys && who.control != 3 && sure("walk") && controls::now().walk_toggle => &["Press {walk} to walk with {move}, / and once more to run."],
+        0x237 if keys && who.control != 3 && sure("walk") => &["Hold {walk} with {move} to walk."],
         0x237 if keys => &["Tap {move} for small steps."],
         0x237 => &["Push {move} lightly to walk."],
         0x238 => &["Refer to your map at the *top right* / if you get lost."],
         0x23A if type_c && !keys => &["When you need to view your surroundings, just / use {0}, {1}, {2}, or {3}."],
+        0x23A if who.toggle => &["When you need to view your surroundings, / press {aim} and look with {target}."],
         0x23A => &["When you need to view your surroundings, / hold {aim} and look with {target}."],
         // each has a line for the other types; the words go by the type
         0x23C | 0x23D if type_c => &["Do a quick turn by pressing {turn}."],
         0x23C | 0x23D if keys && who.control == 0 => &["Turn around quickly by pressing / {back} twice."],
         0x23C | 0x23D => &["Turn around quickly by pressing {turn} / while moving backwards."],
+        0x240 | 0x241 if who.toggle => &["Ready your weapon by pressing {aim}."],
         0x240 | 0x241 => &["Ready your weapon by holding {aim}."],
         0x242 | 0x243 if type_c && !keys => &["You can target with either {0}, {1}, {2}, or {3}, / and shoot the drum with {shoot}."],
         0x242 | 0x243 => &["Target with {target}, and shoot the drum with {shoot}.", "Target with {target}, and shoot the drum / with {shoot}."],
@@ -236,14 +246,15 @@ fn words(line: u32, who: &Who) -> &'static [&'static str] {
         0x24A if !sure("next") => &["To switch weapons, press {previous}."],
         0x24A => &["To switch weapons, press {previous} / or {next}."],
         // right after 0x24A: another way, where there is one
-        0x24B if keys && who.tab || who.layout => &["You can also pick one in your inventory / with {inventory}."],
+        0x24B if (keys || who.layout) && sure("inventory") => &["You can also pick one in your inventory / with {inventory}."],
         0x24B => &["Switch weapons with {weapon}."],
         0x24C if type_a || type_c => &["Ready your weapon with {aim}, and use {move} / to *move* at the same time."],
         0x24C => &["Ready your weapon with {aim}, but if you press / {also} as well, you can *move* at the same time."],
-        0x254 if type_c && !sure("herb") && keys && who.tab => &["Open your inventory with {inventory} to use / a herb."],
+        0x254 if type_c && !sure("herb") && keys && sure("inventory") => &["Open your inventory with {inventory} to use / a herb."],
         0x254 if type_c && !sure("herb") && !keys => &["Use a herb before your health gets too low!"],
         0x254 => &["You can *use a herb* by pressing {herb}."],
         0x294 if type_c && !keys => &["just use {0}, {1}, {2}, or {3}."],
+        0x294 if who.toggle => &["just press {aim} and look with {target}."],
         0x294 => &["just hold {aim} and look with {target}."],
         0x298 if who.control == 3 => &["Use {reload} and {forward} together to *dash*."],
         0x298 => &["Move forward to run."],
@@ -251,7 +262,7 @@ fn words(line: u32, who: &Who) -> &'static [&'static str] {
     }
 }
 
-const NOTHING_BOUND: &str = "That one has no button yet. Set it in the menu / on {settings}.";
+const NOTHING_BOUND: &str = "That one has no button yet. / Set it in RECOMP SETTINGS.";
 
 /// its rows; none: a sign has nothing to show
 fn rows(words: &str, who: &Who) -> Option<Vec<Vec<Piece>>> {
@@ -394,8 +405,22 @@ mod tests {
         })
     }
 
+    /// controls.rs's defaults
+    fn own(slot: Slot, kind: PadKind) -> Option<Mark> {
+        match controls::Controls::default().get(slot) {
+            On::Nothing => None,
+            On::Bind(bind) => Some(bind_sign(bind)),
+            On::Pad(button) => {
+                let place = controls::place(button);
+                Some(printed(labels::at(kind, if matches!(slot, Slot::A(_)) { labels::place(kind, place) } else { place })))
+            }
+        }
+    }
+
+    const OWN: [&dyn Fn(Slot) -> Option<Mark>; 4] = [&|slot| own(slot, PadKind::Xbox), &|slot| own(slot, PadKind::Ps5), &|slot| own(slot, PadKind::Switch), &|slot| own(slot, PadKind::Deck)];
+
     fn who(keyboard: bool, control: u8, kind: PadKind) -> Who<'static> {
-        Who { keyboard, control, layout: !keyboard && control == 0, kind, tab: true, key: &keys, pad: &buttons, free: &|_| true }
+        Who { keyboard, control, layout: !keyboard && control == 0, toggle: false, kind, key: &keys, pad: &buttons, own: OWN[kind as usize] }
     }
 
     fn say(line: &Line) -> String {
@@ -433,6 +458,8 @@ mod tests {
         assert_eq!(said(0x24B, &pad(0, PadKind::Switch)), "You can also pick one in your inventory / with [X].");
         assert_eq!(said(0x24B, &pad(1, PadKind::Xbox)), "Switch weapons with [Dpad(UpDown)].");
         assert_eq!(said(0x24C, &keyboard(0)), "Ready your weapon with [Mouse(Button(Right))], and use [W][A][S][D] / to *move* at the same time.");
+        assert_eq!(said(0x237, &keyboard(1)), "Hold [Ctrl] with [W][A][S][D] to walk.");
+        assert_eq!(said(0x237, &keyboard(3)), "Tap [W][A][S][D] for small steps.");
         assert_eq!(said(0x298, &keyboard(3)), "Use [R] and [W] together to *dash*.");
         assert_eq!(said(0x298, &keyboard(0)), "Move forward to run.");
     }
@@ -441,17 +468,27 @@ mod tests {
     fn a_players_bindings_are_named() {
         let none = |button: &str| if button == "B" { None } else { keys(button) };
         let unbound = Who { key: &none, ..who(true, 0, PadKind::Xbox) };
-        assert_eq!(said(0x247, &unbound), "That one has no button yet. Set it in the menu / on [F2].");
+        assert_eq!(said(0x247, &unbound), "That one has no button yet. / Set it in RECOMP SETTINGS.");
         let no_reload = |button: &str| if button == "B" { None } else { buttons(button) };
-        for (kind, home) in [(PadKind::Xbox, "Home"), (PadKind::Ps5, "PS")] {
-            let unbound = Who { pad: &no_reload, ..who(false, 1, kind) };
-            assert_eq!(said(0x247, &unbound), format!("That one has no button yet. Set it in the menu / on [{home}]."));
-        }
+        let unbound = Who { pad: &no_reload, ..who(false, 1, PadKind::Ps5) };
+        assert_eq!(said(0x247, &unbound), "That one has no button yet. / Set it in RECOMP SETTINGS.");
         // TYPE C's own herb controls taken
-        let taken = |keyboard| Who { free: &|input| !matches!(input, ExtraInput::Key(KeyCode::KeyF) | ExtraInput::Pad(PadButton::RightThumb)), ..who(keyboard, 2, PadKind::Xbox) };
+        let taken = |keyboard| Who { own: &|slot| if matches!(slot, Slot::Own(Own::Herb) | Slot::Far(Far::Herb)) { None } else { own(slot, PadKind::Xbox) }, ..who(keyboard, 2, PadKind::Xbox) };
         assert_eq!(said(0x254, &taken(true)), "Open your inventory with [Tab] to use / a herb.");
         assert_eq!(said(0x254, &taken(false)), "Use a herb before your health gets too low!");
-        // a button of TYPE A's layout moved: the console's layout, which only reloads while aiming
+        // TYPE A's own table changed: aim on LB, the weapons on L3 and B
+        let table = |slot| match slot {
+            Slot::A(Act::Aim) => Some(Mark::Shoulder("LB")),
+            Slot::A(Act::Previous) => Some(Mark::Click('L')),
+            Slot::A(Act::Next) => Some(Mark::Letter('B')),
+            slot => own(slot, PadKind::Xbox),
+        };
+        let changed = Who { own: &table, ..who(false, 0, PadKind::Xbox) };
+        assert_eq!(said(0x240, &changed), "Ready your weapon by holding [LB].");
+        assert_eq!(said(0x240, &Who { toggle: true, ..changed }), "Ready your weapon by pressing [LB].");
+        let changed = Who { own: &table, ..who(false, 0, PadKind::Xbox) };
+        assert_eq!(said(0x24A, &changed), "To switch weapons, press [Click('L')] / or [B].");
+        // a layout from an earlier version: the console's, which only reloads while aiming
         let moved = Who { layout: false, ..who(false, 0, PadKind::Xbox) };
         assert_eq!(said(0x242, &moved), "Target with [Stick('L')], and shoot the drum with [X].");
         assert_eq!(said(0x249, &moved), "Don't wait until it's empty to reload!");

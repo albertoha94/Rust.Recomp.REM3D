@@ -1,0 +1,1453 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Mon, 28 Dec 2026 01:00:00 -0600
+Subject: [PATCH 38/38] Front ends can do without Zakuro's own menu
+
+- Frontend::no_menu: neither the menu key nor a controller's Home opens it,
+  F9, F10, ` and M do nothing. F5, F8 and F11 stay, a message of Zakuro's
+  closes with Enter, Escape, A or B, and a cheat that was on goes off once
+- A front end keeps values of its own in settings.toml, updates an older
+  file once (the file as it was stays beside it), and is told each change
+- It can wait for a key or a button (start_capture): every press is only
+  that, once all that was held is let go
+- Its own controls can move while the game runs, and keys and buttons can
+  be on nothing. It has a say in the buttons the game gets
+- The info for a report has no user name, home folder or computer name in
+  it, and is written to report.txt too
+- Tests for the settings, the names of keys, the report and the menus
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/zakuro/src/extras.rs   |  47 ++--
+ crates/zakuro/src/gamepad.rs  |  52 +++-
+ crates/zakuro/src/input.rs    |   3 +-
+ crates/zakuro/src/lib.rs      | 554 +++++++++++++++++++++++++++++++++++++++---
+ crates/zakuro/src/menus.rs    |  12 +-
+ crates/zakuro/src/report.rs   |  57 +++++
+ crates/zakuro/src/settings.rs |  70 +++++-
+ 7 files changed, 728 insertions(+), 67 deletions(-)
+
+diff --git a/crates/zakuro/src/extras.rs b/crates/zakuro/src/extras.rs
+index 61d7205..6abe6a4 100644
+--- a/crates/zakuro/src/extras.rs
++++ b/crates/zakuro/src/extras.rs
+@@ -14,6 +14,7 @@ use zakuro_core::services::hid::PadState;
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub enum ExtraInput {
+     Key(KeyCode),
++    Mouse(winit::event::MouseButton),
+     Pad(Button),
+     /// the mouse wheel, a notch a press
+     WheelUp,
+@@ -39,6 +40,7 @@ pub fn free(input: ExtraInput, keys: &Keys, pad: &PadButtons) -> bool {
+     let unread = |name: &str| name == "ZL" || name == "ZR" || name.starts_with("C-stick");
+     match input {
+         ExtraInput::Key(key) => keys.clone().all_mut().into_iter().all(|(name, bound)| unread(name) || *bound != Bind::Key(key)),
++        ExtraInput::Mouse(button) => !keys.binds(Bind::Mouse(button)),
+         ExtraInput::Pad(button) => pad.map().iter().all(|&(console, bound)| (PadState::ZL | PadState::ZR).contains(console) || bound != button),
+         ExtraInput::WheelUp | ExtraInput::WheelDown => true,
+     }
+@@ -58,8 +60,8 @@ pub struct Extras {
+     notch_at: Option<Instant>,
+     /// the controls' controller buttons held
+     held: Vec<Button>,
+-    /// and their keys
+-    keys_held: Vec<KeyCode>,
++    /// and their keys and mouse buttons
++    keys_held: Vec<ExtraInput>,
+ }
+ 
+ impl Extras {
+@@ -67,6 +69,18 @@ impl Extras {
+         Extras { controls, ..Extras::default() }
+     }
+ 
++    /// other controls from now on; what's held or pressed of the old ones is nothing
++    pub fn set_controls(&mut self, controls: Vec<Extra>) {
++        self.controls = controls;
++        self.pressed = 0;
++        self.keys_held.clear();
++    }
++
++    /// is one of them on it
++    pub fn uses(&self, input: ExtraInput) -> bool {
++        self.bits(input) != 0
++    }
++
+     fn bits(&self, input: ExtraInput) -> u32 {
+         self.controls.iter().filter(|extra| extra.on.contains(&input)).fold(0, |bits, extra| bits | extra.bits)
+     }
+@@ -94,11 +108,16 @@ impl Extras {
+         self.press(ExtraInput::Key(key), keys, pad);
+     }
+ 
+-    /// one of their keys went down or up, whether the game takes them now or not
+-    pub fn hold_key(&mut self, key: KeyCode, down: bool) {
+-        self.keys_held.retain(|&held| held != key);
+-        if down && self.bits(ExtraInput::Key(key)) != 0 {
+-            self.keys_held.push(key);
++    /// a mouse button pressed
++    pub fn mouse(&mut self, button: winit::event::MouseButton, keys: &Keys, pad: &PadButtons) {
++        self.press(ExtraInput::Mouse(button), keys, pad);
++    }
++
++    /// one of their keys or mouse buttons went down or up, whether the game takes them now or not
++    pub fn hold(&mut self, input: ExtraInput, down: bool) {
++        self.keys_held.retain(|&held| held != input);
++        if down && self.bits(input) != 0 {
++            self.keys_held.push(input);
+         }
+     }
+ 
+@@ -109,7 +128,7 @@ impl Extras {
+ 
+     /// the bits of the keys held now, but for those a player bound to the console's buttons
+     pub fn held_bits(&self, keys: &Keys, pad: &PadButtons) -> u32 {
+-        self.keys_held.iter().map(|&key| ExtraInput::Key(key)).filter(|&input| free(input, keys, pad)).fold(0, |bits, input| bits | self.bits(input))
++        self.keys_held.iter().copied().filter(|&input| free(input, keys, pad)).fold(0, |bits, input| bits | self.bits(input))
+     }
+ 
+     fn press(&mut self, input: ExtraInput, keys: &Keys, pad: &PadButtons) {
+@@ -201,17 +220,17 @@ mod tests {
+     fn a_key_is_held_till_let_go_or_the_window_goes() {
+         let (mut keys, pad) = bound();
+         let mut extras = extras();
+-        extras.hold_key(KeyCode::KeyG, true);
++        extras.hold(ExtraInput::Key(KeyCode::KeyG), true);
+         assert_eq!(extras.held_bits(&keys, &pad), 0, "not one of them");
+-        extras.hold_key(KeyCode::KeyF, true);
+-        extras.hold_key(KeyCode::KeyF, true);
++        extras.hold(ExtraInput::Key(KeyCode::KeyF), true);
++        extras.hold(ExtraInput::Key(KeyCode::KeyF), true);
+         assert_eq!(extras.held_bits(&keys, &pad), USE);
+-        extras.hold_key(KeyCode::KeyF, false);
++        extras.hold(ExtraInput::Key(KeyCode::KeyF), false);
+         assert_eq!(extras.held_bits(&keys, &pad), 0);
+-        extras.hold_key(KeyCode::KeyF, true);
++        extras.hold(ExtraInput::Key(KeyCode::KeyF), true);
+         extras.release();
+         assert_eq!(extras.held_bits(&keys, &pad), 0);
+-        extras.hold_key(KeyCode::KeyF, true);
++        extras.hold(ExtraInput::Key(KeyCode::KeyF), true);
+         keys.a = Bind::Key(KeyCode::KeyF);
+         assert_eq!(extras.held_bits(&keys, &pad), 0, "the player's binding wins");
+     }
+diff --git a/crates/zakuro/src/gamepad.rs b/crates/zakuro/src/gamepad.rs
+index a6138d5..0e7e2d3 100644
+--- a/crates/zakuro/src/gamepad.rs
++++ b/crates/zakuro/src/gamepad.rs
+@@ -123,11 +123,12 @@ impl Pad {
+     }
+ 
+     /// see Gamepads::follow_menu
+-    fn follow_menu(&mut self, menu: bool, buttons: &PadButtons) {
++    fn follow_menu(&mut self, menu: bool, buttons: &PadButtons, in_menus: Option<&PadButtons>) {
+         let held = &self.now.held;
+         self.eaten.retain(|button| held.contains(button));
+         self.sticks_eaten &= self.now.leaning();
+-        for button in buttons.map().map(|(_, bound)| bound).into_iter().chain([Button::South, Button::East]) {
++        let menus = in_menus.into_iter().flat_map(|buttons| buttons.map()).map(|(_, bound)| bound);
++        for button in buttons.map().map(|(_, bound)| bound).into_iter().chain([Button::South, Button::East]).chain(menus) {
+             let known = self.pressed_in.iter().position(|&(other, _)| other == button);
+             match known {
+                 None if held.contains(&button) => self.pressed_in.push((button, menu)),
+@@ -141,13 +142,22 @@ impl Pad {
+ 
+     /// the console's buttons it makes, but for those a front end's layout took (by what they mean,
+     /// see PadKind::meaning); in a menu the buttons that select and go back are the console's A and
+-    /// B whatever they're bound to
+-    fn console_buttons(&self, menu: bool, buttons: &PadButtons, no_select: bool, taken: &[Button]) -> PadState {
++    /// B whatever they're bound to, and w/ in_menus the others are where that has them
++    fn console_buttons(&self, menu: bool, buttons: &PadButtons, in_menus: Option<&PadButtons>, no_select: bool, taken: &[Button]) -> PadState {
+         let kind = self.now.kind;
+         let held = |button| self.holds(button) && !self.eaten.contains(&button) && !(no_select && button == Button::Select) && !taken.contains(&kind.meaning(button));
+         let in_menu = |button| self.pressed_in.iter().find(|&&(other, _)| other == button).map_or(menu, |&(_, menu)| menu);
+         let mut state = PadState::empty();
++        for (button, bound) in in_menus.into_iter().flat_map(|buttons| buttons.map()) {
++            let face = button == PadState::A || button == PadState::B || matches!(bound, Button::South | Button::East);
++            if in_menu(bound) && !face && held(bound) {
++                state |= button;
++            }
++        }
+         for (button, bound) in buttons.map() {
++            if in_menus.is_some() && in_menu(bound) {
++                continue;
++            }
+             let menus = in_menu(bound) && (button == PadState::A || button == PadState::B || matches!(bound, Button::South | Button::East));
+             if !menus && held(bound) {
+                 state |= button;
+@@ -182,6 +192,8 @@ pub struct Polled {
+ pub struct Gamepads {
+     reader: Reader,
+     buttons: PadButtons,
++    /// the console's buttons in menus, when a front end wants them there whatever the player's are
++    in_menus: Option<PadButtons>,
+     /// in the order they were plugged in, a script's last
+     pads: Vec<Pad>,
+     /// is a menu up, where a controller's A and B are the console's, see follow_menu
+@@ -218,13 +230,37 @@ impl Gamepads {
+ 
+     /// no controllers
+     pub fn none(buttons: PadButtons, forced: Option<PadKind>) -> Gamepads {
+-        Gamepads { reader: Reader::None, buttons, pads: Vec::new(), menu: false, no_select: false, heard: true, disconnected: None, current: None, uses: 0, forced }
++        Gamepads { reader: Reader::None, buttons, in_menus: None, pads: Vec::new(), menu: false, no_select: false, heard: true, disconnected: None, current: None, uses: 0, forced }
+     }
+ 
+     pub fn set_buttons(&mut self, buttons: PadButtons) {
+         self.buttons = buttons;
+     }
+ 
++    /// where the console's buttons are while a menu is up, whatever set_buttons says
++    pub fn set_menu_buttons(&mut self, buttons: PadButtons) {
++        self.in_menus = Some(buttons);
++    }
++
++    /// what the controllers hold down now, eaten or not, by place, w/ the kind of each; a trigger past half way counts
++    pub fn held_now(&self) -> Vec<(Button, PadKind)> {
++        let mut held = Vec::new();
++        for pad in self.heard() {
++            let pulled = [Button::LeftTrigger2, Button::RightTrigger2].into_iter().zip(pad.now.triggers).filter(|&(_, pull)| pull > PULL).map(|(button, _)| button);
++            for button in pad.now.held.iter().copied().filter(|button| ALL_BUTTONS.contains(button)).chain(pulled) {
++                if !held.contains(&(button, pad.now.kind)) {
++                    held.push((button, pad.now.kind));
++                }
++            }
++        }
++        held
++    }
++
++    /// is there one to press, a test run's script too
++    pub fn any(&self) -> bool {
++        !self.pads.is_empty()
++    }
++
+     /// whether the player's controllers count now: not while another program is in front, for a
+     /// front end that wants that. What's pressed meanwhile is nothing
+     pub fn set_heard(&mut self, heard: bool) {
+@@ -390,7 +426,7 @@ impl Gamepads {
+     pub fn eat_console(&mut self, console: PadState) {
+         for pad in &mut self.pads {
+             let kind = pad.now.kind;
+-            let bound = self.buttons.map().into_iter().filter(|&(button, _)| console.contains(button)).map(|(_, bound)| bound);
++            let bound = self.buttons.map().into_iter().chain(self.in_menus.iter().flat_map(|buttons| buttons.map())).filter(|&(button, _)| console.contains(button)).map(|(_, bound)| bound);
+             let menus = [(PadState::A, Button::South), (PadState::B, Button::East)].into_iter().filter(|&(button, _)| console.contains(button));
+             for button in bound.chain(menus.map(|(_, does)| kind.meaning(does))) {
+                 if pad.holds(button) {
+@@ -416,7 +452,7 @@ impl Gamepads {
+     pub fn follow_menu(&mut self, menu: bool) {
+         self.menu = menu;
+         for pad in &mut self.pads {
+-            pad.follow_menu(menu, &self.buttons);
++            pad.follow_menu(menu, &self.buttons, self.in_menus.as_ref());
+         }
+     }
+ 
+@@ -425,7 +461,7 @@ impl Gamepads {
+     /// pad itself
+     pub fn apply_but(&self, mut state: InputState, taken: &[Button], circle_taken: bool) -> InputState {
+         for pad in self.heard() {
+-            state.buttons |= pad.console_buttons(self.menu, &self.buttons, self.no_select, taken);
++            state.buttons |= pad.console_buttons(self.menu, &self.buttons, self.in_menus.as_ref(), self.no_select, taken);
+             if !pad.sticks_eaten {
+                 sticks(&mut state, if circle_taken { [0.0; 2] } else { pad.now.left }, pad.now.right);
+             }
+diff --git a/crates/zakuro/src/input.rs b/crates/zakuro/src/input.rs
+index 8a61789..62ed7d5 100644
+--- a/crates/zakuro/src/input.rs
++++ b/crates/zakuro/src/input.rs
+@@ -200,7 +200,8 @@ impl Keyboard {
+ 
+     fn bind(&mut self, code: Bind, pressed: bool) {
+         if let Some(button) = self.button_for(code) {
+-            let dead = self.fixed_only && matches!(code, Bind::Key(_)) && menu_own().contains(button)
++            // (a front end w/ its own pages lets the player put any mouse button on them: those are its pointer's there)
++            let dead = self.fixed_only && (matches!(code, Bind::Key(_)) || crate::no_menu()) && menu_own().contains(button)
+                 || !self.letters.is_empty() && letters_own().contains(button);
+             self.buttons.set(button, pressed && !dead);
+             if pressed && !dead {
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 283d2d9..4de2500 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -31,7 +31,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+ pub use winit::keyboard::KeyCode;
+ /// for a front end's bindings to mouse buttons
+ pub use winit::event::MouseButton;
+-pub use settings::Bind;
++pub use settings::{Bind, GameSettings, Keys, Language, PadButtons, Renderer, Screens, Settings, TopShape};
+ /// for a front end's extra controls on a controller
+ pub use gilrs::Button as PadButton;
+ /// what's printed on the player's controller, see pad_kind()
+@@ -51,7 +51,7 @@ use library::Library;
+ use menus::{Action, Menus};
+ use present::Backend;
+ use recompile::{Job, Stage, Toolchain, Wanted};
+-use settings::{CameraSource, MicrophoneSource, Renderer, Screens, Settings};
++use settings::{CameraSource, MicrophoneSource};
+ 
+ pub use zakuro_core::memory::Memory;
+ pub use zakuro_core::recompiled::Linked;
+@@ -135,11 +135,23 @@ pub struct Frontend {
+     /// closes it while the game says it's in play (zakuro_escape_starts), unless
+     /// a console button is on Tab
+     pub grid: bool,
+-    /// keys that hold the console button its game's C patches name each frame
++    /// keys and mouse buttons that hold the console button its game's C patches name each frame
+     /// (zakuro_action_button), while held, unless a console button is bound to them: a game's
+     /// "action" that is one of its buttons only at times (RE:M3D's E, the shoot button while not
+     /// aiming)
+-    pub action_keys: Vec<KeyCode>,
++    pub action_keys: Vec<Bind>,
++    /// no menu of Zakuro's over the game: the front end's own pages have all a player needs. Neither menu_key nor a
++    /// controller's Home opens it, F9, F10, ` and M do nothing, and in menus the controller's buttons are the
++    /// console's by default, wherever the player has them. F5, F8 and F11 stay, a message of
++    /// Zakuro's holds the game and closes w/ Enter, Escape, A or B, and a cheat that was on goes off once, w/ settings_update
++    pub no_menu: bool,
++    /// a change of the settings made once: (its name, kept like a key update's, what it does). The file as it was stays
++    /// beside the new one
++    pub settings_update: Option<(String, fn(&mut Settings))>,
++    /// the top screen's shape for this run, over the settings
++    pub top_shape: Option<TopShape>,
++    /// told the settings as they're read and whenever they change, for what it makes of them (set_own_controls, say)
++    pub settings_changed: Option<fn(&Settings)>,
+     /// its game's pictures in 8 bits a color where the console's screens got 16 a pixel (zakuro_gpu's
+     /// FULL_COLOR), for one whose own dots against the bands are off
+     pub full_color: bool,
+@@ -216,6 +228,11 @@ pub fn run_frontend(linked: Option<Linked>, frontend: Frontend) {
+     run_with(linked, None)
+ }
+ 
++/// Zakuro's menu isn't there, see Frontend::no_menu
++pub(crate) fn no_menu() -> bool {
++    frontend().is_some_and(|frontend| frontend.no_menu)
++}
++
+ /// what the window's title starts with
+ fn app_name() -> &'static str {
+     frontend().map_or("Zakuro", |frontend| frontend.name.as_str())
+@@ -306,7 +323,11 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         options.focus_pad |= frontend.pad_needs_focus;
+         zakuro_gpu::raster::FULL_COLOR.store(frontend.full_color, std::sync::atomic::Ordering::Relaxed);
+     }
++    let updates = frontend().and_then(|frontend| frontend.settings_update.as_ref()).map(|(name, _)| name.clone());
++    let done = |settings: &Settings| updates.as_ref().is_none_or(|name| settings.key_updates.contains(name));
++    let cheats_off = !Settings::is_done(done);
+     let mut settings = Settings::load();
++    tell_settings(&settings);
+     export_frontend_options(&settings);
+     // the console's own number, made the first time and kept, it tells this one apart from others over local wireless
+     if settings.console_id == 0 {
+@@ -330,7 +351,10 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+ 
+     set_console_keys(&settings.keys, &settings.pad);
+     let (kind, background, tests) = frontend().map_or((None, false, &[][..]), |frontend| (frontend.pad_kind, frontend.background, &frontend.test_pads[..]));
+-    let gamepads = gamepad::Gamepads::new(settings.pad.clone(), kind, background || !tests.is_empty(), tests);
++    let mut gamepads = gamepad::Gamepads::new(settings.pad.clone(), kind, background || !tests.is_empty(), tests);
++    if no_menu() {
++        gamepads.set_menu_buttons(PadButtons::default());
++    }
+     set_pad_kind(gamepads.kind());
+     // before any input, the controller's if one is plugged in, else the keyboard's
+     set_input_scheme(if gamepads.connected() { Scheme::Controller } else { Scheme::Keyboard });
+@@ -348,9 +372,16 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         help_pad: [false; 2],
+         grid_was: false,
+         action_held: false,
++        capture: None,
++        raw_keys: Vec::new(),
++        raw_mouse: Vec::new(),
++        raw_pads: Vec::new(),
++        started: None,
++        vulkan_failed: false,
++        cheats_off,
+         script: frontend().and_then(|frontend| frontend.script.as_deref()).map(Script::parse),
+         orientation: settings.orientation,
+-        top_shape: settings.top_shape,
++        top_shape: settings.for_game(None).top_shape,
+         options,
+         active: settings.clone(),
+         settings,
+@@ -713,6 +744,18 @@ struct App {
+     grid_was: bool,
+     /// a front end's action key is held, and holds the button its game names (zakuro_action_button)
+     action_held: bool,
++    /// a front end waits for a key or a button (start_capture), of which device, and whether all was let go since
++    capture: Option<(Scheme, bool)>,
++    /// what's really held down, whoever gets it
++    raw_keys: Vec<KeyCode>,
++    raw_mouse: Vec<MouseButton>,
++    raw_pads: Vec<(gilrs::Button, PadKind)>,
++    /// the language the game started in, for a front end's page
++    started: Option<Language>,
++    /// Vulkan was wanted and couldn't start
++    vulkan_failed: bool,
++    /// the cheats that are on go off as the game starts, once, see Frontend::no_menu
++    cheats_off: bool,
+     /// presses a test run makes by itself
+     script: Option<Script>,
+     orientation: Orientation,
+@@ -858,7 +901,9 @@ fn skips_showing(playing: bool, behind: bool, waits: bool, skipped: u32) -> bool
+ /// what the player is told when the 3D can't be drawn on the GPU
+ const GPU_FALLBACK: &str = "The 3D can't be drawn on the GPU, as Vulkan isn't working on this computer, so it's drawn in software. \
+ Games run much slower that way, and texture packs are left out. Updating the graphics driver usually fixes it; the log says \
+-what went wrong. To draw in software without this message, turn off \"Draw the 3D on the GPU\" in Settings, Graphics.";
++what went wrong.";
++/// and where to turn that off, w/ Zakuro's own menu
++const GPU_FALLBACK_OFF: &str = " To draw in software without this message, turn off \"Draw the 3D on the GPU\" in Settings, Graphics.";
+ 
+ impl ApplicationHandler for App {
+     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+@@ -901,6 +946,7 @@ impl ApplicationHandler for App {
+             }
+             // a machine w/o a working Vulkan driver still gets a window
+             log::warn!("could not start the Vulkan backend, {error}, presenting with OpenGL instead");
++            self.vulkan_failed = true;
+             Backend::create(event_loop, attributes, RendererKind::OpenGl)
+         });
+         match backend {
+@@ -930,7 +976,8 @@ impl ApplicationHandler for App {
+     }
+ 
+     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+-        if self.stale_input(&event) {
++        self.note_raw(&event);
++        if self.stale_input(&event) || self.capture_event(&event) {
+             return;
+         }
+         // Tab is the game's while it runs (a front end's grid), not a key for moving the UI's focus around
+@@ -941,7 +988,9 @@ impl ApplicationHandler for App {
+         let in_game = self.game.as_ref().is_some_and(|game| game.system.keyboard_request().is_none())
+             && !self.menus.over_game();
+         // a Tab held down keeps repeating over a message too
+-        let withheld = tab && (in_game || (repeat && self.game.is_some()));
++        let withheld = tab && (in_game || (repeat && self.game.is_some()))
++            // and a key that closes a message is that alone, nothing in the menu under it
++            || no_menu() && self.menus.message.is_some() && matches!(&event, WindowEvent::KeyboardInput { .. });
+         let consumed = match (&mut self.gui, &self.window) {
+             (Some(gui), Some(window)) if !withheld => gui.event(window, &event),
+             _ => false,
+@@ -968,6 +1017,7 @@ impl ApplicationHandler for App {
+                 self.blow(false);
+                 self.keyboard.release();
+                 with_extras(|extras| extras.release());
++                (self.raw_keys, self.raw_mouse) = Default::default();
+             }
+             WindowEvent::Resized(size) => {
+                 if let Some(backend) = &mut self.backend {
+@@ -1122,7 +1172,11 @@ impl App {
+         let known = self.library.games.iter().find(|game| game.path == path && game.problem.is_none()).map(|game| game.program_id);
+         let program_id = known.or_else(|| Some(zakuro_fs::Title::load(path).ok()?.program_id()));
+         self.active = self.settings.for_game(program_id);
++        self.started = Some(self.active.language);
+         let started = self.start_game(path);
++        if started.is_ok() && std::mem::take(&mut self.cheats_off) && no_menu() {
++            self.cheats_off();
++        }
+         if started.is_err() {
+             self.active = self.settings.clone();
+         }
+@@ -1187,7 +1241,7 @@ impl App {
+         }
+         // both can be true, and the GPU's is what explains a slow game
+         let notes: Vec<String> = [
+-            in_software.then(|| GPU_FALLBACK.to_owned()),
++            in_software.then(|| format!("{GPU_FALLBACK}{}", if no_menu() { "" } else { GPU_FALLBACK_OFF })),
+             outdated.then(|| {
+                 format!(
+                     "{} was recompiled by an older version of Zakuro. Recompile it again from the library to get the newest improvements.",
+@@ -1264,7 +1318,13 @@ impl App {
+             }
+             return;
+         }
+-        if code == KeyCode::Tab && !self.settings.keys.binds(KeyCode::Tab) && self.grid_key() {
++        if no_menu() && self.menus.message.is_some() && pressed {
++            if !event.repeat && matches!(code, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape) {
++                self.read_message();
++            }
++            return;
++        }
++        if self.is_grid_bind(Bind::Key(code)) {
+             // a front end's screen over the game in play: one press, one toggle
+             if pressed && !event.repeat && !self.menus.over_game() {
+                 GRID_ASKS.fetch_or(HELP_TOGGLE, std::sync::atomic::Ordering::Relaxed);
+@@ -1273,7 +1333,7 @@ impl App {
+         }
+         if pressed && !event.repeat {
+             match code {
+-                code if self.game.is_some() && code == frontend().and_then(|frontend| frontend.menu_key).unwrap_or(KeyCode::Escape) => {
++                code if self.game.is_some() && !no_menu() && code == frontend().and_then(|frontend| frontend.menu_key).unwrap_or(KeyCode::Escape) => {
+                     self.menus.menu_open = !self.menus.menu_open;
+                     self.keyboard.release();
+                     return;
+@@ -1287,6 +1347,7 @@ impl App {
+                     self.paused = !self.paused;
+                     log::info!("{}", if self.paused { "paused" } else { "resumed" });
+                 }
++                KeyCode::F9 | KeyCode::F10 | KeyCode::Backquote if no_menu() => {}
+                 KeyCode::F9 => self.set_layout(self.active.layout.next()),
+                 KeyCode::F10 if self.active.layout.other_screen() != self.active.layout => self.set_layout(self.active.layout.other_screen()),
+                 KeyCode::F11 => self.toggle_fullscreen(),
+@@ -1304,28 +1365,176 @@ impl App {
+             && !consumed
+             && !self.gui.as_ref().is_some_and(Gui::wants_keyboard);
+         // blowing into the mic while M is held
+-        if code == KeyCode::KeyM && !event.repeat && !self.settings.keys.binds(KeyCode::KeyM) && (to_game || !pressed) {
++        if code == KeyCode::KeyM && !no_menu() && !event.repeat && !self.settings.keys.binds(KeyCode::KeyM) && (to_game || !pressed) {
+             self.blow(pressed);
+         }
+-        with_extras(|extras| extras.hold_key(code, pressed));
++        with_extras(|extras| extras.hold(ExtraInput::Key(code), pressed));
+         // letting go always gets thru, so no button stays held. A key held down repeats, which
+         // isn't a press: it would be one anew in a menu that came since, or in play after it
+         if (to_game && !event.repeat) || !pressed {
+             self.keyboard.key(event.physical_key, pressed);
+         }
+-        if frontend().is_some_and(|frontend| frontend.action_keys.contains(&code)) && extras::free(ExtraInput::Key(code), &self.settings.keys, &self.settings.pad) {
+-            // pressed while the game names a button: held till let go, or till what blocks it is held
+-            if !pressed {
+-                self.action_held = false;
+-            } else if to_game && !event.repeat {
+-                self.action_held = ACTION_BUTTONS.load(std::sync::atomic::Ordering::Relaxed) & 0xFFFF != 0;
+-            }
++        if !event.repeat {
++            self.action_bind(Bind::Key(code), pressed, to_game);
+         }
+         if to_game && !event.repeat && pressed {
+             with_extras(|extras| extras.key(code, &self.settings.keys, &self.settings.pad));
+         }
+     }
+ 
++    /// a front end's action on a key or a mouse button: pressed while the game names a button, it's held till let go,
++    /// or till what blocks it is held
++    fn action_bind(&mut self, bind: Bind, pressed: bool, to_game: bool) {
++        if !own_controls(|own| own.action.contains(&bind)) || !self.settings_free(bind) {
++            return;
++        }
++        if !pressed {
++            self.action_held = false;
++        } else if to_game {
++            self.action_held = ACTION_BUTTONS.load(std::sync::atomic::Ordering::Relaxed) & 0xFFFF != 0;
++        }
++    }
++
++    /// no console button is on it
++    fn settings_free(&self, bind: Bind) -> bool {
++        extra_input(bind).is_some_and(|input| extras::free(input, &self.settings.keys, &self.settings.pad))
++    }
++
++    /// it opens and closes a front end's screen over the game now (Frontend::grid)
++    fn is_grid_bind(&self, bind: Bind) -> bool {
++        self.grid_key() && own_controls(|own| own.grid == bind) && self.settings_free(bind)
++    }
++
++    /// a message of Zakuro's closed w/ a key or a button, which does nothing else
++    fn read_message(&mut self) {
++        self.menus.close_message();
++        self.keyboard.release();
++        self.stale_keys.extend(self.raw_keys.iter().filter(|key| !self.stale_keys.contains(key)).copied().collect::<Vec<_>>());
++        self.gamepads.eat_held();
++    }
++
++    /// follows what's really held down
++    fn note_raw(&mut self, event: &WindowEvent) {
++        match event {
++            WindowEvent::KeyboardInput { event, .. } => {
++                if let PhysicalKey::Code(code) = event.physical_key {
++                    self.raw_key(code, event.state == ElementState::Pressed);
++                }
++            }
++            WindowEvent::MouseInput { state, button, .. } => self.raw_button(*button, *state == ElementState::Pressed),
++            _ => {}
++        }
++    }
++
++    fn raw_key(&mut self, code: KeyCode, down: bool) {
++        self.action_under_grid(Bind::Key(code), down && !self.raw_keys.contains(&code));
++        self.raw_keys.retain(|&key| key != code);
++        if down {
++            self.raw_keys.push(code);
++        }
++    }
++
++    /// the action's key pressed while a front end's screen is over the game: that screen's, see take_action_press. The
++    /// left mouse button is its pointer's
++    fn action_under_grid(&self, bind: Bind, pressed: bool) {
++        if pressed && grid_up() && bind != Bind::Mouse(MouseButton::Left) && own_controls(|own| own.action.contains(&bind)) {
++            ACTION_PRESS.store(true, std::sync::atomic::Ordering::Relaxed);
++        }
++    }
++
++    fn raw_button(&mut self, button: MouseButton, down: bool) {
++        self.action_under_grid(Bind::Mouse(button), down && !self.raw_mouse.contains(&button));
++        self.raw_mouse.retain(|&other| other != button);
++        if down {
++            self.raw_mouse.push(button);
++        }
++    }
++
++    /// while a front end waits for a key or a button, every press is only that; true: the event was one
++    fn capture_event(&mut self, event: &WindowEvent) -> bool {
++        if self.capture.is_none() {
++            return false;
++        }
++        match event {
++            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
++                if let (PhysicalKey::Code(code), false) = (event.physical_key, event.repeat) {
++                    self.captured(Captured::Key(code));
++                }
++                true
++            }
++            WindowEvent::MouseInput { state: ElementState::Pressed, button, .. } => {
++                self.captured(Captured::Mouse(*button));
++                true
++            }
++            WindowEvent::MouseWheel { .. } => {
++                self.captured(Captured::Wheel);
++                true
++            }
++            _ => false,
++        }
++    }
++
++    /// a press while a front end waits for one: told if it's from the device it waits for and all was let go before
++    /// it; Escape and a controller's Start always end the wait
++    fn captured(&mut self, what: Captured) {
++        let Some((scheme, ready)) = &mut self.capture else { return };
++        let what = match what {
++            Captured::Key(KeyCode::Escape) | Captured::Pad(gilrs::Button::Start, _) => Captured::Cancelled,
++            Captured::Pad(..) if *scheme != Scheme::Controller || !*ready => return,
++            Captured::Key(_) | Captured::Mouse(_) | Captured::Wheel if *scheme != Scheme::Keyboard || !*ready => return,
++            what => what,
++        };
++        // the next one counts once this is let go again, the wheel's notch too (it has no hold: next frame)
++        *ready = false;
++        CAPTURED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get_or_insert(what);
++    }
++
++    /// each frame: a front end's wait starts and ends, and the controllers' presses in it; whether one is on
++    fn capture_frame(&mut self) -> bool {
++        let held = self.gamepads.held_now();
++        match std::mem::take(&mut *CAPTURE_ASK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())) {
++            Some(Some(scheme)) => {
++                self.let_go_of_all();
++                self.capture = Some((scheme, false));
++            }
++            Some(None) if self.capture.take().is_some() => self.let_go_of_all(),
++            _ => {}
++        }
++        if let Some((scheme, ready)) = self.capture {
++            let fresh: Vec<_> = held.iter().filter(|held| !self.raw_pads.contains(held)).copied().collect();
++            for (button, kind) in fresh {
++                self.captured(Captured::Pad(button, kind));
++            }
++            if window_away() || scheme == Scheme::Controller && !self.gamepads.any() {
++                self.captured(Captured::Cancelled);
++            }
++            if !ready && self.raw_keys.is_empty() && self.raw_mouse.is_empty() && held.is_empty() {
++                self.capture = Some((scheme, true));
++            }
++        }
++        self.raw_pads = held;
++        self.capture.is_some()
++    }
++
++    /// what's held down now does nothing, for the game or the menus, till let go and pressed again
++    fn let_go_of_all(&mut self) {
++        self.keyboard.release();
++        with_extras(|extras| extras.release());
++        self.mouse_down = false;
++        self.action_held = false;
++        for &key in &self.raw_keys {
++            if !self.stale_keys.contains(&key) {
++                self.stale_keys.push(key);
++            }
++        }
++        for &button in &self.raw_mouse {
++            if !self.stale_mouse.contains(&button) {
++                self.stale_mouse.push(button);
++            }
++        }
++        self.gamepads.eat_held();
++    }
++
+     /// F1 for a front end's help screen, and Escape and Backspace while it's up, which close it and
+     /// do nothing else; true: the key was one of those
+     fn help_key(&mut self, code: KeyCode, pressed: bool, repeat: bool) -> bool {
+@@ -1364,6 +1573,9 @@ impl App {
+         let held = [Button::Select, Button::East].map(|button| self.gamepads.holding_meaning(button));
+         let pressed = [0, 1].map(|i| held[i] && !self.help_pad[i]);
+         self.help_pad = held;
++        if self.capture.is_some() {
++            return help;
++        }
+         if pressed[0] && free {
+             HELP_ASKS.fetch_or(HELP_TOGGLE, std::sync::atomic::Ordering::Relaxed);
+         }
+@@ -1412,6 +1624,12 @@ impl App {
+         }
+         set_pad_kind(self.gamepads.kind());
+         for button in pressed {
++            if no_menu() {
++                if self.menus.message.is_some() && matches!(pad_kind().meaning(button), gilrs::Button::South | gilrs::Button::East) {
++                    self.read_message();
++                }
++                continue;
++            }
+             if let Some(index) = self.menus.rebinding_pad.take() {
+                 if let Some((_, bound)) = self.settings.pad.all_mut().into_iter().nth(index) {
+                     *bound = button;
+@@ -1456,7 +1674,7 @@ impl App {
+         !self.pointer_taken(consumed) && !self.menu_up && !self.touch_shown && !grid_up()
+     }
+ 
+-    /// Tab is a front end's screen over the game (Frontend::grid): while the game is in play
++    /// a front end's screen over the game (Frontend::grid) has its key: while the game is in play
+     fn grid_key(&self) -> bool {
+         self.game.is_some() && frontend().is_some_and(|frontend| frontend.grid) && (grid_up() || ESCAPE_STARTS.load(std::sync::atomic::Ordering::Relaxed))
+     }
+@@ -1593,6 +1811,22 @@ impl App {
+                 return;
+             }
+         }
++        // a front end's own controls on it, as on a key; over its screen the left one is the pointer's
++        if pressed && !self.menus.over_game() && !(grid_up() && button == MouseButton::Left) && self.is_grid_bind(Bind::Mouse(button)) {
++            if grid_up() || self.mouse_in_play(consumed) {
++                GRID_ASKS.fetch_or(HELP_TOGGLE, std::sync::atomic::Ordering::Relaxed);
++            }
++            return;
++        }
++        let own = with_extras(|extras| extras.uses(ExtraInput::Mouse(button))) || own_controls(|own| own.action.contains(&Bind::Mouse(button)) || own.grid == Bind::Mouse(button));
++        if own {
++            let playing = self.mouse_in_play(consumed);
++            with_extras(|extras| extras.hold(ExtraInput::Mouse(button), pressed && playing));
++            self.action_bind(Bind::Mouse(button), pressed, playing);
++            if pressed && playing {
++                with_extras(|extras| extras.mouse(button, &self.settings.keys, &self.settings.pad));
++            }
++        }
+         // a mouse button bound to a console button is that button in play
+         let bound = self.settings.keys.binds(Bind::Mouse(button));
+         if bound {
+@@ -1605,7 +1839,7 @@ impl App {
+             self.mouse_down = pressed && !self.pointer_taken(consumed);
+             self.touch();
+         }
+-        if button == MouseButton::Right && !bound {
++        if button == MouseButton::Right && !bound && !own {
+             // over a front end's own menu the mouse is that menu's
+             let pressed = pressed && !self.pointer_taken(consumed) && !self.menu_up && !grid_up();
+             self.tilting_from = pressed.then_some(self.cursor);
+@@ -1718,6 +1952,17 @@ impl App {
+             volume: self.settings.volume,
+             options: self.settings.frontend.clone(),
+             save_failed: settings::save_failed(),
++            mute: self.settings.mute,
++            show_fps: self.settings.show_fps,
++            language: self.settings.language,
++            started_language: self.started.unwrap_or(self.settings.language),
++            renderer: self.settings.renderer,
++            running_renderer: match self.backend {
++                Some(Backend::OpenGl { .. }) => Renderer::OpenGl,
++                _ => Renderer::Vulkan,
++            },
++            only_opengl: self.vulkan_failed,
++            pads: self.gamepads.any(),
+         };
+         *FRONT_SETTINGS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(view);
+     }
+@@ -1752,6 +1997,16 @@ impl App {
+                     self.settings.frontend.insert(key, on);
+                     save = true;
+                 }
++                Change::Value(key, value) => {
++                    self.settings.frontend_values.insert(key, value);
++                    save = true;
++                }
++                Change::Mute(mute) => (self.settings.mute, save) = (mute, true),
++                Change::ShowFps(show) => (self.settings.show_fps, save) = (show, true),
++                Change::Language(language) => (self.settings.language, save) = (language, true),
++                Change::Renderer(renderer) => (self.settings.renderer, save) = (renderer, true),
++                Change::Keys(keys) => (self.settings.keys, save) = (*keys, true),
++                Change::Pad(pad) => (self.settings.pad, save) = (*pad, true),
+             }
+         }
+         if save {
+@@ -1759,6 +2014,18 @@ impl App {
+         }
+     }
+ 
++    /// a report a front end's page asked for (ask_report), also written to the data folder
++    fn make_report(&mut self) {
++        if !REPORT_ASK.swap(false, std::sync::atomic::Ordering::Relaxed) {
++            return;
++        }
++        let Some(game) = &self.game else { return };
++        let text = report::text(&game.name, &game.system);
++        let file = self.data_dir.as_ref().map(|dir| dir.join("report.txt"));
++        let written = file.is_some_and(|file| std::fs::write(&file, &text).inspect_err(|error| log::warn!("could not write {}, {error}", file.display())).is_ok());
++        *REPORT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((text, written));
++    }
++
+     /// full screen now (a background run's pretended one)
+     fn full_screen(&self) -> bool {
+         if frontend().is_some_and(|frontend| frontend.background) {
+@@ -1807,6 +2074,7 @@ impl App {
+     fn apply_settings(&mut self) {
+         self.settings.save();
+         self.active = self.settings.for_game(self.program_id());
++        tell_settings(&self.settings);
+         if let Some(game) = &mut self.game {
+             if game.system.gpu.interpolates() != self.active.frame_interpolation {
+                 let on = game.system.set_interpolation(self.active.frame_interpolation);
+@@ -2221,6 +2489,7 @@ impl App {
+         self.poll_choice();
+         self.poll_gamepads();
+         self.take_front_changes();
++        self.make_report();
+         self.publish_front_settings();
+         // a room that went away takes the game's local wireless w/ it
+         if self.room.as_ref().is_some_and(|room| !room.open()) {
+@@ -2304,11 +2573,33 @@ impl App {
+     fn script_keys(&mut self) {
+         let Some(script) = &mut self.script else { return };
+         for (key, pressed) in script.key_changes() {
++            self.raw_key(key, pressed);
++            // held as a wait for a key began or ended, see stale_input
++            if self.stale_keys.contains(&key) {
++                self.stale_keys.retain(|&stale| pressed || stale != key);
++                continue;
++            }
++            if pressed && self.capture.is_some() {
++                self.captured(Captured::Key(key));
++                continue;
++            }
++            if pressed && no_menu() && self.menus.message.is_some() {
++                if matches!(key, KeyCode::Enter | KeyCode::Escape) {
++                    self.read_message();
++                }
++                continue;
++            }
++            if self.is_grid_bind(Bind::Key(key)) {
++                if pressed && !self.menus.over_game() {
++                    GRID_ASKS.fetch_or(HELP_TOGGLE, std::sync::atomic::Ordering::Relaxed);
++                }
++                continue;
++            }
+             if pressed {
+                 set_input_scheme(Scheme::Keyboard);
+                 set_mouse_used_last(false);
+                 // the menu key opens and closes Zakuro's menu, as a real press does (see key)
+-                if self.game.is_some() && Some(key) == frontend().and_then(|frontend| frontend.menu_key) {
++                if self.game.is_some() && !no_menu() && Some(key) == frontend().and_then(|frontend| frontend.menu_key) {
+                     self.menus.menu_open = !self.menus.menu_open;
+                     self.keyboard.release();
+                     continue;
+@@ -2321,13 +2612,17 @@ impl App {
+                     self.toggle_fullscreen();
+                     continue;
+                 }
++                match key {
++                    KeyCode::F5 if self.game.is_some() => self.save_state(),
++                    KeyCode::F8 if self.game.is_some() => self.load_state(),
++                    KeyCode::F9 if !no_menu() => self.set_layout(self.active.layout.next()),
++                    _ => {}
++                }
+             }
+             self.keyboard.key(winit::keyboard::PhysicalKey::Code(key), pressed);
+             // a front end's action key, as a real press (see key)
+-            if frontend().is_some_and(|frontend| frontend.action_keys.contains(&key)) && extras::free(ExtraInput::Key(key), &self.settings.keys, &self.settings.pad) {
+-                self.action_held = pressed && ACTION_BUTTONS.load(std::sync::atomic::Ordering::Relaxed) & 0xFFFF != 0;
+-            }
+-            with_extras(|extras| extras.hold_key(key, pressed));
++            self.action_bind(Bind::Key(key), pressed, true);
++            with_extras(|extras| extras.hold(ExtraInput::Key(key), pressed));
+             if pressed {
+                 with_extras(|extras| extras.key(key, &self.settings.keys, &self.settings.pad));
+             }
+@@ -2357,7 +2652,14 @@ impl App {
+         // its mouse buttons and motion, thru the same paths as real ones
+         if let Some((buttons, motion)) = self.script.as_mut().map(Script::mouse_changes) {
+             for (button, pressed) in buttons {
+-                self.mouse_button(button, pressed, false);
++                self.raw_button(button, pressed);
++                if self.stale_mouse.contains(&button) {
++                    self.stale_mouse.retain(|&stale| pressed || stale != button);
++                } else if pressed && self.capture.is_some() {
++                    self.captured(Captured::Mouse(button));
++                } else {
++                    self.mouse_button(button, pressed, false);
++                }
+             }
+             if motion != [0.0; 2] && self.mouse_in_play(false) {
+                 mouse_aim_add(motion[0], motion[1]);
+@@ -2373,6 +2675,7 @@ impl App {
+             set_input_scheme(Scheme::Controller);
+         }
+         set_pad_kind(self.gamepads.kind());
++        let capturing = self.capture_frame();
+         let help = self.help_frame();
+         self.gamepads.follow_menu(menu_buttons);
+         let ignored = zakuro_core::services::hid::PadState::from_bits_truncate(IGNORE_HELD.swap(0, std::sync::atomic::Ordering::Relaxed));
+@@ -2393,11 +2696,14 @@ impl App {
+             None => {
+                 let keyboard = self.keyboard.state();
+                 let mut input = self.gamepads.apply_but(keyboard, &layered.taken, layered.circle.is_some());
++                // a front end's say in the buttons, the keyboard's and the controllers' apart
++                let pads = self.gamepads.apply_but(Default::default(), &layered.taken, true).buttons.bits() | layered.buttons;
++                let [keys, pads] = filtered(keyboard.buttons.bits(), pads);
++                input.buttons = zakuro_core::services::hid::PadState::from_bits_truncate(keys | pads);
+                 if let Some(script) = &self.script {
+                     input.buttons |= script.held().0;
+                 }
+-                // the layout's buttons, and its circle pad unless the keys move it
+-                input.buttons |= zakuro_core::services::hid::PadState::from_bits_truncate(layered.buttons);
++                // the layout's circle pad unless the keys move it
+                 if let Some([x, y]) = layered.circle {
+                     if keyboard.circle_x == 0.0 && keyboard.circle_y == 0.0 {
+                         (input.circle_x, input.circle_y) = (x, y);
+@@ -2413,8 +2719,8 @@ impl App {
+                 if menu.is_some() {
+                     input.touch = None;
+                 }
+-                // a menu under a help screen takes nothing
+-                if help == Help::OverMenu {
++                // a menu under a help screen takes nothing, nor one waiting for a key
++                if help == Help::OverMenu || capturing {
+                     input = Default::default();
+                 }
+                 // a front end's action key: the button its game names now, never with what blocks it
+@@ -2674,6 +2980,20 @@ impl App {
+         Some(zakuro_core::cheats::path(self.data_dir.as_ref()?, program_id))
+     }
+ 
++    /// turns off the cheats that are on: there's no menu to do it in any more. The file keeps them
++    fn cheats_off(&mut self) {
++        let Some(game) = &mut self.game else { return };
++        let mut on = game.system.cheats.iter_mut().filter(|cheat| cheat.enabled && !cheat.builtin).peekable();
++        if on.peek().is_none() {
++            return;
++        }
++        for cheat in on {
++            log::info!("the cheat {} is turned off, there's no menu for them any more", cheat.name);
++            cheat.enabled = false;
++        }
++        self.save_cheats();
++    }
++
+     /// writes the running game's cheats to their file
+     fn save_cheats(&mut self) {
+         let (Some(path), Some(game)) = (self.cheats_path(), &self.game) else { return };
+@@ -3153,18 +3473,23 @@ pub fn console_key_name(button: &str) -> Option<String> {
+     console_bind(button).map(menus::bind_name)
+ }
+ 
+-/// what a console button is on, by the settings' name for it (see console_key_name)
++/// the name of a key or a mouse button, as console_key_name has it
++pub fn bind_name(bind: Bind) -> String {
++    menus::bind_name(bind)
++}
++
++/// what a console button is on, by the settings' name for it (see console_key_name), none when it's on nothing
+ pub fn console_bind(button: &str) -> Option<Bind> {
+     let mut keys = CONSOLE_KEYS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()?;
+     let bind = keys.all_mut().into_iter().find(|(name, _)| *name == button).map(|(_, key)| *key);
+-    bind
++    bind.filter(|&bind| bind != Bind::None)
+ }
+ 
+ /// the controller button a console button is on, as gilrs names it ("South", "East",
+ /// "LeftTrigger", "DPadUp"...); the circle pad is the left stick, the C stick the right one
+ pub fn console_pad_button(button: &str) -> Option<String> {
+     let mut pad = CONSOLE_PAD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()?;
+-    let name = pad.all_mut().into_iter().find(|(name, _)| *name == button).map(|(_, bound)| format!("{bound:?}"));
++    let name = pad.all_mut().into_iter().find(|(name, bound)| *name == button && **bound != PadButton::Unknown).map(|(_, bound)| format!("{bound:?}"));
+     name
+ }
+ 
+@@ -3202,6 +3527,121 @@ pub extern "C" fn zakuro_extras_held() -> u32 {
+     with_extras(|extras| extras.held_bits(&keys, &pad))
+ }
+ 
++/// what a front end's own controls are on, see set_own_controls
++#[derive(Default)]
++struct OwnControls {
++    action: Vec<Bind>,
++    grid: Option<Bind>,
++}
++
++static OWN_CONTROLS: std::sync::Mutex<Option<OwnControls>> = std::sync::Mutex::new(None);
++
++/// OwnControls's binds, the front end's first ones till it sets others
++struct OwnBinds<'a> {
++    action: &'a [Bind],
++    grid: Bind,
++}
++
++fn own_controls<T>(ask: impl FnOnce(OwnBinds) -> T) -> T {
++    let own = OWN_CONTROLS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++    let first = frontend().map_or(&[][..], |frontend| &frontend.action_keys);
++    let grid = own.as_ref().and_then(|own| own.grid).unwrap_or(Bind::Key(KeyCode::Tab));
++    ask(OwnBinds { action: own.as_ref().map_or(first, |own| &own.action), grid })
++}
++
++/// for a front end that lets the player move its own controls: what they're on from now on, in place of
++/// Frontend::extras, Frontend::action_keys and Tab for Frontend::grid; Bind::None: on nothing
++pub fn set_own_controls(extras: Vec<Extra>, action: Vec<Bind>, grid: Bind) {
++    with_extras(|own| own.set_controls(extras));
++    *OWN_CONTROLS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(OwnControls { action, grid: Some(grid) });
++}
++
++fn extra_input(bind: Bind) -> Option<ExtraInput> {
++    match bind {
++        Bind::None => None,
++        Bind::Key(key) => Some(ExtraInput::Key(key)),
++        Bind::Mouse(button) => Some(ExtraInput::Mouse(button)),
++    }
++}
++
++/// tells the front end the settings, see Frontend::settings_changed
++fn tell_settings(settings: &Settings) {
++    if let Some(told) = frontend().and_then(|frontend| frontend.settings_changed) {
++        told(settings);
++    }
++}
++
++static ACTION_PRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// the front end's action key (set_own_controls) pressed since the last call while its screen was over the game
++/// (Frontend::grid): it chooses there
++pub fn take_action_press() -> bool {
++    ACTION_PRESS.swap(false, std::sync::atomic::Ordering::Relaxed)
++}
++
++type ButtonsFilter = Box<dyn FnMut(u32, u32) -> [u32; 2] + Send>;
++static BUTTONS_FILTER: std::sync::Mutex<Option<ButtonsFilter>> = std::sync::Mutex::new(None);
++
++/// a front end's say in what the game gets, each frame it runs: the console's buttons (PadState bits, see PadLayered)
++/// the keyboard and mouse hold and those the controllers do, by the bindings and set_pad_layer; what it
++/// answers goes on instead
++pub fn set_buttons_filter(filter: impl FnMut(u32, u32) -> [u32; 2] + Send + 'static) {
++    *BUTTONS_FILTER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(filter));
++}
++
++fn filtered(keys: u32, pads: u32) -> [u32; 2] {
++    BUTTONS_FILTER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut().map_or([keys, pads], |filter| filter(keys, pads))
++}
++
++/// what came while a front end waited for a key or a button, see start_capture
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Captured {
++    Key(KeyCode),
++    Mouse(MouseButton),
++    /// the wheel turned
++    Wheel,
++    /// a controller's button, by place, and what it was on
++    Pad(PadButton, PadKind),
++    /// Escape or a controller's Start pressed, the window left, the last controller unplugged
++    Cancelled,
++}
++
++/// a wait to start (of which device) or to end, for the next frame
++static CAPTURE_ASK: std::sync::Mutex<Option<Option<Scheme>>> = std::sync::Mutex::new(None);
++static CAPTURED: std::sync::Mutex<Option<Captured>> = std::sync::Mutex::new(None);
++
++/// for a front end's page that sets a key or a button: from the next frame on every press is only that, for take_captured,
++/// till stop_capture. Only the device's own presses count, once all that was held is let go, and again once
++/// that one is
++pub fn start_capture(device: Scheme) {
++    *CAPTURED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
++    *CAPTURE_ASK.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Some(device));
++}
++
++/// what got pressed since the last call, the first
++pub fn take_captured() -> Option<Captured> {
++    CAPTURED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take()
++}
++
++/// the wait is over; what's held down now does nothing till let go
++pub fn stop_capture() {
++    *CAPTURE_ASK.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(None);
++}
++
++static REPORT_ASK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++static REPORT: std::sync::Mutex<Option<(String, bool)>> = std::sync::Mutex::new(None);
++
++/// asks for the info a report needs, made at the next frame, see take_report
++pub fn ask_report() {
++    REPORT_ASK.store(true, std::sync::atomic::Ordering::Relaxed);
++}
++
++/// the info asked for, to copy, w/o the player's name or home folder in it, and whether it's also in the data
++/// folder's report.txt
++pub fn take_report() -> Option<(String, bool)> {
++    REPORT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take()
++}
++
+ static QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+ 
+ /// the settings a front end's own page shows (Frontend::own_settings), as they are now
+@@ -3220,6 +3660,17 @@ pub struct FrontSettings {
+     pub options: std::collections::BTreeMap<String, bool>,
+     /// the last time the settings were saved, they couldn't be
+     pub save_failed: bool,
++    pub mute: bool,
++    pub show_fps: bool,
++    /// the console's language chosen, and the one the game started in
++    pub language: Language,
++    pub started_language: Language,
++    /// the renderer chosen and the one that runs; Vulkan can't start here, so there's only the other
++    pub renderer: Renderer,
++    pub running_renderer: Renderer,
++    pub only_opengl: bool,
++    /// a controller is plugged in
++    pub pads: bool,
+ }
+ 
+ /// a change a front end's own page makes, saved at once (the window's only w/ a window_key)
+@@ -3233,6 +3684,17 @@ pub enum Change {
+     Volume(f32),
+     /// one of the front end's options (Frontend::options), from the next start
+     Option(String, bool),
++    /// something else it keeps, by a key of its own (Settings::frontend_values)
++    Value(String, String),
++    /// at once
++    Mute(bool),
++    ShowFps(bool),
++    /// from the next start
++    Language(Language),
++    Renderer(Renderer),
++    /// the console's buttons, at once
++    Keys(Box<Keys>),
++    Pad(Box<PadButtons>),
+ }
+ 
+ static FRONT_SETTINGS: std::sync::Mutex<Option<FrontSettings>> = std::sync::Mutex::new(None);
+@@ -3294,6 +3756,9 @@ pub struct MenuPresses {
+     pub down: bool,
+     pub left: bool,
+     pub right: bool,
++    /// the page before and the one after, where a menu has pages (MENU_PAGES: Q and E too)
++    pub l: bool,
++    pub r: bool,
+ }
+ 
+ /// the console's buttons pressed since the last call, for a front end's own dialog
+@@ -3316,6 +3781,8 @@ fn menu_buttons(bits: u32) -> MenuPresses {
+         a: bits.contains(PadState::A),
+         b: bits.contains(PadState::B),
+         start: bits.contains(PadState::START),
++        l: bits.contains(PadState::L),
++        r: bits.contains(PadState::R),
+         up: bits.contains(PadState::UP),
+         down: bits.contains(PadState::DOWN),
+         left: bits.contains(PadState::LEFT),
+@@ -3675,6 +4142,7 @@ fn script_pad(name: &str) -> Option<gilrs::Button> {
+         "lt" => Button::LeftTrigger2,
+         "rt" => Button::RightTrigger2,
+         "view" => Button::Select,
++        "home" => Button::Mode,
+         "start" => Button::Start,
+         "ls" => Button::LeftThumb,
+         "rs" => Button::RightThumb,
+@@ -3712,6 +4180,20 @@ fn script_key(name: &str) -> Option<winit::keyboard::KeyCode> {
+         "left" => KeyCode::ArrowLeft,
+         "right" => KeyCode::ArrowRight,
+         "f2" => KeyCode::F2,
++        "f1" => KeyCode::F1,
++        "f5" => KeyCode::F5,
++        "f8" => KeyCode::F8,
++        "f9" => KeyCode::F9,
++        "f10" => KeyCode::F10,
++        "backquote" => KeyCode::Backquote,
++        "tab" => KeyCode::Tab,
++        "alt" => KeyCode::AltLeft,
++        "caps" => KeyCode::CapsLock,
++        "0" => KeyCode::Digit0,
++        "1" => KeyCode::Digit1,
++        "2" => KeyCode::Digit2,
++        "3" => KeyCode::Digit3,
++        "4" => KeyCode::Digit4,
+         "shift" => KeyCode::ShiftLeft,
+         "ctrl" => KeyCode::ControlLeft,
+         "f11" => KeyCode::F11,
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index 637ff7a..210ff73 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -201,7 +201,7 @@ fn cover(area: Vec2, picture: [usize; 2]) -> egui::Rect {
+ impl Menus {
+     /// is something open that stops the game while it is
+     pub fn over_game(&self) -> bool {
+-        self.menu_open || self.settings_open || self.game_settings.is_some()
++        self.menu_open || self.settings_open || self.game_settings.is_some() || (self.message.is_some() && crate::no_menu())
+     }
+ 
+     /// the library, filling the window, waiting are the games waiting for their turn to recompile
+@@ -991,6 +991,12 @@ impl Menus {
+         action
+     }
+ 
++    /// the message was read, its window goes
++    pub fn close_message(&mut self) {
++        self.message = None;
++        self.report = None;
++    }
++
+     pub fn message(&mut self, ctx: &egui::Context) {
+         let Some(text) = self.message.clone() else { return };
+         // a line of recompiles that all fail makes it long, and it scrolls to keep the OK that closes it on the screen
+@@ -1009,8 +1015,7 @@ impl Menus {
+                         }
+                     }
+                     if ui.button("OK").clicked() {
+-                        self.message = None;
+-                        self.report = None;
++                        self.close_message();
+                     }
+                 });
+             });
+@@ -1185,6 +1190,7 @@ fn progress(ui: &mut egui::Ui, job: &Job) {
+ /// a binding as the settings show it: a key's name, "Mouse left" and the like
+ pub fn bind_name(bind: crate::settings::Bind) -> String {
+     match bind {
++        crate::settings::Bind::None => "Not set".to_owned(),
+         crate::settings::Bind::Key(key) => key_name(key),
+         crate::settings::Bind::Mouse(button) => format!("Mouse {}", format!("{button:?}").to_lowercase()),
+     }
+diff --git a/crates/zakuro/src/report.rs b/crates/zakuro/src/report.rs
+index becb927..890a28a 100644
+--- a/crates/zakuro/src/report.rs
++++ b/crates/zakuro/src/report.rs
+@@ -148,6 +148,54 @@ pub fn text(name: &str, system: &System) -> String {
+         out.push('\n');
+     }
+     out.push_str("```\n");
++    without_the_player(&out)
++}
++
++/// a report gets pasted in public: no home folder, and no name of the player's or the computer's in it
++fn without_the_player(text: &str) -> String {
++    let var = |name: &str| std::env::var(name).ok().filter(|value| value.chars().count() > 1);
++    let homes: Vec<String> = ["USERPROFILE", "HOME"].into_iter().filter_map(var).collect();
++    let names: Vec<String> = ["USERNAME", "USER", "LOGNAME"].into_iter().filter_map(var).collect();
++    let computers: Vec<String> = ["COMPUTERNAME", "HOSTNAME"].into_iter().filter_map(var).collect();
++    cleaned(text, &homes, &names, &computers)
++}
++
++fn cleaned(text: &str, homes: &[String], names: &[String], computers: &[String]) -> String {
++    let mut text = text.to_owned();
++    for home in homes {
++        // as it is, w/ the other slashes, and as a debug print has it
++        for form in [home.replace('\\', "\\\\"), home.clone(), home.replace('\\', "/")] {
++            text = replaced(&text, &form, "~", false);
++        }
++    }
++    for name in names {
++        text = replaced(&text, name, "(user)", true);
++    }
++    for computer in computers {
++        text = replaced(&text, computer, "(computer)", true);
++    }
++    text
++}
++
++/// what in text, in any case, w/ another in its place; word: not as a part of a longer word
++fn replaced(text: &str, what: &str, with: &str, word: bool) -> String {
++    let chars: Vec<char> = text.chars().collect();
++    let what: Vec<char> = what.chars().collect();
++    let same = |a: char, b: char| a == b || a.to_lowercase().eq(b.to_lowercase());
++    let mut out = String::with_capacity(text.len());
++    let mut at = 0;
++    while at < chars.len() {
++        let end = at + what.len();
++        let fits = !what.is_empty() && end <= chars.len() && chars[at..end].iter().zip(&what).all(|(&a, &b)| same(a, b));
++        let inside = word && (at > 0 && chars[at - 1].is_alphanumeric() || chars.get(end).is_some_and(|next| next.is_alphanumeric()));
++        if fits && !inside {
++            out.push_str(with);
++            at = end;
++        } else {
++            out.push(chars[at]);
++            at += 1;
++        }
++    }
+     out
+ }
+ 
+@@ -212,6 +260,15 @@ mod tests {
+         assert_eq!(device("presenting at 60 Hz"), None);
+     }
+ 
++    #[test]
++    fn a_report_names_neither_the_player_nor_their_home() {
++        let own = |list: &[&str]| list.iter().map(|&text| text.to_owned()).collect::<Vec<_>>();
++        let text = "saved to C:\\Users\\Jo Doe\\AppData\\1.state\nopen \"C:\\\\Users\\\\jo doe\\\\x\" c:/users/Jo Doe/y\nD:\\Jo Doe\\game.cci on JOPC, Jo Doerr's";
++        let clean = cleaned(text, &own(&["C:\\Users\\Jo Doe"]), &own(&["Jo Doe"]), &own(&["JOPC"]));
++        assert_eq!(clean, "saved to ~\\AppData\\1.state\nopen \"~\\\\x\" ~/y\nD:\\(user)\\game.cci on (computer), Jo Doerr's");
++        assert_eq!(cleaned("nothing", &[], &[], &[]), "nothing");
++    }
++
+     #[test]
+     fn product_codes_name_their_region() {
+         assert_eq!(region("CTR-P-ARAP"), "EUR");
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 1446443..6bc2578 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -323,9 +323,10 @@ impl MicrophoneSource {
+     }
+ }
+ 
+-/// what a console button is on: a key, or a mouse button
++/// what a console button is on: a key, or a mouse button, or nothing
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub enum Bind {
++    None,
+     Key(KeyCode),
+     Mouse(winit::event::MouseButton),
+ }
+@@ -343,7 +344,7 @@ impl Bind {
+     pub fn key(self) -> Option<KeyCode> {
+         match self {
+             Bind::Key(key) => Some(key),
+-            Bind::Mouse(_) => None,
++            Bind::Mouse(_) | Bind::None => None,
+         }
+     }
+ }
+@@ -354,10 +355,23 @@ impl From<KeyCode> for Bind {
+     }
+ }
+ 
+-// in settings.toml a key by its name ("KeyX"), a mouse button as "MouseLeft" and the like
++impl Bind {
++    /// what settings.toml calls it, none for a mouse button it can't name
++    pub fn to_text(self) -> Option<String> {
++        toml::Value::try_from(self).ok()?.as_str().map(str::to_owned)
++    }
++
++    /// what one of those names means
++    pub fn from_text(text: &str) -> Option<Bind> {
++        toml::Value::String(text.to_owned()).try_into().ok()
++    }
++}
++
++// in settings.toml a key by its name ("KeyX"), a mouse button as "MouseLeft" and the like, nothing as "None"
+ impl Serialize for Bind {
+     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+         match self {
++            Bind::None => serializer.serialize_str("None"),
+             Bind::Key(key) => key.serialize(serializer),
+             Bind::Mouse(button) => match Bind::MOUSE.iter().find(|(_, b)| b == button) {
+                 Some((name, _)) => serializer.serialize_str(name),
+@@ -371,6 +385,9 @@ impl<'de> Deserialize<'de> for Bind {
+     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Bind, D::Error> {
+         use serde::de::IntoDeserializer;
+         let name = String::deserialize(deserializer)?;
++        if name == "None" {
++            return Ok(Bind::None);
++        }
+         if let Some((_, button)) = Bind::MOUSE.iter().find(|(n, _)| *n == name) {
+             return Ok(Bind::Mouse(*button));
+         }
+@@ -666,7 +683,9 @@ pub struct Settings {
+     pub room_port: u16,
+     /// a front end's own on/off options (crate::FrontendOption), by key
+     pub frontend: std::collections::BTreeMap<String, bool>,
+-    /// a front end's key updates already made (Frontend::key_update), by name
++    /// and what else it keeps (crate::Change::Value), by key
++    pub frontend_values: std::collections::BTreeMap<String, String>,
++    /// a front end's key updates and its settings update already made (Frontend::key_updates, settings_update), by name
+     pub key_updates: Vec<String>,
+ }
+ 
+@@ -709,6 +728,7 @@ impl Default for Settings {
+             room_name: String::new(),
+             room_port: zakuro_core::room::DEFAULT_PORT,
+             frontend: std::collections::BTreeMap::new(),
++            frontend_values: std::collections::BTreeMap::new(),
+             key_updates: Vec::new(),
+         }
+     }
+@@ -757,6 +777,9 @@ impl Settings {
+         if let Some(own) = program_id.and_then(|id| self.per_game.get(&game_key(id))) {
+             own.over(&mut settings);
+         }
++        if let Some(shape) = crate::frontend().and_then(|frontend| frontend.top_shape) {
++            settings.top_shape = shape;
++        }
+         settings
+     }
+ 
+@@ -779,15 +802,26 @@ impl Settings {
+         zakuro_gpu::Stereo { mode: self.stereo.mode(), swap: self.swap_eyes }
+     }
+ 
++    /// whether something is so of the settings as saved, before load's updates
++    pub(crate) fn is_done(done: impl FnOnce(&Settings) -> bool) -> bool {
++        done(&Settings::read())
++    }
++
+     /// the saved settings, or the defaults when there are none, w/ the front end's key update made
+     pub fn load() -> Settings {
+         let mut settings = Settings::read();
+-        if settings.update_keys() {
++        let updated = settings.update_keys();
++        if settings.update_whole() || updated {
+             settings.save();
+         }
+         settings
+     }
+ 
++    /// settings from a file's text, none when it can't be read
++    pub fn from_text(text: &str) -> Option<Settings> {
++        toml::from_str(text).ok()
++    }
++
+     /// makes the front end's key updates not made yet, in order, each once; a key moves only if
+     /// it's still on its old one; whether it did anything
+     fn update_keys(&mut self) -> bool {
+@@ -797,6 +831,25 @@ impl Settings {
+         keys | resolution.is_some_and(|(name, old)| self.apply_resolution_update(&name, old))
+     }
+ 
++    /// makes the front end's own update of the settings, once, the file as it was kept beside the new one;
++    /// whether it did anything
++    fn update_whole(&mut self) -> bool {
++        let Some((name, update)) = crate::frontend().and_then(|frontend| frontend.settings_update.clone()) else { return false };
++        if self.key_updates.contains(&name) {
++            return false;
++        }
++        if let Some(path) = path().filter(|path| path.exists()) {
++            let kept = path.with_file_name(format!("settings.before-{name}.toml"));
++            match std::fs::copy(&path, &kept) {
++                Ok(_) => log::info!("the settings are updated ({name}), the file as it was is kept as {}", kept.display()),
++                Err(error) => log::warn!("the settings file could not be kept as {}, {error}", kept.display()),
++            }
++        }
++        update(self);
++        self.key_updates.push(name);
++        true
++    }
++
+     /// a resolution still on the old default becomes Auto (0), once; whether it did anything
+     pub(crate) fn apply_resolution_update(&mut self, name: &str, old: u32) -> bool {
+         if self.key_updates.iter().any(|done| done == name) {
+@@ -913,8 +966,15 @@ mod tests {
+         settings.keys.a = Bind::Key(KeyCode::KeyK);
+         settings.keys.y = Bind::Mouse(winit::event::MouseButton::Left);
+         settings.pad.a = Button::South;
++        settings.keys.zl = Bind::None;
++        settings.pad.zr = Button::Unknown;
++        settings.frontend_values.insert("aim".into(), "LeftTrigger2".into());
+         let text = toml::to_string_pretty(&settings).unwrap();
+         assert_eq!(toml::from_str::<Settings>(&text).unwrap(), settings);
++        for bind in [Bind::None, Bind::Key(KeyCode::ControlLeft), Bind::Mouse(winit::event::MouseButton::Back)] {
++            assert_eq!(bind.to_text().and_then(|text| Bind::from_text(&text)), Some(bind));
++        }
++        assert_eq!(Bind::from_text("KeyWhat"), None);
+     }
+ 
+     #[test]
+-- 
+2.45.0
+

@@ -432,10 +432,10 @@ fn turn_button(page: usize) -> &'static str {
     if page == 0 { "R" } else { "L" }
 }
 
-/// its prompt: LB or RB (as bound), on the keyboard always Q and E (zakuro's MENU_PAGES)
+/// its prompt: LB or RB, on the keyboard always Q and E (zakuro's MENU_PAGES)
 fn prompt(button: &'static str, scheme: Scheme) -> Prompt {
     match scheme {
-        Scheme::Controller => Prompt::Button(super::super::pad_letter(button)),
+        Scheme::Controller => Prompt::Button(super::super::menu_letter(button)),
         Scheme::Keyboard => Prompt::Key(if button == "L" { "Q" } else { "E" }.into()),
     }
 }

@@ -58,7 +58,7 @@ First match wins:
 
 ## Labels
 
-The console buttons keep their names in the code and in F2's settings; only what is shown changes.
+The console buttons keep their names in the code and in `settings.toml`; only what is shown changes.
 
 | Place (gilrs) | Xbox | PS5 | Switch | Deck |
 |---|---|---|---|---|
@@ -77,8 +77,6 @@ The console buttons keep their names in the code and in F2's settings; only what
   menu bars (`menu_prompt`), the wheel, the scheme icon and pad.rs `prompt_letters` each name Xbox buttons. All must ask the
   same table, so no screen can show another device's label.
 - Applies in **every control type**: TYPE B, C and D keep their layout and get the right labels.
-- F2's own list says "Bottom face", "LB / L1": right for any pad. Proposed: "LB / L1 / L" and "LT / L2 / ZL" (and the right
-  ones), so Switch is there too.
 
 ## Mapping
 
@@ -145,7 +143,8 @@ The rule stays: the prompt shows the button that answers it, on the pad used las
 - **PS5 shapes** are not in the game's letter table. They are drawn in the disc's place the way the keyboard's keys are
   (`prompt_keys.rs`, look B for keys; PS5 shapes are DARK, as the game's own letters). Visual: mock 20. The item panel's fixed letter follows the same table.
 - TYPE C on PS5 and Deck keeps the game's "L" / "R" (the 2026-12-22 answer), though they print L1 / R1.
-- A button the disc can't show (a trigger or stick click bound in F2): the game's letter stays, as today.
+- **Moved buttons** (2026-12-28): the plain action shows the button Action is on. One the disc can't show (a shoulder or trigger in TYPE A, the D-pad, a stick click)
+  is drawn in the disc's place: its name as a key's, the D-pad and a stick as in the lessons. A grab's letter in TYPE A never moves.
 - **Changing device with a prompt up:** the next frame shows the new pad's button. A grab's icon asks for its letter only once,
   so a change from Xbox to Switch or PS5 mid-grab can't come from the game's table alone: draw it as the item panel's letter is
   (`sheet_letter`), or as the PS5 shape.
@@ -263,17 +262,14 @@ What RE4 found with SDL3; "?" is unverified. gilrs is untested for all but Xbox 
   connecting.
 - A Bluetooth pad is never named "works" in the README until it was tried.
 
-## F2 rebinding
+## Moving buttons
 
-- Bindings are kept **by place** and are one set for all pads, as today. Settings files stay as they are, also if the
-  reader changes.
-- The TYPE A layout's test (`bindings_ours`) looks at places, so it is the same for every pad. With any of its buttons moved it
-  is off, on every pad, and help shows the player's own bindings with the pad's labels.
-- Select and Back in menus can't be rebound: A / B, Cross / Circle, printed A / B.
-- With the layout off, a Switch pad has zakuro's layout by place, so A isn't Action there any more; help and the prompts say so.
-- While F2 waits for a button, a trackpad touch or tap, a screen tap and Steam's fake keys are not taken as the answer.
-- **Home, PS and the Switch's Home open F2's menu** (`Button::Mode`). Unverified whether Steam or the system takes that button
-  first. The Deck has no F2 key: check whether F2's menu can be reached there at all (the Steam button is Steam's).
+- On RECOMP SETTINGS' CONTROLLER page since 2026-12-27 (`DESIGN-CONTROLS.md`, "The player's own buttons"); before, in zakuro's F2 menu.
+- One set for all pads: TYPE A's own table by what a button means (a Switch's A and B by their letter), TYPE B, C and D's by place.
+- Select and Back in menus can't be moved: A / B, Cross / Circle, printed A / B.
+- With a layout from before that page, TYPE A has zakuro's layout by place, so on a Switch A isn't Action; help and the prompts say so.
+- While a control waits, a trackpad touch or tap, a screen tap and Steam's fake keys are not taken as the answer.
+- **Home, PS and the Switch's Home do nothing** in the game: Windows and Steam have their own use of them.
 
 ## gilrs or SDL3: for dev-recomp to check
 
@@ -330,7 +326,7 @@ the user's real hardware.
 3. [script] Menus: select and back; on switch East selects and South goes back. A button held across the pause doesn't change
    meaning.
 4. [script] Grabs forced to A, B, X, Y (`REM3D_PROMPT_BUTTON`): the button shown frees the player, another fails. TYPE A to D,
-   and with one F2 rebind.
+   and with one button moved.
 5. [script] The detection table as unit tests: ids, names, Steam's pad on and off a Deck, unknown.
 6. [script] Two pads of different kinds, presses in turn and together: each keeps its own meaning, the prompts follow the last
    one, a leaning stick on the other doesn't flip them.

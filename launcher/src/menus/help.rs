@@ -13,6 +13,7 @@ use std::time::Instant;
 use zakuro::egui::{self, epaint::Vertex, Color32, CornerRadius, Mesh, Pos2, Rect, Shape, Stroke};
 use zakuro::{Bind, Help, MouseButton, PadKind, Scheme};
 
+use crate::controls::{self, Act, On, Own, Slot};
 use crate::labels;
 
 use super::hub::Layout;
@@ -92,9 +93,9 @@ fn rows(shows: Shows) -> [Vec<Row>; 2] {
         left.push(("Change Weapon", weapon));
         left.push(("Signals", vec![Button("X"), Plus, DPad]));
     }
-    // the keyboard's own Action key, never a shot (overrides/keyboard.c), unless a console button
-    // is bound to E: then the game's, the shoot button while not aiming
-    right.push(("Action", if keyboard && action_key_free() { vec![Key("E")] } else { vec![Button(if c { "R" } else { "Y" })] }));
+    // the keyboard's own Action key, never a shot (overrides/keyboard.c); on nothing, the game's: the shoot button while
+    // not aiming
+    right.push(("Action", if keyboard && action_key_set() { vec![On(Slot::Own(Own::Action))] } else { vec![Button(if c { "R" } else { "Y" })] }));
     if c {
         right.extend(own("Use Herb"));
     } else {
@@ -105,7 +106,7 @@ fn rows(shows: Shows) -> [Vec<Row>; 2] {
     // on the keyboard the inventory grid's key takes Help's row (the user, 2026-12-20: F1 is in the
     // bar); the controller has no grid yet
     if keyboard {
-        right.push(("Inventory", vec![Key("Tab")]));
+        right.push(("Inventory", vec![On(Slot::Own(Own::Inventory))]));
     } else {
         right.push(("Help", vec![Key("View")]));
     }
@@ -117,6 +118,7 @@ fn rows(shows: Shows) -> [Vec<Row>; 2] {
 fn type_a_pad_rows() -> [Vec<Row>; 2] {
     use Glyph::*;
     let rows = details_rows(0, false);
+    let a = |act| On(Slot::A(act));
     let row = |label: &str| rows.iter().find(|row| row.0 == label).cloned().expect("a TYPE A row");
     const WALK: &str = "contoroller_settings_menu_04_04";
     const RUN: &str = "contoroller_settings_menu_04_05";
@@ -132,25 +134,25 @@ fn type_a_pad_rows() -> [Vec<Row>; 2] {
         row("Aim"),
         row(SHOOT),
         row(RELOAD),
-        ("Quick Turn", vec![Circle("d"), Plus, Key("X")]),
-        ("Action", vec![Key("A")]),
+        ("Quick Turn", vec![Circle("d"), Plus, a(Act::Reload)]),
+        ("Action", vec![a(Act::Action)]),
     ];
     let right = vec![
-        ("Use Herb", vec![Key("RB")]),
-        ("Grenade", vec![Button("D-pad left")]),
-        ("Change Weapon", vec![Button("D-pad up"), Slash, Button("D-pad down")]),
-        ("Signals", vec![Key("B"), Plus, DPad]),
-        ("Taunt", vec![RightClick]),
-        ("Dash (Wesker)", vec![Button("D-pad right")]),
+        ("Use Herb", vec![a(Act::Herb)]),
+        ("Grenade", vec![a(Act::Grenade)]),
+        ("Change Weapon", vec![a(Act::Previous), Slash, a(Act::Next)]),
+        ("Signals", vec![a(Act::Signals), Plus, DPad]),
+        ("Taunt", vec![a(Act::Taunt)]),
+        ("Dash (Wesker)", vec![a(Act::Dash)]),
         ("Pause", vec![Button("Start")]),
-        ("Inventory", vec![Key("Y")]),
+        ("Inventory", vec![a(Act::Inventory)]),
     ];
     [left, right]
 }
 
-/// E is the Action key (launcher main.rs action_keys) while no console button is bound to it
-pub(super) fn action_key_free() -> bool {
-    zakuro::extra_free(zakuro::ExtraInput::Key(zakuro::KeyCode::KeyE))
+/// the keyboard's Action key is on something
+fn action_key_set() -> bool {
+    controls::now().own(Own::Action) != Bind::None
 }
 
 pub(super) struct HelpScreen {
@@ -257,8 +259,8 @@ impl HelpScreen {
         for (shows, opacity) in self.shows.layers(now) {
             let part = own.faded(opacity);
             // the grid's key: Tab on the keyboard, Y w/ TYPE A's controller layout
-            let inventory = self.over == Place::Play && if shows.keyboard { grid_key_free() } else { type_a_pad(shows.control_type, false) };
-            draw(&part, textures, label, panel, shows, inventory, if shows.keyboard { Scheme::Keyboard } else { Scheme::Controller });
+            let inventory = self.over == Place::Play && if shows.keyboard { grid_key_set() } else { type_a_pad(shows.control_type, false) };
+            draw(&part, textures, label, panel, shows, if shows.keyboard { Scheme::Keyboard } else { Scheme::Controller });
             low.faded(opacity).actions(textures, &actions(shows.keyboard, inventory));
         }
     }
@@ -271,14 +273,26 @@ fn actions(keyboard: bool, inventory: bool) -> Vec<(Prompt, &'static str)> {
     let prompt = if keyboard { keys(&["F1", "Esc"]) } else { Prompt::Buttons(vec![labels::doing("View"), labels::doing("B")]) };
     let mut actions = vec![(prompt, "Back")];
     if inventory {
-        actions.insert(0, (if keyboard { Prompt::Key("Tab".into()) } else { Prompt::Button(labels::doing("Y")) }, "Inventory"));
+        actions.insert(0, (inventory_prompt(keyboard), "Inventory"));
     }
     actions
 }
 
-/// Tab opens the inventory grid (hub/inventory.rs) while no console button is bound to it
-pub(super) fn grid_key_free() -> bool {
-    zakuro::extra_free(zakuro::ExtraInput::Key(zakuro::KeyCode::Tab))
+/// the key or the button that opens and closes the inventory grid, as the bars have it
+pub(super) fn inventory_prompt(keyboard: bool) -> Prompt {
+    let controls = controls::now();
+    if keyboard {
+        return Prompt::Key(super::bind_name(controls.own(Own::Inventory)));
+    }
+    match controls.get(Slot::A(Act::Inventory)) {
+        On::Pad(button) => Prompt::Button(labels::doing(controls::place(button))),
+        _ => Prompt::Button(super::NOT_SET),
+    }
+}
+
+/// the keyboard's key for the inventory grid (hub/inventory.rs) is on something
+pub(super) fn grid_key_set() -> bool {
+    controls::now().own(Own::Inventory) != Bind::None
 }
 
 /// the pause's list (mock 6e, 6f); w/o Help since 2026-12-20: help opens in play, not in the pause
@@ -315,18 +329,15 @@ const SIDES: f32 = 72.0;
 /// a row's room at full size: 8 rows' pitch
 const ROOM: f32 = 64.0;
 
-fn draw(canvas: &Canvas, textures: &Textures, label: &dyn Fn(&'static str) -> String, [px, py, pw, ph]: [f32; 4], shows: Shows, inventory: bool, scheme: Scheme) {
+fn draw(canvas: &Canvas, textures: &Textures, label: &dyn Fn(&'static str) -> String, [px, py, pw, ph]: [f32; 4], shows: Shows, scheme: Scheme) {
     let cx = px + pw / 2.0;
     canvas.text(&textures.opt, if shows.keyboard { "KEYBOARD AND MOUSE" } else { "CONTROLLER" }, cx, 28.0, 4.0, rgba(ACCENT, 1.0), Align::Center, true, false);
     canvas.text(&textures.eng, &label(TYPES[shows.control_type.min(3) as usize]), px + pw - 145.0, py + 12.0, 4.0, rgba(WHITE, 1.0), Align::Center, true, false);
     let columns = rows(shows);
     let mut lit = lit(&columns, shows.keyboard);
-    // the bar's keys are the mission's too: F1 (Back, it opens help) and Tab (Inventory)
+    // the bar's key is the mission's too: F1 (Back, it opens help)
     if shows.keyboard {
         lit.push("F1".to_owned());
-    }
-    if shows.keyboard && inventory {
-        lit.push("Tab".to_owned());
     }
     // and View on the controller (Back), where no row has it
     if !shows.keyboard {
@@ -409,17 +420,11 @@ const CIRCLE: [&str; 4] = ["Circle pad up", "Circle pad left", "Circle pad down"
 /// their places, in the Xbox controller's names
 fn lit(columns: &[Vec<Row>; 2], keyboard: bool) -> Vec<String> {
     let mut lit = Vec::new();
+    let controls = controls::now();
     let mut add = |button: &'static str| {
-        lit.push(if !keyboard {
-            // the D-pad's arms go by their own names
-            if button.starts_with("D-pad") { button } else { super::pad_place(button) }.to_owned()
-        } else {
-            match zakuro::console_bind(button) {
-                Some(Bind::Mouse(MouseButton::Left)) => MOUSE_LEFT.into(),
-                Some(Bind::Mouse(MouseButton::Right)) => MOUSE_RIGHT.into(),
-                _ => super::key_name(button),
-            }
-        })
+        // Start stays Menu on a controller
+        let slot = if keyboard { Slot::Key(button) } else { Slot::Pad(button) };
+        lit.push(if !keyboard && button == "Start" { "Menu".to_owned() } else { lit_part(controls.get(slot), false) })
     };
     for glyph in columns.iter().flatten().flat_map(|(_, row)| row) {
         match *glyph {
@@ -434,25 +439,42 @@ fn lit(columns: &[Vec<Row>; 2], keyboard: bool) -> Vec<String> {
             Glyph::Key(key) => lit.push(if keyboard { key } else { labels::place(zakuro::pad_kind(), key) }.to_owned()),
             Glyph::Wheel => lit.push(MOUSE_WHEEL.to_owned()),
             Glyph::Circle(_) if !keyboard => lit.push("LS".to_owned()),
-            Glyph::RightStick | Glyph::RightClick => lit.push("RS".to_owned()),
+            Glyph::RightStick => lit.push("RS".to_owned()),
+            Glyph::On(slot) => lit.push(lit_part(controls.get(slot), matches!(slot, Slot::A(_)))),
             _ => {}
         }
     }
     lit
 }
 
+/// what the drawings call the key or the part a control is on
+fn lit_part(on: On, by_meaning: bool) -> String {
+    match on {
+        On::Nothing => String::new(),
+        On::Bind(Bind::Mouse(MouseButton::Left)) => MOUSE_LEFT.to_owned(),
+        On::Bind(Bind::Mouse(MouseButton::Right)) => MOUSE_RIGHT.to_owned(),
+        On::Bind(bind) => super::bind_name(bind),
+        On::Pad(button) => {
+            let place = controls::place(button);
+            if by_meaning { labels::place(zakuro::pad_kind(), place) } else { place }.to_owned()
+        }
+    }
+}
+
 // the drawings
 const KEY_W: f32 = 64.0;
-const KEY_H: f32 = 70.0;
+const KEY_H: f32 = 57.0;
 const KEY_GAP: f32 = 8.0;
+/// between the tops of two rows of keys
+const KEY_ROW: f32 = 62.0;
 const PAD_K: f32 = 0.817;
 /// parts the list doesn't use
 const DIM: [u8; 3] = [112, 62, 20];
 const SIDE: [u8; 3] = [58, 30, 12];
 
-/// the left of a keyboard, up to P: name, x, row, width
+/// the left of a keyboard, up to P and down to Ctrl (mock 30): name, x, row, width
 fn keyboard_keys() -> Vec<(String, f32, f32, f32)> {
-    let mut all = vec![("Esc".to_owned(), 0.0, 0.0, 100.0), ("Tab".to_owned(), 0.0, 1.0, 100.0), ("Caps".to_owned(), 0.0, 2.0, 120.0), ("Shift".to_owned(), 0.0, 3.0, 152.0)];
+    let mut all = vec![("Esc".to_owned(), 0.0, 0.0, 100.0), ("Tab".to_owned(), 0.0, 1.0, 100.0), ("Caps".to_owned(), 0.0, 2.0, 120.0), ("Shift".to_owned(), 0.0, 3.0, 152.0), ("Ctrl".to_owned(), 0.0, 4.0, 120.0)];
     all.extend((0..4).map(|i| (format!("F{}", i + 1), 180.0 + i as f32 * 80.0, 0.0, 72.0)));
     for (row, (letters, from)) in [("QWERTYUIOP", 108.0), ("ASDFGHJKL", 128.0), ("ZXCVBNM", 160.0)].into_iter().enumerate() {
         all.extend(letters.chars().enumerate().map(|(i, letter)| (letter.to_string(), from + i as f32 * (KEY_W + KEY_GAP), row as f32 + 1.0, KEY_W)));
@@ -535,7 +557,7 @@ impl Canvas {
 
     fn keyboard(&self, textures: &Textures, x: f32, y: f32, on: &dyn Fn(&str) -> bool) {
         for (name, kx, row, w) in keyboard_keys() {
-            self.faded(if on(&name) { 1.0 } else { 0.26 }).keycap_wide(&textures.eng, &name, x + kx, y + row * (KEY_H + KEY_GAP), w, KEY_H, 3.0);
+            self.faded(if on(&name) { 1.0 } else { 0.26 }).keycap_wide(&textures.eng, &name, x + kx, y + row * KEY_ROW, w, KEY_H, 3.0);
         }
     }
 
@@ -764,7 +786,8 @@ mod tests {
             let rows = rows(shows);
             let weapon = rows.iter().flatten().find(|row| row.0 == "Change Weapon").unwrap();
             assert_eq!(weapon.1.contains(&Glyph::Wheel), shows.keyboard, "{shows:?}");
-            assert_eq!(weapon.1.contains(&Glyph::Button("D-pad up")), shows.control_type != 2, "{shows:?}");
+            let up = if !shows.keyboard && shows.control_type == 0 { Glyph::On(Slot::A(Act::Previous)) } else { Glyph::Button("D-pad up") };
+            assert_eq!(weapon.1.contains(&up), shows.control_type != 2, "{shows:?}");
             assert_eq!(lit(&rows, shows.keyboard).iter().any(|part| part == MOUSE_WHEEL), shows.keyboard, "{shows:?}");
             assert!(!rows.iter().flatten().any(|row| row.0 == "Scope Zoom"), "{shows:?}");
         }
@@ -792,7 +815,7 @@ mod tests {
         assert_eq!(left.len(), 9);
         assert_eq!(names(&left)[3..], ["contoroller_settings_menu_04_06", "Aim", "contoroller_settings_menu_04_08", "contoroller_settings_menu_04_09", "Quick Turn", "Action"]);
         assert_eq!(names(&right), ["Use Herb", "Grenade", "Change Weapon", "Signals", "Taunt", "Dash (Wesker)", "Pause", "Inventory"]);
-        assert_eq!(right[7].1, vec![Glyph::Key("Y")]);
+        assert_eq!(right[7].1, vec![Glyph::On(Slot::A(Act::Inventory))]);
         let lit = lit(&[left, right], false);
         for part in ["LT", "RT", "LB", "RB", "A", "B", "X", "Y", "LS", "RS", "Menu", "D-pad left", "D-pad up"] {
             assert!(lit.iter().any(|lit| lit == part), "{part} {lit:?}");
@@ -821,7 +844,7 @@ mod tests {
         assert!(a.contains(&"contoroller_settings_menu_04_07") && a.contains(&"contoroller_settings_menu_04_06"), "{a:?}");
         let turn = |keyboard, control_type| rows(Shows { keyboard, control_type })[0].iter().find(|row| row.0 == "Quick Turn").unwrap().1.clone();
         assert_eq!(turn(true, 0), vec![Glyph::Button("Circle pad down"), Glyph::Button("Circle pad down")]);
-        assert_eq!(turn(false, 0)[2], Glyph::Key("X"));
+        assert_eq!(turn(false, 0)[2], Glyph::On(Slot::A(Act::Reload)));
         assert_eq!(turn(false, 3)[2], Glyph::Button("B"));
         assert_eq!(turn(true, 1)[2], Glyph::Button("B"));
     }

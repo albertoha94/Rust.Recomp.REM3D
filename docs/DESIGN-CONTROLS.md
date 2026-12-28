@@ -105,8 +105,8 @@ The signs and the controller: "Approve the single mouse sign and the D-pad zoom"
 - **The signs** at the scope's left, in the game's own place, for the device used last, at once: the mouse with its wheel lit
   (keyboard and mouse, every type); the D-pad's cross (controller, TYPE A and C); the zoom's two buttons with the letters
   printed on them (TYPE B and D: Xbox and Deck Y / B, Switch X / A, PS5 triangle / circle as dark shapes). They are in the
-  game's picture, so the pause and the fades cover them. The mock's 1 / 3 for a wheel bound to something else isn't built: F2
-  can't bind the wheel.
+  game's picture, so the pause and the fades cover them. The wheel can't be moved. A zoom
+  button the player moved shows its own sign there instead of the cross or the letters.
 - As in the original, the zoom starts at its widest each time the scope comes up; a reload, a hit or a weapon change closes it.
 - Help: Change Weapon is `1 / 3 / wheel` on the keyboard in TYPE A, B and D, with the wheel lit. Details is unchanged.
 - Code: overrides/scope.c (the zoom), overrides/type_c.c (the wheel), launcher/src/main.rs (extras),
@@ -157,14 +157,37 @@ box, its place, times, fades and voice are the game's.
   | 0x254 | You can use a herb by pressing [ ]. | the same |
 
   0x24B: the number keys are the D-pad and don't pick a weapon by its number, and TYPE B and D have no inventory on a controller.
-- **The player's own keys** (F2): the sign is the key's. A button with nothing on it: "That one has no button yet. Set it in the menu / on
-  [F2].", on a controller [Home], on the PS5 [PS]. F or the stick's click taken in TYPE C: "Open your inventory with [Tab] to use / a herb.",
+- **The player's own keys** (RECOMP SETTINGS): the sign is the key's. A button with nothing on it: "That one has no button yet. / Set it in
+  RECOMP SETTINGS.", with no sign. TYPE C's herb on nothing: "Open your inventory with [Tab] to use / a herb.",
   on a controller "Use a herb before your health gets too low!". A line too wide
   is made smaller: to 95 % for 0x24C with two "Backspace".
 - **Other languages:** the game's words stay and each sign in them is ours (A6 in the spec).
 - `REM3D_OWN_MENUS=0`: the game's own.
 - Code: overrides/lessons.c (which line), launcher/src/menus/lessons.rs (words and signs), prompt_sign/line.rs (the drawing), scope_signs.rs
   (the places). `REM3D_TEST_LINE=<file>` puts any line in the box.
+
+## The player's own buttons
+
+Decided and built (2026-12-27; mocks 28 and 30). RECOMP SETTINGS' pages CONTROLLER and KEYBOARD AND MOUSE, in the place of zakuro's F2 / Home
+menu, which is gone.
+
+- **Three sets**, one button for each action, rows named by what they do in the control type in use: TYPE A on a controller (its actions, by
+  what a button means, so the Switch's A and B by their letter); TYPE B, C and D on a controller (the 3DS's buttons by place, and TYPE C's
+  weapons and herb); the keys and mouse buttons, for every type. Each is the same on every controller.
+- **Setting one:** select it, then press the new one within 5 seconds, once all that was held is let go. One in use changes places with it,
+  and the line says so. Esc, Menu, 5 seconds, focus loss and unplugging cancel. It works at once, the new button once pressed again.
+- **Fixed:** the menus' own keys and buttons, Esc, F1, F5, F8, F11, the wheel, the mouse's movement, the sticks, Start, Select, Home, and what the
+  system uses (Alt, Win / Cmd, Caps Lock, Print Screen, media). A grab still takes the letter it shows, wherever that button was moved.
+- **The rules go with the action:** only while aiming (Shoot), only while not (Action, Taunt), the D-pad only signals while Signals is
+  held, and so on.
+- **Players from before:** the keys stay. Buttons never moved: nothing changes. Moved ones stay in the B / C / D set, and TYPE A keeps that layout
+  until RESET.
+- **Aim speed** (CAMERA AND AIM): 25 to 300 %, sideways and up / down, the mouse's and the controller's apart, on top of the game's AIMING SPEED;
+  the scope too. The 100 % is as before. **Aim button** and **walk key** (TYPE D: run key): held, or pressed once. A pressed aim ends
+  with what ends a held one, and with a hit, a grab, the pause, focus loss, unplugging and a change of device; it never comes back by
+  itself. A pressed walk ends with the mission.
+- Code: launcher/src/controls.rs (the tables, what everything that shows a button reads), menus/controls_page.rs and menus/recomp.rs (the
+  pages), pad.rs (TYPE A, the aim's latch), overrides/aim.c and keyboard.c; zakuro patch 0038.
 
 ## TYPE C's weapons and herb
 
@@ -184,10 +207,9 @@ the port doesn't bring up in a mission, so neither could be done there.
   together count at most every 0.1 s, and nothing is left to do after the wheel stops.
   A notch made while a weapon change is still under way waits for its end (the newest only). During a reload or a hit
   the press is refused, as in TYPE A.
-- **Fixed, not in F2's bindings:** those are the 3DS's buttons, and have no wheel. If the player binds F, LT, RT or the stick
-  click to a button the game reads, that binding wins: the control isn't there any more, and help and Details leave it out
-  (with only LT taken they show RT alone; with F taken, no Use Herb row). ZL, ZR and the C stick, which the game never
-  reads, don't count.
+- **Movable since 2026-12-27**, on RECOMP SETTINGS' pages, but for the wheel ("The player's own buttons" below). Two controls never share a
+  button there: they change places. In an older file with F, LT, RT or the stick click on a button the game reads, that binding wins and
+  the control says "Not set".
 - Help and Details show both rows in TYPE C, with the wheel, the triggers and the right stick lit in help's drawing.
 - With `REM3D_OWN_MENUS=0` they work the same, as they are controls and not a menu; only the port's help and Details, which
   would list them, aren't there.
@@ -200,7 +222,7 @@ the port doesn't bring up in a mission, so neither could be done there.
 Decided and built (2026-12-19).
 Follows RE:VS (Esc = pause, and Esc in the pause dialog = resume) and RE4 (Esc opens the menu and goes back in it).
 
-Before, Esc did nothing in a mission: zakuro's menu moved to F2 on 2026-12-09, and Esc was only a menu key.
+Before, Esc did nothing in a mission: it was only a menu key.
 
 | State | Esc |
 |---|---|
@@ -213,7 +235,7 @@ Before, Esc did nothing in a mission: zakuro's menu moved to F2 on 2026-12-09, a
 | OPTIONS from the pause | one step back: Details, page, OPTIONS list, PAUSED list. It never jumps to the mission |
 | DEFAULT question | No |
 | Help | closes help only |
-| zakuro's menu (F2) | closes it only |
+| a control waiting for its new button (RECOMP SETTINGS) | cancels that only |
 | Loading, fades | nothing, and the press isn't kept |
 | "Continue?" | nothing, as in the game: it takes only Yes or No (`DESIGN-PAUSE.md`; it starts on Yes) |
 | MISSION OVER, results, save notices | nothing, as Xbox B there: only A (Enter, left click) goes on |
@@ -223,8 +245,8 @@ Before, Esc did nothing in a mission: zakuro's menu moved to F2 on 2026-12-09, a
 - **One press, one step.** The Esc that opened the pause does nothing in it until let go and pressed again. The Esc that
   resumes can't pause again while held.
 - **Esc is Start only in play.** In the hub the game's Start begins the mission, so Esc must never send it there.
-- **P stays** as the Start binding and can still be changed in F2. Esc is fixed, like the menu keys: it works whatever Start
-  is bound to, and zakuro can't bind it (there Esc cancels).
+- **P stays** as the Start binding and can be moved in RECOMP SETTINGS. Esc is fixed, like the menu keys: it works whatever Start
+  is bound to, and can't be put on anything (there Esc cancels).
 - **P and the Xbox Menu button also close the pause**: the game does it itself (checked).
 - **Held on:** whatever closed the pause (A, B, Menu, Esc, P, Enter, Space, a click on RESUME) does nothing in the mission until let go
   and pressed again (2026-12-25).
@@ -305,7 +327,7 @@ As built, each row checked in the game (2026-12-19). Keyboard and mouse defaults
 - **In a mission:** the mission goes on, the pointer stays held, and moving, aiming and shooting still work.
   P or the Menu button closes help and pauses. Help closes by itself when play ends.
 - The title's 20 s wait for its movie must not run out under help.
-- **Keys it takes over:** F1 is zakuro's freeze today and gives that up in this port; F2 stays. View is the 3DS Select today:
+- **Keys it takes over:** F1 is zakuro's freeze today and gives that up in this port. View is the 3DS Select today:
   the game doesn't use it. Select stays on Backspace.
 - The pictures for PS5, Switch and Steam Deck pads are in `DESIGN-CONTROLLERS.md` (2026-12-23).
 
@@ -434,8 +456,9 @@ Unused in a TYPE A mission after this: the left stick click, and A while aiming.
 - A button held while the layer comes or goes stays what it was until let go (as `Gamepads::follow_menu`), so a press
   never counts twice or changes meaning mid-hold. LT held as the grid or help closes does not aim until pressed again.
 - **Only with zakuro's default pad bindings** for every button in the table (A B, X Y, Y X, B A, LB L, RB R, LT ZL, RT ZR,
-  nothing on the right stick click). If the player bound any of them in F2, the whole layer is off and zakuro's layout
-  with the player's bindings is used; help and Details show that. All or nothing, so no button can mean two things.
+  nothing on the right stick click), until 2026-12-27. Now the layer has a table of its own, action to button, and stays on whatever
+  the player moves ("The player's own buttons" below). Only a player who had moved one of them before keeps zakuro's layout with those bindings,
+  until RESET on the CONTROLLER page.
 - **LT aims:** LT held gives the game R held. RB is then the herb (the 3DS A), not R. The trigger counts as held past half
   way, let go under a third (dev-recomp may use zakuro's own trigger threshold if it has one).
 - **RT shoots:** while LT is held, RT gives the game Y (pressed and held as RT is). Without LT, RT does nothing
@@ -640,8 +663,8 @@ scripted presses (`REM3D_PRESS`, `pad_*`, held with `~ms`) stand in and say so i
 6. **Fast forward is gone:** Tab held on the title, in menus, the pause and loading, RT and the click held anywhere, in
    every type and with `REM3D_OWN_MENUS=0`: the game never speeds up and no "» fast forward" badge shows; `--fast-forward 4`
    on the command line is refused or ignored without breaking the start. TYPE C's LT / RT / click still work.
-7. **Bindings:** with any of A, B, X, Y, LB, RB, LT, RT rebound in F2 (or a button put on the click), the TYPE A layer is
-   off: zakuro's layout with the player's binding works, and help / Details show it.
+7. **Bindings:** any of TYPE A's actions on another button: the layer stays on, the action and its rules go with it, and help /
+   Details show it.
 8. **Menus and our screens with the pad:** title (starts on NEW GAME when CONTINUE is greyed), quit question, hub, MISSION
    SELECT (DUO off), CHARACTER SELECT (Y profile, X costumes, LB / RB panels), MEDAL (LB / RB), OPTIONS and Details for each
    type, RECOMP SETTINGS, the pause, "Continue?", results, help (View opens, View / B close; not over the pause).
@@ -736,7 +759,7 @@ EmotionComeOnState, EmotionWaitState, EmotionYesState, EmotionProvokeState (the 
 | The right stick click (taunt) | already refused while B is held; unchanged |
 
 ### The keyboard
-Signals on the keyboard are **T + 1-4** (T is the 3DS X; 1-4 are the D-pad up, right, down, left as bound in F2) in TYPE A,
+Signals on the keyboard are **T + 1-4** (T is the 3DS X; 1-4 are the D-pad up, right, down, left as bound) in TYPE A,
 B and D. Decided ("Yes, on T held"): the same wheel on T held 0.25 s with no 1-4 press, the arms labelled with the keys bound
 to the D-pad (1, 2, 3, 4 by default), on the keyboard in TYPE A only for now ("one controller type at a time"); TYPE C's
 signals (3 + Q, R, T, left mouse) wait for TYPE C's turn. Not with a console button bound to T other than X.
@@ -762,7 +785,7 @@ game's middle-of-screen texts, at 30 and 60 fps fading.
 B tapped with a D-pad press inside 0.25 s: signal, no wheel ever drawn (frame grabs). B held 0.25 s: wheel; each direction
 sends its signal and lights its arm; a second direction under the same hold works; B let go: fade. A refused signal lights
 nothing. A grab prompt starting with the wheel up: gone that frame; prompt answered by its letter. Y, Menu, Esc, View, death,
-time up, Alt+Tab, unplug with the wheel up: it goes and nothing stays held. Not drawn in TYPE B, C, D, with F2 rebinds, in
+time up, Alt+Tab, unplug with the wheel up: it goes and nothing stays held. Not drawn in TYPE B, C, D, with a layout from before 2026-12-27, in
 menus, the pause, MISSION START, results. 30 and 60 fps. 16:9, 16:10, 21:9. Keyboard: T held, 1-4, TYPE A.
 While aiming at an enemy in the middle with the wheel up: the laser dot stays visible (screen grab).
 
@@ -811,7 +834,6 @@ have it, **the pad still plays the game from another window**.
 | In-mission scenes | the ask waits for play; if the game's Start skips them, it must not be sent there (dev-recomp checks) |
 | Time up, death, "Continue?", MISSION OVER, results, save notices | nothing, and an ask still waiting is dropped |
 | Title, hub, our menus, MISSION SELECT and the rest | nothing: nothing is lost there; the screen stays where it was |
-| zakuro's menu (F2) | nothing (it already stops the game) |
 
 ### Coming back
 - **Stays paused** until the player resumes (Resume, Esc, B, Menu, P). Nothing resumes by itself.
@@ -1013,18 +1035,18 @@ and draws that letter from its table (A0 B1 X2 Y3 L4 R5, D-pad up6 right7 down8 
 
 ### What each one shows
 **The rule:** the icon shows the button or key that answers it on PC, for the device used last, with the player's own
-bindings (zakuro F2), as help and Details do (`details_rows`'s source).
+bindings, as help and Details do (`details_rows`'s source).
 
 **Controller (Xbox), the game's own icon with a different letter:**
 | | Action (pickup) | Grab letter A / B / X / Y | L / R / D-pad / L+R (TYPE C) |
 |---|---|---|---|
 | TYPE A, the layer on (default bindings) | **A** | the same letter (already right: "Follow the letter shown") | n/a |
-| TYPE A with F2 rebinds (layer off), TYPE B, TYPE D | the Xbox button bound to the 3DS Y: **X** by default | the Xbox button bound to that 3DS button. By default (zakuro's layout by position) A shows **B**, B shows **A**, X shows **Y**, Y shows **X** | n/a |
+| TYPE A with a layout from before 2026-12-27 (layer off), TYPE B, TYPE D | the Xbox button bound to the 3DS Y: **X** by default | the Xbox button bound to that 3DS button. By default (zakuro's layout by position) A shows **B**, B shows **A**, X shows **Y**, Y shows **X** | n/a |
 | TYPE C | the button bound to the 3DS R: **RB**, drawn as the game's "R" | as the row above (if TYPE C has any) | L **LB** ("L"), R **RB** ("R"), D-pad arms as they are, L+R "L+R" |
 
 - The table has A, B, X, Y, L, R and the D-pad, so every default can be drawn with the game's own art. LB and RB use the
   game's "L" and "R" (Xbox prints LB / RB: accepted for now, see Q3).
-- A 3DS button bound in F2 to something the table can't draw (LT, RT, a stick click, a stick direction): the icon keeps
+- A 3DS button bound to something the table can't draw (LT, RT, a stick click, a stick direction): the icon keeps
   the game's letter. Rare; flagged, not designed now.
 
 **Keyboard and mouse, our keycap over the game's icon** (the game has no key pictures):
@@ -1034,7 +1056,7 @@ bindings (zakuro F2), as help and Details do (`details_rows`'s source).
 | Grab A / B / X / Y | the key bound to that 3DS button: A **Q**, B **R**, X **T**, Y **E** if E answers a grab "Y" (dev-recomp checks: E gives Y only "with the player acting"), otherwise the **left mouse button** |
 | L / R / D-pad / L+R (TYPE C) | **Left Shift**, **right mouse**, **1 2 3 4** (as bound), **Shift + right mouse** |
 
-- Several keys on one 3DS button: the first in F2's order. None bound: the game's letter, no keycap.
+- Several keys on one 3DS button: the first in the settings' order. None bound: the game's letter, no keycap.
 - The keycap replaces the game's disc in place: same centre, same height as the disc (wider for "Shift" or a mouse), follows
   its position, size and alpha each frame (it pops in and fades with the game's), and **no part of the game's letter shows
   under it** (the disc hidden, or covered fully). "Break Free" and the game's other words stay.
@@ -1046,8 +1068,8 @@ bindings (zakuro F2), as help and Details do (`details_rows`'s source).
   mapping doesn't depend on the device in use). The keycap is drawn over it only while the keyboard is the device used
   last. So switching either way changes the prompt **the next frame**, with no fade (as the actions bar and the scheme
   notice, which announces the change), and the game's icon is never asked again.
-- F2 opened during a prompt with a binding changed: the game's letter stays what it was until the next prompt; the keycap
-  follows the new binding at once. Accepted (F2 stops the game; very rare).
+- A binding changed from the pause during a prompt: the game's letter stays what it was until the next prompt; the keycap
+  follows the new binding at once. Accepted (very rare).
 - Pause, help, the grid, focus loss, an unplug: whatever the game does with its icon, the keycap does the same (hidden
   when the game hides it). The scheme notice and the signal wheel are drawn over the keycap (it goes under every port
   layer, right after the game's picture).
@@ -1121,14 +1143,14 @@ under the scheme notice, under the signal wheel; 16:10 and 21:9.
 ### Tests (after dev-recomp's checks; testers, hidden and muted, on a copy of `%APPDATA%\REM3D`, never commit)
 1. **TYPE A pad, layer on:** a pickup, a time bonus and a jump down show the game's "A"; Xbox A answers. Grabs forced to each
    letter (`REM3D_PROMPT_BUTTON` 80001010, 80002020, 80004040, 80008080) show that letter and are answered by it, as now.
-2. **TYPE A with one F2 rebind, TYPE B, TYPE D:** the action shows "X"; grabs show the swapped letter, and the button shown
+2. **TYPE A with an older layout, TYPE B, TYPE D:** the action shows "X"; grabs show the swapped letter, and the button shown
    frees the player (the one under the 3DS letter would fail).
 3. **TYPE C:** the action shows "R" (RB answers); its grab prompts' L / R / D-pad shown as bound and answered by them.
 4. **Keyboard, each type:** every prompt above shows the bound key (E, Q, R, T, mouse, Shift, 1-4), the key shown answers
-   it; with keys rebound in F2 the new key shows; with none bound, the game's letter. No part of the game's letter peeks
+   it; with keys moved the new key shows; with none bound, the game's letter. No part of the game's letter peeks
    out (frame grabs, zoomed), at 16:9, 16:10, 21:9, 30 and 60 fps; it pops in and fades with the game's.
 5. **Switching device with a prompt up** (key, then pad button, then key): the next frame shows the other one; no flicker,
-   nothing answered or failed by the switch itself. F2 rebind during a prompt: keycap follows.
+   nothing answered or failed by the switch itself. A key moved during a prompt: keycap follows.
 6. **Nothing else moved:** the press checks are unchanged (a wrong button still fails, the shown one frees), the controls
    picture and help unchanged, the scheme notice and the wheel over the keycap.
 7. For the user's hands: a real pickup, time bonus, jump down and grab on the keyboard and on the pad.
@@ -1162,7 +1184,7 @@ When built, update README's controls table and the roadmap (F1, Esc, MEDAL's key
 ## Tests
 
 1. Esc in every row of its table, tapped and held for 2 s, at 30 and 60 fps; also while aiming and shooting.
-2. Esc with Start bound to another key. Esc closing F2's menu in a mission doesn't pause.
+2. Esc with Start bound to another key.
 3. Esc in the hub never starts a mission, also right after one ends.
 4. MEDAL: Q / E at both ends, held from the main menu, and with E and Q bound to other actions. Z, C, F do nothing.
 5. E, R and 1-4 do nothing in every menu. Q still does SOLO / DUO, profile and Details.

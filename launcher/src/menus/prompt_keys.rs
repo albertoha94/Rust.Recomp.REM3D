@@ -9,7 +9,7 @@
 //! among its draws: the instructor's text box, the pause and the fades cover it as they do the icon.
 //! An icon whose disc was left out gets the key, one with its disc a letter, so there's no picture
 //! of both or of neither when the device changes.
-//! Which key: the action (pick up, a time bonus, jump down) is E; a grab's letter is the key bound
+//! Which key: the action (pick up, a time bonus, jump down) is the Action key, E; a grab's letter is the key bound
 //! to that 3DS button (Q, R, T, the left mouse button), TYPE C's L, R and D-pad as bound (Shift,
 //! the right mouse button, 1-4). overrides/keyboard.c says which 3DS button the icon asked for.
 //!
@@ -23,7 +23,9 @@
 use zakuro::texture_watch::{inside, Picture, Put, Seen, Watched};
 use zakuro::{Bind, MouseButton, PadKind, Scheme};
 
-use super::prompt_sign::{self, Sheets, Sign};
+use super::lessons;
+use super::prompt_sign::{self, Mark, Sheets, Sign};
+use crate::controls::{self, Act, Own, Slot};
 use crate::pad;
 
 /// the game's HUD sheet the icon comes from, 512 x 256: its bytes, and its first ones' fingerprint (zakuro)
@@ -70,6 +72,12 @@ fn shown_of(slot: u32) -> u32 {
     ((slot >> 16) & 0x7FFF) << 4
 }
 
+/// the D-pad's or a stick's sign in an icon's place, at most this wide in 1080p units, and its size against a lesson's
+const PAD_MARK: f32 = 90.0;
+const PAD_MARK_SIZE: f32 = 1.6;
+/// a key by the action's words, which start at its right
+const ACTION_KEY: f32 = 136.0;
+
 /// what a letter drawn in an icon stands for
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Meant {
@@ -99,14 +107,18 @@ fn meant(shown: u32, icon: u32, action: u32) -> Meant {
 struct Now {
     /// pad.rs prompt_letters' first value
     letters: u32,
+    /// its second
+    dpad: u32,
     /// TYPE A
     type_a: bool,
+    /// a proximity bomb is in hand: the prompt for R is its Place
+    bomb: bool,
 }
 
 impl Now {
     fn read() -> Now {
         // help.rs SLOT_PLACE: the control type in its second byte
-        Now { letters: zakuro::frontend_value(pad::SLOT_PROMPT_LETTERS), type_a: zakuro::frontend_value(63) >> 8 & 0xFF == 0 }
+        Now { letters: zakuro::frontend_value(pad::SLOT_PROMPT_LETTERS), dpad: zakuro::frontend_value(pad::SLOT_PROMPT_DPAD), type_a: zakuro::frontend_value(63) >> 8 & 0xFF == 0, bomb: pad::sets_bomb() }
     }
 
     /// the face letter that stands for one of the game's buttons now, none when it isn't one
@@ -130,6 +142,48 @@ fn swapped(shown: u32, icon: u32, action: u32, now: Now) -> Option<u32> {
     let known = icon & ICON_SET != 0 && shown_of(icon) == shown || action & ICON_SET != 0 && meant.action;
     face_cell(shown)?;
     now.letter(meant).filter(|&letter| known && letter != shown)
+}
+
+/// the sign of the controller's button that answers, where the player's own table says it and not the letters above:
+/// TYPE A's Action, its Aim for the bomb's Place, and a console button of the other types on one the game has no letter for
+fn moved(meant: Meant, now: Now, of: impl Fn(Slot) -> Option<Mark>) -> Option<Mark> {
+    if now.letters & pad::PROMPT_SET == 0 {
+        return None;
+    }
+    if now.type_a && now.letters & pad::PROMPT_LAYOUT != 0 {
+        // R places the bomb in hand, with the Aim button; a grab's letters, L and R too, are the pad's own
+        return match (meant.action, now.bomb && meant.button == R) {
+            (true, _) => of(Slot::A(Act::Action)),
+            (_, true) => of(Slot::A(Act::Aim)),
+            _ => None,
+        };
+    }
+    const FACES: [u32; 6] = [A, B, X, Y, L, R];
+    const DPAD: [u32; 4] = [UP, RIGHT, DOWN, LEFT];
+    let place = |table: &[u32]| table.iter().position(|&button| button == meant.button);
+    let shown = place(&FACES).map(|at| now.letters >> (4 * at)).or_else(|| place(&DPAD).map(|at| now.dpad >> (4 * at)))?;
+    if shown & 0xF != pad::PROMPT_KEEP {
+        return None;
+    }
+    of(Slot::Pad(console_name(meant.button)?))
+}
+
+/// the face button a sign is, the PS5's as Xbox's
+fn face_of(mark: &Mark) -> Option<u32> {
+    match mark {
+        Mark::Letter(letter) => "ABXY".find(*letter).map(|at| [A, B, X, Y][at]),
+        Mark::Shape(shape) => [A, B, X, Y].get(*shape).copied(),
+        _ => None,
+    }
+}
+
+/// what goes in the icon's place for one the game's disc has no letter for
+fn pad_sign(mark: Mark) -> Sign {
+    match mark {
+        // in the prompts' colours, as a key
+        Mark::Shoulder(name) => Sign::Key(name.to_owned()),
+        mark => Sign::Mark(mark, PAD_MARK),
+    }
 }
 
 /// the place in labels::Look::Sign of the PS5's shape for a letter
@@ -195,16 +249,20 @@ fn console_name(button: u32) -> Option<&'static str> {
     })
 }
 
-/// what goes in the icon's place: E for the button E holds (the action, and a grab asking for
-/// it: E answers both), otherwise the key bound to the game's button
-fn sign(meant: Meant, action_got: u32, bound: impl Fn(&str) -> Option<Bind>, name: impl Fn(&str) -> String) -> Option<Sign> {
-    if meant.action || meant.button == action_got {
-        return Some(Sign::Key("E".into()));
+/// what goes in the icon's place: the Action key (E) for the button it holds (the action, and a grab asking for
+/// it: it answers both), otherwise, or w/ that one on nothing, the key bound to the game's button
+fn sign(meant: Meant, action_got: u32, action: Bind, bound: impl Fn(&str) -> Option<Bind>) -> Option<Sign> {
+    let of = |bind| match bind {
+        Bind::Mouse(mouse @ (MouseButton::Left | MouseButton::Right)) => Sign::Mouse(mouse),
+        _ => Sign::Key(super::bind_name(bind)),
+    };
+    let does = meant.action || meant.button == action_got;
+    if does && action != Bind::None {
+        return Some(of(action));
     }
-    let button = console_name(meant.button)?;
+    let button = console_name(if meant.action { action_got } else { meant.button })?;
     Some(match bound(button) {
-        Some(Bind::Mouse(mouse @ (MouseButton::Left | MouseButton::Right))) => Sign::Mouse(mouse),
-        Some(_) => Sign::Key(name(button)),
+        Some(bind) => of(bind),
         // nothing on it: the game's own letter
         None => Sign::Key(button.trim_start_matches("D-pad ").chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default()),
     })
@@ -235,6 +293,8 @@ struct Shows {
     shapes: bool,
     icon: u32,
     action: u32,
+    /// the keyboard's Action key (controls.rs)
+    action_key: Bind,
     now: Now,
 }
 
@@ -245,9 +305,10 @@ fn decide(seen: &Seen, before: &[Seen], scale: u32) -> Put {
         shapes: zakuro::pad_kind() == PadKind::Ps5,
         icon: zakuro::frontend_value(SLOT_ICON),
         action: zakuro::frontend_value(SLOT_ACTION),
+        action_key: controls::now().own(Own::Action),
         now: Now::read(),
     };
-    match chosen(seen, before, &shows, zakuro::console_bind, super::key_name) {
+    match chosen(seen, before, &shows, zakuro::console_bind, lessons::sign_of) {
         Chosen::Own => Put::Own,
         Chosen::Nothing => Put::Nothing,
         Chosen::Letter(cell) => Put::Cell(cell),
@@ -273,12 +334,25 @@ enum Chosen {
     Sign(Sign, Place),
 }
 
-fn chosen(seen: &Seen, before: &[Seen], shows: &Shows, bound: impl Fn(&str) -> Option<Bind>, name: impl Fn(&str) -> String) -> Chosen {
+fn chosen(seen: &Seen, before: &[Seen], shows: &Shows, bound: impl Fn(&str) -> Option<Bind>, of: impl Fn(Slot) -> Option<Mark>) -> Chosen {
+    let action_got = if shows.action & ICON_SET != 0 { shows.action & 0xFFFF } else { Y };
+    // a controller's button with no letter on the game's disc: a sign of ours, without the disc
+    let other = |meant: Meant| moved(meant, shows.now, &of).filter(|mark| !shows.keyboard && face_of(mark).is_none());
     if background(seen).is_some() {
         // the body, the glow, and the body once more after the letter: all or none, also when the
         // device changes between them
         let first = before.iter().find(|first| first.rect == seen.rect && background(first).is_some());
-        return if first.map_or(shows.keyboard, |first| first.hidden) { Chosen::Nothing } else { Chosen::Own };
+        // the letter comes after: a letter prompt's where one with this disc is up, the bomb's R (its icon is asked
+        // long before), else the action's
+        let square = inside(seen.uv, SQUARE);
+        let asks = if shows.icon & ICON_SET != 0 && square == matches!(shown_of(shows.icon), L | R) {
+            Meant { button: shows.icon & 0xFFFF, action: false }
+        } else if square && shows.now.bomb {
+            Meant { button: R, action: false }
+        } else {
+            Meant { button: action_got, action: true }
+        };
+        return if first.map_or_else(|| shows.keyboard || other(asks).is_some(), |first| first.hidden) { Chosen::Nothing } else { Chosen::Own };
     }
     let [x, y] = [(seen.rect[0] + seen.rect[2]) / 2.0, (seen.rect[1] + seen.rect[3]) / 2.0];
     let holds = |under: &&Seen| background(under).is_some() && x >= under.rect[0] && x <= under.rect[2] && y >= under.rect[1] && y <= under.rect[3];
@@ -291,13 +365,25 @@ fn chosen(seen: &Seen, before: &[Seen], shows: &Shows, bound: impl Fn(&str) -> O
     let shown = letter(seen, under);
     if under.hidden {
         // the keyboard's key, in place of the first part of an arrow or a letter
-        let action_got = if shows.action & ICON_SET != 0 { shows.action & 0xFFFF } else { Y };
-        let sign = shown.and_then(|shown| sign(meant(shown, shows.icon, shows.action), action_got, bound, name));
-        return sign.map_or(Chosen::Nothing, |sign| Chosen::Sign(sign, place(under.alpha)));
+        let sign = shown.map(|shown| meant(shown, shows.icon, shows.action)).and_then(|meant| other(meant).map(pad_sign).or_else(|| sign(meant, action_got, shows.action_key, bound)).map(|sign| (sign, meant)));
+        return sign.map_or(Chosen::Nothing, |(sign, meant)| {
+            let own = place(under.alpha);
+            let size = match &sign {
+                Sign::Mark(..) => own.size * PAD_MARK_SIZE,
+                sign if meant.action => own.size * prompt_sign::key_fit(sign, ACTION_KEY),
+                _ => own.size,
+            };
+            Chosen::Sign(sign, Place { size, ..own })
+        });
     }
     // the controller's letter
-    let Some(shown) = shown.filter(|&shown| face_cell(shown).is_some()) else { return Chosen::Own };
-    let swapped = swapped(shown, shows.icon, shows.action, shows.now);
+    let Some(shown) = shown else { return Chosen::Own };
+    let asked = meant(shown, shows.icon, shows.action);
+    let face = moved(asked, shows.now, &of).filter(|_| shows.action & ICON_SET != 0 || !asked.action).and_then(|mark| face_of(&mark));
+    let swapped = face.map_or_else(|| swapped(shown, shows.icon, shows.action, shows.now), |face| Some(face).filter(|&face| face != shown));
+    if swapped.is_none() && face_cell(shown).is_none() {
+        return Chosen::Own;
+    }
     if shows.shapes {
         if let Some(shape) = shape(swapped.unwrap_or(shown)) {
             return Chosen::Sign(Sign::Shape(shape), place(seen.alpha));
@@ -360,19 +446,10 @@ mod tests {
                 _ => return None,
             })
         };
-        let name = |button: &str| match button {
-            "A" => "Q",
-            "B" => "R",
-            "X" => "T",
-            "L" => "Shift",
-            "D-pad up" => "1",
-            _ => "?",
-        }
-        .to_owned();
         let key = |name: &str| Some(Sign::Key(name.into()));
         let part = |shown, icon, action| {
             let action_got = if action & SET != 0 { action & 0xFFFF } else { Y };
-            sign(meant(shown, icon, action), action_got, keys, name)
+            sign(meant(shown, icon, action), action_got, Bind::Key(zakuro::KeyCode::KeyE), keys)
         };
         // TYPE A's layout: the action icon shows A, a grab's B its own B
         let action_a = slot(Y, A);
@@ -399,11 +476,15 @@ mod tests {
         assert_eq!(part(Y, 0, 0), key("E"));
         // nothing bound: the game's letter
         assert_eq!(part(DOWN, slot(DOWN, DOWN), action_r), key("D"));
+        // the Action key moved, and on nothing: the game's own, the shoot button
+        let moved = |action| sign(meant(A, 0, action_a), Y, action, keys);
+        assert_eq!(moved(Bind::Key(zakuro::KeyCode::Space)), key("Space"));
+        assert_eq!(moved(Bind::None), Some(Sign::Mouse(MouseButton::Left)));
     }
 
     #[test]
     fn a_letter_is_swapped_only_where_another_answers_now() {
-        let now = |kind, layout| Now { letters: pad::prompt_letters(|_| None, layout, kind).0, type_a: layout };
+        let now = |kind, layout| Now { letters: pad::prompt_letters(|_| None, layout, kind).0, dpad: 0x9876, type_a: layout, bomb: false };
         let xbox_a = now(PadKind::Xbox, true);
         // TYPE A layout: the action shows A, the panel's Y becomes A
         assert_eq!(swapped(Y, 0, slot(Y, A), xbox_a), Some(A));
@@ -434,17 +515,26 @@ mod tests {
     }
 
     fn shows(keyboard: bool, shapes: bool) -> Shows {
-        Shows { keyboard, shapes, icon: 0, action: slot(Y, A), now: Now { letters: pad::prompt_letters(|_| None, true, PadKind::Xbox).0, type_a: true } }
+        Shows { keyboard, shapes, icon: 0, action: slot(Y, A), action_key: Bind::Key(zakuro::KeyCode::KeyE), now: Now { letters: pad::prompt_letters(|_| None, true, PadKind::Xbox).0, dpad: 0x9876, type_a: true, bomb: false } }
+    }
+
+    /// TYPE A as it comes
+    fn plain(slot: Slot) -> Option<Mark> {
+        (slot == Slot::A(Act::Action)).then_some(Mark::Letter('A'))
     }
 
     /// an icon's draws in turn, the device as it is at each
-    fn icon([first, second, third]: [&Shows; 3], letter: [f32; 4]) -> [Chosen; 3] {
+    fn icon(devices: [&Shows; 3], letter: [f32; 4]) -> [Chosen; 3] {
+        icon_of(devices, letter, plain)
+    }
+
+    fn icon_of([first, second, third]: [&Shows; 3], letter: [f32; 4], of: fn(Slot) -> Option<Mark>) -> [Chosen; 3] {
         let disc = seen([20.0, 200.0, 52.0, 232.0], [0.7275, 0.5957, 0.7881, 0.7168]);
         let glow = seen(disc.rect, [0.7900, 0.5957, 0.8506, 0.7168]);
         let draws = [(disc, first), (glow, second), (seen([28.0, 206.0, 44.0, 226.0], letter), third), (disc, third)];
         let mut before = Vec::new();
         let puts = draws.map(|(draw, shows)| {
-            let put = chosen(&draw, &before, shows, |_| None, |name| name.to_owned());
+            let put = chosen(&draw, &before, shows, |_| None, of);
             before.push(Seen { hidden: put != Chosen::Own, ..draw });
             put
         });
@@ -474,9 +564,63 @@ mod tests {
         }
     }
 
+    /// the disc and the letter of the bomb's Place
+    fn place_it_draws(shows: &Shows, letter: [f32; 4], of: &dyn Fn(Slot) -> Option<Mark>) -> [Chosen; 2] {
+        let shows = Shows { now: Now { bomb: true, ..shows.now }, icon: shows.icon, ..self::shows(shows.keyboard, shows.shapes) };
+        let disc = seen([20.0, 204.0, 52.0, 228.0], [0.7275, 0.7207, 0.7881, 0.8105]);
+        let first = chosen(&disc, &[], &shows, |_| None, of);
+        let before = [Seen { hidden: first != Chosen::Own, ..disc }];
+        let second = chosen(&seen([28.0, 206.0, 44.0, 226.0], letter), &before, &shows, |_| None, of);
+        [first, second]
+    }
+
+    #[test]
+    fn the_prompt_shows_the_button_the_action_was_moved_to() {
+        let (pad, ps5, keys) = (shows(false, false), shows(false, true), shows(true, false));
+        let (a, y) = (face_cell(A).unwrap(), face_cell(Y).unwrap());
+        let place = Place { middle: [36.0, 216.0], size: 1.0, alpha: 1.0 };
+        let all = |shows| [shows; 3];
+        // another face button, also in the item panel, whose letter is always Y
+        for letter in [a, y] {
+            assert_eq!(icon_of(all(&pad), letter, |_| Some(Mark::Letter('B'))), [Chosen::Own, Chosen::Own, Chosen::Letter(face_cell(B).unwrap())]);
+            assert_eq!(icon_of(all(&ps5), letter, |_| Some(Mark::Shape(1)))[2], Chosen::Sign(Sign::Shape(1), place));
+            assert_eq!(icon_of(all(&pad), letter, |_| Some(Mark::Shoulder("RB"))), [Chosen::Nothing, Chosen::Nothing, Chosen::Sign(Sign::Key("RB".into()), place)]);
+            assert_eq!(icon_of(all(&pad), letter, |_| Some(Mark::Click('R')))[2], Chosen::Sign(Sign::Mark(Mark::Click('R'), PAD_MARK), Place { size: PAD_MARK_SIZE, ..place }));
+            assert_eq!(icon_of(all(&keys), letter, |_| Some(Mark::Shoulder("RB")))[2], Chosen::Sign(Sign::Key("E".into()), place));
+        }
+        assert_eq!(icon_of(all(&pad), y, |_| Some(Mark::Letter('Y')))[2], Chosen::Own);
+        // a grab's letter is the one to press, wherever the action is
+        let grab = Shows { icon: slot(A, A), ..shows(false, false) };
+        assert_eq!(icon_of(all(&grab), a, |_| Some(Mark::Shoulder("RB"))), [const { Chosen::Own }; 3]);
+        // the bomb's Place, R: the Aim button, on LT or moved to a letter; without a bomb R is a grab's
+        let r = [0.9072, 0.4629, 0.9365, 0.5300];
+        assert_eq!(letter(&seen([28.0, 206.0, 44.0, 226.0], r), &seen([20.0, 200.0, 52.0, 232.0], SQUARE)), Some(R));
+        let aim = |mark: Option<Mark>| move |slot| if slot == Slot::A(Act::Aim) { mark.clone() } else { None };
+        let mut place_it = Shows { icon: slot(R, R), ..shows(false, false) };
+        place_it.now.bomb = true;
+        assert_eq!(moved(Meant { button: R, action: false }, place_it.now, aim(Some(Mark::Shoulder("LT")))), Some(Mark::Shoulder("LT")));
+        let put = |of: &dyn Fn(Slot) -> Option<Mark>, icon| {
+            place_it_draws(&Shows { icon, ..shows(false, false) }, r, of)
+        };
+        for icon in [slot(R, R), 0] {
+            assert_eq!(put(&aim(Some(Mark::Shoulder("LT"))), icon), [Chosen::Nothing, Chosen::Sign(Sign::Key("LT".into()), place)]);
+            assert_eq!(put(&aim(None), icon), [const { Chosen::Own }; 2]);
+        }
+        place_it.now.bomb = false;
+        assert_eq!(moved(Meant { button: R, action: false }, place_it.now, aim(Some(Mark::Shoulder("LT")))), None);
+        // TYPE B: a console button on a trigger, which the game has no letter for
+        let mut type_b = shows(false, false);
+        type_b.action = slot(Y, Y);
+        type_b.now = Now { letters: pad::PROMPT_SET | 0x54_F301, dpad: 0x9876, type_a: false, bomb: false };
+        let on = |slot| (slot == Slot::Pad("Y")).then_some(Mark::Shoulder("LT"));
+        assert_eq!(icon_of(all(&type_b), y, on)[2], Chosen::Sign(Sign::Key("LT".into()), place));
+        let grab = Shows { icon: slot(B, A), ..type_b };
+        assert_eq!(icon_of(all(&grab), a, on), [const { Chosen::Own }; 3]);
+    }
+
     #[test]
     fn a_letter_with_no_disc_stays_the_games() {
-        assert_eq!(chosen(&seen([0.0, 0.0, 16.0, 20.0], face_cell(Y).unwrap()), &[], &shows(true, false), |_| None, |name| name.to_owned()), Chosen::Own);
+        assert_eq!(chosen(&seen([0.0, 0.0, 16.0, 20.0], face_cell(Y).unwrap()), &[], &shows(true, false), |_| None, plain), Chosen::Own);
     }
 
     #[test]

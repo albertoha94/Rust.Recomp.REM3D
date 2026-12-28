@@ -1,4 +1,4 @@
-//! TYPE A on the controller, told for Xbox's: the others' buttons do the same by their place, but
+//! TYPE A on the controller, told for Xbox's and the default buttons (RECOMP SETTINGS moves them, controls.rs): the others' buttons do the same by their place, but
 //! the Switch's A and B by their letter (zakuro's PadView::held; docs/DESIGN-CONTROLLERS.md) (the user, 2026-12-21; docs/DESIGN-CONTROLS.md "Controller, TYPE A",
 //! approved mock screenshots/mock/m7/16_controller_type_a.html): in a mission in play, in CONTROL
 //! TYPE A, with zakuro's own pad bindings, the controller's buttons give the game other 3DS buttons
@@ -28,7 +28,7 @@
 //! layout is on is its own till let go, also if the layout goes meanwhile (the pause comes, play
 //! ends); one held from before keeps zakuro's meaning till let go, so no press changes meaning or
 //! counts twice. The layout is off in menus, the grid and TYPE B, C, D, and for good while the
-//! player has put any of its buttons elsewhere in F2 (`bindings_ours`).
+//! player keeps a layout from a version that had zakuro's menu (`bindings_ours`).
 //!
 //! The game's frames (overrides/keyboard.c) tell us whether a mission is in play in TYPE A
 //! (SLOT_PLAY); we tell them (SLOT_LAYER) whether the layout is on, and give aim.c the right stick
@@ -37,7 +37,9 @@
 use std::io::Write;
 use std::sync::Mutex;
 
-use zakuro::{PadButton as B, PadKind, PadLayered, PadView};
+use zakuro::{PadButton as B, PadKind, PadLayered, PadView, Scheme};
+
+use crate::controls::{self, Act, On, Slot, TypeATable};
 
 /// overrides/keyboard.c, each game frame: 1 in a mission in play in TYPE A (the grid aside)
 pub const SLOT_PLAY: usize = 83;
@@ -54,6 +56,11 @@ pub const SLOT_PROMPT: usize = 87;
 /// player's bindings (`prompt_letters`); overrides/keyboard.c changes only the icon's letter
 pub const SLOT_PROMPT_LETTERS: usize = 91;
 pub const SLOT_PROMPT_DPAD: usize = 92;
+/// overrides/keyboard.c, each game frame: 1 while the game lets the player aim (in play, on their feet)
+pub const SLOT_MAY_AIM: usize = 119;
+/// and the control type (0-3) + 1 while a mission is in play and takes the buttons, 0 else
+pub const SLOT_AIM_TYPE: usize = 120;
+const TYPE_C: u32 = 2;
 
 // the console's buttons, zakuro's PadState bits
 const HID_A: u32 = 1;
@@ -68,7 +75,7 @@ const HID_X: u32 = 0x400;
 const HID_Y: u32 = 0x800;
 
 /// the buttons the layout takes while it's on
-const OURS: [B; 13] = [
+const OURS: [B; 14] = [
     B::South,
     B::East,
     B::West,
@@ -77,6 +84,7 @@ const OURS: [B; 13] = [
     B::RightTrigger,
     B::LeftTrigger2,
     B::RightTrigger2,
+    B::LeftThumb,
     B::RightThumb,
     B::DPadUp,
     B::DPadDown,
@@ -178,6 +186,21 @@ pub struct TypeA {
     stick_way: Option<usize>,
     /// B held for the signals, for the signal wheel (menus/wheel.rs)
     hold: PadHold,
+    aim: AimLatch,
+}
+
+/// an aim button that's pressed once to aim and once more to stop
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AimLatch {
+    pub on: bool,
+}
+
+impl AimLatch {
+    /// a frame: whether the button was pressed, and whether aiming can go on. Once it can't (the game stopped it, a
+    /// pause, a prompt, another device), it's over till the button is pressed again
+    pub fn step(&mut self, pressed: bool, can: bool) {
+        self.on = can && self.on != pressed;
+    }
 }
 
 /// B held for the signals, for the signal wheel (menus/wheel.rs)
@@ -204,11 +227,17 @@ pub struct State {
     pub grid: bool,
     /// the face buttons a prompt waits for (SLOT_PROMPT)
     pub prompt: u32,
+    /// the aim button is pressed once to aim and once more to stop (CAMERA AND AIM)
+    pub toggle: bool,
+    /// the game lets the player aim now (SLOT_MAY_AIM)
+    pub may_aim: bool,
 }
 
 impl TypeA {
-    /// one frame: what the layout gives the game, and what it asks of the front end
-    fn frame(&mut self, view: &PadView, state: State) -> (PadLayered, Asks) {
+    /// one frame, w/ the player's buttons for the actions: what the layout gives the game, and what it asks of the front
+    /// end. The rules go w/ the action, whatever button it's on
+    fn frame(&mut self, view: &PadView, state: State, table: &TypeATable) -> (PadLayered, Asks) {
+        let on_act = |act: Act| table.on(act);
         let held = |button: B| view.holding(button);
         let pressed = |button: B, before: &[B]| held(button) && !before.contains(&button);
         let before = std::mem::take(&mut self.before);
@@ -223,7 +252,7 @@ impl TypeA {
         }
         let mut asks = Asks::default();
         if state.grid {
-            asks.grid = self.grid(view, &before);
+            asks.grid = self.grid(view, &before, table.on(Act::Inventory));
         } else {
             self.stick_way = None;
         }
@@ -236,7 +265,7 @@ impl TypeA {
                 let kind = view.by.iter().find(|&&(other, _)| other == button).map_or(PadKind::Xbox, |&(_, kind)| kind);
                 started.extend(letters(kind).into_iter().find(|&(other, _)| other == button).map(|(button, bit)| Letter { button, bit, age: 0, giving: true }));
             }
-            muted.extend([B::RightTrigger, B::RightTrigger2].into_iter().filter(|&button| fresh_ours(button)));
+            muted.extend([Act::Herb, Act::Shoot, Act::Action, Act::Reload, Act::Signals, Act::Taunt, Act::Inventory].map(on_act).into_iter().filter(|&button| fresh_ours(button)));
         }
         self.letters.retain(|letter| held(letter.button));
         self.letters.extend(started);
@@ -252,53 +281,56 @@ impl TypeA {
         }
         let ours = |button: B| self.ours.contains(&button) && !self.letters.iter().any(|letter| letter.button == button) && !self.muted.contains(&button);
         let fresh = |button: B| ours(button) && !before.contains(&button);
-        let lt = ours(B::LeftTrigger2);
+        let aim = on_act(Act::Aim);
+        self.aim.step(fresh(aim), state.toggle && on && state.may_aim && state.prompt == 0);
+        let lt = if state.toggle { self.aim.on } else { ours(aim) };
         if lt {
             buttons |= HID_R;
         } else {
             self.rt_armed = false;
         }
-        if ours(B::LeftTrigger) {
+        if ours(on_act(Act::Strafe)) {
             buttons |= HID_L;
         }
         // the action, never a shot
-        if !ours(B::South) {
+        if !ours(on_act(Act::Action)) {
             self.a_ended = false;
         } else if lt {
             self.a_ended = true;
         }
-        if ours(B::South) && !self.a_ended {
+        if ours(on_act(Act::Action)) && !self.a_ended {
             buttons |= HID_Y;
         }
         // the shot
-        if fresh(B::RightTrigger2) {
+        if fresh(on_act(Act::Shoot)) {
             self.rt_armed = lt;
         }
-        if !ours(B::RightTrigger2) {
+        if !ours(on_act(Act::Shoot)) {
             self.rt_armed = false;
         }
         if lt && self.rt_armed {
             buttons |= HID_Y;
         }
-        if ours(B::West) {
+        if ours(on_act(Act::Reload)) {
             buttons |= HID_B;
         }
-        if ours(B::RightTrigger) {
+        if ours(on_act(Act::Herb)) {
             buttons |= HID_A;
         }
         // B + D-pad: the signals; B alone nothing
-        let b = ours(B::East);
-        if b && fresh(B::East) {
+        let signals = on_act(Act::Signals);
+        let b = ours(signals);
+        if b && fresh(signals) {
             self.hold = PadHold { serial: self.hold.serial.wrapping_add(1), ..PadHold::default() };
         }
         self.hold.held = b && on;
         self.hold.aiming = lt;
         self.hold.spoiled |= state.prompt != 0 || !on;
-        self.hold.dpad |= b && ARMS.iter().any(|&arm| fresh(arm));
+        self.hold.dpad |= b && ARMS.iter().any(|&arm| arm != signals && fresh(arm));
         let arm_bits = [(B::DPadUp, HID_UP), (B::DPadDown, HID_DOWN), (B::DPadLeft, HID_LEFT), (B::DPadRight, HID_RIGHT)];
         if b {
             for (arm, bit) in arm_bits {
-                if fresh(arm) {
+                if arm != signals && fresh(arm) {
                     if !self.signal_x {
                         (self.signal_x, self.x_age) = (true, 0);
                     }
@@ -322,33 +354,35 @@ impl TypeA {
             buttons |= HID_X;
             self.x_age += 1;
         }
-        // the D-pad's own: weapons, the dash; left a grenade (not while B is held, a prompt's too)
-        if !self.ours.contains(&B::East) {
-            for (arm, bit) in [(B::DPadUp, HID_UP), (B::DPadDown, HID_DOWN), (B::DPadRight, HID_RIGHT)] {
-                if ours(arm) {
+        // the weapons, the dash, a grenade: the D-pad's by default, which is the signals' alone while their button is
+        // held (a prompt's press of it too), and so are these wherever they are: the game would take them for a signal
+        if !self.ours.contains(&signals) {
+            for (act, bit) in [(Act::Previous, HID_UP), (Act::Next, HID_DOWN), (Act::Dash, HID_RIGHT)] {
+                if ours(on_act(act)) {
                     buttons |= bit;
                 }
             }
-            asks.grenade = fresh(B::DPadLeft);
+            asks.grenade = fresh(on_act(Act::Grenade));
         }
         // the taunt
-        let dpad = ARMS.iter().any(|&arm| held(arm));
-        if fresh(B::RightThumb) && !lt && !held(B::East) && !dpad && self.taunt == 0 {
+        let taunt = on_act(Act::Taunt);
+        let dpad = ARMS.iter().any(|&arm| arm != taunt && held(arm));
+        if fresh(taunt) && !lt && !held(signals) && !dpad && self.taunt == 0 {
             self.taunt = TAUNT_FRAMES;
         }
         if self.taunt > 0 {
             buttons |= HID_X;
             self.taunt -= 1;
         }
-        asks.grid_toggle = fresh(B::North);
+        asks.grid_toggle = fresh(on_act(Act::Inventory));
         // while LT aims, the left stick walks or is still, never aims
         let circle = (lt && on).then(|| if view.left[0].hypot(view.left[1]) < WALK_FROM { [0.0; 2] } else { view.left });
         self.before = view.held.clone();
         (PadLayered { taken: self.ours.clone(), buttons, circle }, asks)
     }
 
-    /// the grid's presses: the D-pad and the left stick move, A chooses, B and Y close
-    fn grid(&mut self, view: &PadView, before: &[B]) -> GridPad {
+    /// the grid's presses: the D-pad and the left stick move, A chooses, B closes, and the button that opened it
+    fn grid(&mut self, view: &PadView, before: &[B], opens: B) -> GridPad {
         let fresh = |button: B| view.holding(button) && !before.contains(&button);
         let [x, y] = view.left;
         let lean = x.abs().max(y.abs());
@@ -363,13 +397,13 @@ impl TypeA {
         if lean < GRID_STICK_BACK {
             self.stick_way = None;
         }
-        let arm_fresh = ARMS.iter().position(|&arm| fresh(arm));
-        let arm_held = ARMS.iter().position(|&arm| view.holding(arm));
+        let arm_fresh = ARMS.iter().position(|&arm| arm != opens && fresh(arm));
+        let arm_held = ARMS.iter().position(|&arm| arm != opens && view.holding(arm));
         GridPad {
             fresh: arm_fresh.or(stick_fresh),
             held: arm_held.or(self.stick_way),
-            choose: fresh(B::South),
-            close: fresh(B::East) || fresh(B::North),
+            choose: fresh(B::South) && opens != B::South,
+            close: fresh(B::East) || fresh(opens),
         }
     }
 }
@@ -384,40 +418,15 @@ pub fn aim_stick([x, y]: [f32; 2]) -> [f32; 2] {
     [x * k, y * k]
 }
 
-/// whether the player left the layout's buttons on zakuro's bindings (F2): the console's A on B,
-/// B on A, X on Y, Y on X, L on LB, R on RB, ZL on LT, ZR on RT, the D-pad on the D-pad, and
-/// nothing on the right stick's click; else the layout is off, all of it
+/// whether TYPE A has its own table of buttons: not while the player keeps a layout from an earlier version, made in
+/// zakuro's menu (controls.rs)
 pub fn bindings_ours() -> bool {
-    bindings_ours_of(|name| zakuro::console_pad_button(name))
-}
-
-fn bindings_ours_of(bound: impl Fn(&str) -> Option<String>) -> bool {
-    const OURS: [(&str, &str); 12] = [
-        ("A", "East"),
-        ("B", "South"),
-        ("X", "North"),
-        ("Y", "West"),
-        ("L", "LeftTrigger"),
-        ("R", "RightTrigger"),
-        ("ZL", "LeftTrigger2"),
-        ("ZR", "RightTrigger2"),
-        ("D-pad up", "DPadUp"),
-        ("D-pad down", "DPadDown"),
-        ("D-pad left", "DPadLeft"),
-        ("D-pad right", "DPadRight"),
-    ];
-    let taken = ["South", "East", "West", "North", "LeftTrigger", "RightTrigger", "LeftTrigger2", "RightTrigger2", "RightThumb", "DPadUp", "DPadDown", "DPadLeft", "DPadRight"];
-    // w/o zakuro's bindings yet (tests, the first frames) they're its defaults
-    if bound("A").is_none() {
-        return true;
-    }
-    OURS.iter().all(|&(name, on)| bound(name).as_deref() == Some(on))
-        && ["Start", "Select"].iter().all(|name| bound(name).is_none_or(|on| !taken.contains(&on.as_str())))
+    !controls::now().old_layout
 }
 
 /// the game's prompt icon (the user, 2026-12-22: "The button that answers it"): its letter table
 /// is A B X Y L R and the D-pad's up right down left (0-9); for each 3DS button in that order, the
-/// letter printed on the button bound to it in F2, on the controller used last (Xbox's: South is A,
+/// letter printed on the button bound to it, on the controller used last (Xbox's: South is A,
 /// East B, West X, North Y, LB L, RB R; the Switch's South is B, East A, West Y, North X; the PS5's
 /// shapes go as Xbox's letters, menus/prompt_keys.rs draws them), PROMPT_KEEP where the table can't draw it (a trigger, a
 /// stick, nothing bound). Nibbles from the low end: A..R in the first value, the D-pad in the second.
@@ -425,6 +434,9 @@ fn bindings_ours_of(bound: impl Fn(&str) -> Option<String>) -> bool {
 /// (then the plain action is Xbox A and grab letters are answered by their own letter)
 pub const PROMPT_SET: u32 = 1 << 31;
 pub const PROMPT_LAYOUT: u32 = 1 << 30;
+/// the scope's zoom is on the D-pad's up and down: in TYPE A's layout, and in TYPE C (overrides/scope.c: its cross)
+pub const PROMPT_CROSS: u32 = 1 << 29;
+pub const PROMPT_CROSS_C: u32 = 1 << 28;
 pub const PROMPT_KEEP: u32 = 0xF;
 
 pub fn prompt_letters(bound: impl Fn(&str) -> Option<String>, layout: bool, kind: PadKind) -> (u32, u32) {
@@ -491,16 +503,77 @@ pub fn signal_hold() -> PadHold {
     *HOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// whether aiming can go on: the game lets the player, nothing of ours is over it and the window is in front
+fn may_aim() -> bool {
+    zakuro::frontend_value(SLOT_MAY_AIM) == 1 && !GRID_UP.load(std::sync::atomic::Ordering::Relaxed) && !zakuro::window_away()
+}
+
+/// a proximity bomb is in hand: the aim button sets it, so it's as it's held
+pub fn sets_bomb() -> bool {
+    zakuro::frontend_value(SLOT_MAY_AIM) == 2
+}
+
+/// the aim button pressed once, on the keyboard and mouse and in the control types TYPE A's table isn't for: the 3DS's
+/// aim button is R, TYPE C's L (zakuro::set_buttons_filter)
+#[derive(Default)]
+pub struct AimToggle {
+    latches: [AimLatch; 2],
+    held: [bool; 2],
+}
+
+impl AimToggle {
+    /// the keyboard's buttons and the controllers' as the game gets them
+    fn frame(&mut self, buttons: [u32; 2], aim: u32, toggles: [bool; 2], can: [bool; 2]) -> [u32; 2] {
+        let mut out = buttons;
+        for i in 0..2 {
+            let held = buttons[i] & aim != 0;
+            let was = std::mem::replace(&mut self.held[i], held);
+            let pressed = held && !was;
+            self.latches[i].step(pressed, toggles[i] && can[i]);
+            if toggles[i] {
+                out[i] = buttons[i] & !aim | if self.latches[i].on { aim } else { 0 };
+            }
+        }
+        out
+    }
+
+    /// in a mission only: elsewhere the buttons are the menus'
+    pub fn filter(&mut self, keys: u32, pads: u32) -> [u32; 2] {
+        let own = controls::now();
+        let playing = zakuro::frontend_value(SLOT_AIM_TYPE);
+        if playing == 0 {
+            *self = AimToggle::default();
+            return [keys, pads];
+        }
+        let aim = if playing - 1 == TYPE_C { HID_L } else { HID_R };
+        let (can, scheme) = (may_aim() && zakuro::frontend_value(SLOT_PROMPT) == 0, zakuro::input_scheme());
+        // TYPE A's table has the controller's own latch
+        let layer = zakuro::frontend_value(SLOT_LAYER) & LAYER_ON != 0;
+        let toggles = [own.aim_toggle[0], own.aim_toggle[1] && !layer].map(|toggle| toggle && !sets_bomb());
+        self.frame([keys, pads], aim, toggles, [can && scheme == Scheme::Keyboard, can && scheme == Scheme::Controller])
+    }
+}
+
 /// zakuro's call each frame of the game
 pub fn layer(view: &PadView) -> PadLayered {
     let ours = bindings_ours();
     let (letters, dpad) = prompt_letters(|name| zakuro::console_pad_button(name), ours, zakuro::pad_kind());
-    zakuro::set_frontend_value(SLOT_PROMPT_LETTERS, letters);
+    let own = controls::now();
+    let cross = |up: Slot, down: Slot| own.get(up) == On::Pad(B::DPadUp) && own.get(down) == On::Pad(B::DPadDown);
+    let crosses = [(PROMPT_CROSS, Slot::A(Act::Previous), Slot::A(Act::Next)), (PROMPT_CROSS_C, Slot::Pad("D-pad up"), Slot::Pad("D-pad down"))];
+    let crosses = crosses.into_iter().filter(|&(_, up, down)| cross(up, down)).fold(0, |all, (bit, ..)| all | bit);
+    zakuro::set_frontend_value(SLOT_PROMPT_LETTERS, letters | crosses);
     zakuro::set_frontend_value(SLOT_PROMPT_DPAD, dpad);
-    let state = State { on: zakuro::frontend_value(SLOT_PLAY) == 1 && ours, grid: GRID_UP.load(std::sync::atomic::Ordering::Relaxed), prompt: zakuro::frontend_value(SLOT_PROMPT) };
+    let state = State {
+        on: zakuro::frontend_value(SLOT_PLAY) == 1 && ours,
+        grid: GRID_UP.load(std::sync::atomic::Ordering::Relaxed),
+        prompt: zakuro::frontend_value(SLOT_PROMPT),
+        toggle: own.aim_toggle[1] && !sets_bomb(),
+        may_aim: may_aim() && zakuro::input_scheme() == Scheme::Controller,
+    };
     let mut layout = LAYOUT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let layout = layout.get_or_insert_with(TypeA::default);
-    let (layered, asks) = layout.frame(view, state);
+    let (layered, asks) = layout.frame(view, state, &own.type_a);
     *HOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = layout.hold;
     {
         let mut all = ASKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -548,15 +621,15 @@ fn start() -> std::time::Instant {
 mod tests {
     use super::*;
 
-    const ON: State = State { on: true, grid: false, prompt: 0 };
-    const OFF: State = State { on: false, grid: false, prompt: 0 };
+    const ON: State = State { on: true, grid: false, prompt: 0, toggle: false, may_aim: true };
+    const OFF: State = State { on: false, grid: false, prompt: 0, toggle: false, may_aim: true };
 
     fn view(held: &[B]) -> PadView {
         PadView { held: held.to_vec(), ..PadView::default() }
     }
 
     fn run(layout: &mut TypeA, state: State, held: &[B]) -> u32 {
-        layout.frame(&view(held), state).0.buttons
+        layout.frame(&view(held), state, &TypeATable::default()).0.buttons
     }
 
     #[test]
@@ -605,7 +678,7 @@ mod tests {
         }
         // Y: no grid; B held past the end: no signal, the D-pad nothing
         let mut a = TypeA::default();
-        assert!(!a.frame(&view(&[B::North]), asks).1.grid_toggle, "Y in a prompt: no grid");
+        assert!(!a.frame(&view(&[B::North]), asks, &TypeATable::default()).1.grid_toggle, "Y in a prompt: no grid");
         run(&mut a, ON, &[]);
         run(&mut a, asks, &[B::East]);
         let after: u32 = (0..8).map(|_| run(&mut a, ON, &[B::East, B::DPadUp])).fold(0, |all, b| all | b);
@@ -651,7 +724,7 @@ mod tests {
         // B and the D-pad at once
         let mut a = TypeA::default();
         assert_eq!(run(&mut a, ON, &[B::East, B::DPadLeft]), HID_X);
-        let (_, asks) = a.frame(&view(&[B::East, B::DPadLeft]), ON);
+        let (_, asks) = a.frame(&view(&[B::East, B::DPadLeft]), ON, &TypeATable::default());
         assert!(!asks.grenade, "D-pad left under B is a signal, never a grenade");
     }
 
@@ -670,13 +743,13 @@ mod tests {
     #[test]
     fn y_and_d_pad_left_ask_the_front_end() {
         let mut a = TypeA::default();
-        let (_, asks) = a.frame(&view(&[B::North]), ON);
+        let (_, asks) = a.frame(&view(&[B::North]), ON, &TypeATable::default());
         assert!(asks.grid_toggle);
-        let (_, asks) = a.frame(&view(&[B::North]), ON);
+        let (_, asks) = a.frame(&view(&[B::North]), ON, &TypeATable::default());
         assert!(!asks.grid_toggle, "held: once");
-        let (_, asks) = a.frame(&view(&[B::DPadLeft]), ON);
+        let (_, asks) = a.frame(&view(&[B::DPadLeft]), ON, &TypeATable::default());
         assert!(asks.grenade);
-        let (_, asks) = a.frame(&view(&[B::DPadLeft]), ON);
+        let (_, asks) = a.frame(&view(&[B::DPadLeft]), ON, &TypeATable::default());
         assert!(!asks.grenade, "held: no repeat");
     }
 
@@ -684,17 +757,17 @@ mod tests {
     fn a_button_keeps_its_meaning_till_let_go() {
         let mut a = TypeA::default();
         // pressed in a menu: zakuro's, not taken
-        let (layered, _) = a.frame(&view(&[B::LeftTrigger2]), OFF);
+        let (layered, _) = a.frame(&view(&[B::LeftTrigger2]), OFF, &TypeATable::default());
         assert!(layered.taken.is_empty());
-        let (layered, _) = a.frame(&view(&[B::LeftTrigger2]), ON);
+        let (layered, _) = a.frame(&view(&[B::LeftTrigger2]), ON, &TypeATable::default());
         assert!(layered.taken.is_empty() && layered.buttons == 0);
-        a.frame(&view(&[]), ON);
+        a.frame(&view(&[]), ON, &TypeATable::default());
         // pressed in play: ours, also once play stops
-        let (layered, _) = a.frame(&view(&[B::LeftTrigger2]), ON);
+        let (layered, _) = a.frame(&view(&[B::LeftTrigger2]), ON, &TypeATable::default());
         assert_eq!((layered.taken.clone(), layered.buttons), (vec![B::LeftTrigger2], HID_R));
-        let (layered, _) = a.frame(&view(&[B::LeftTrigger2]), OFF);
+        let (layered, _) = a.frame(&view(&[B::LeftTrigger2]), OFF, &TypeATable::default());
         assert_eq!((layered.taken, layered.buttons), (vec![B::LeftTrigger2], HID_R));
-        let (layered, _) = a.frame(&view(&[]), OFF);
+        let (layered, _) = a.frame(&view(&[]), OFF, &TypeATable::default());
         assert!(layered.taken.is_empty());
     }
 
@@ -702,27 +775,27 @@ mod tests {
     fn the_left_stick_never_aims_while_lt_is_held() {
         let mut a = TypeA::default();
         let stick = |left: [f32; 2], held: &[B]| PadView { held: held.to_vec(), left, ..PadView::default() };
-        a.frame(&stick([0.0; 2], &[]), ON);
-        assert_eq!(a.frame(&stick([0.2, 0.0], &[B::LeftTrigger2]), ON).0.circle, Some([0.0; 2]));
-        assert_eq!(a.frame(&stick([0.0, 0.9], &[B::LeftTrigger2]), ON).0.circle, Some([0.0, 0.9]));
-        assert_eq!(a.frame(&stick([0.2, 0.0], &[]), ON).0.circle, None, "not aiming: the stick as it is");
+        a.frame(&stick([0.0; 2], &[]), ON, &TypeATable::default());
+        assert_eq!(a.frame(&stick([0.2, 0.0], &[B::LeftTrigger2]), ON, &TypeATable::default()).0.circle, Some([0.0; 2]));
+        assert_eq!(a.frame(&stick([0.0, 0.9], &[B::LeftTrigger2]), ON, &TypeATable::default()).0.circle, Some([0.0, 0.9]));
+        assert_eq!(a.frame(&stick([0.2, 0.0], &[]), ON, &TypeATable::default()).0.circle, None, "not aiming: the stick as it is");
     }
 
     #[test]
     fn the_grid_takes_the_pad() {
         let mut a = TypeA::default();
-        let grid = State { on: true, grid: true, prompt: 0 };
-        let (layered, asks) = a.frame(&view(&[B::DPadDown]), grid);
+        let grid = State { on: true, grid: true, prompt: 0, toggle: false, may_aim: true };
+        let (layered, asks) = a.frame(&view(&[B::DPadDown]), grid, &TypeATable::default());
         assert!(layered.taken.is_empty() && layered.buttons == 0);
         assert_eq!((asks.grid.fresh, asks.grid.held), (Some(2), Some(2)));
         assert!(!asks.grenade);
-        let (_, asks) = a.frame(&view(&[B::DPadDown, B::South]), grid);
+        let (_, asks) = a.frame(&view(&[B::DPadDown, B::South]), grid, &TypeATable::default());
         assert_eq!((asks.grid.fresh, asks.grid.choose), (None, true));
-        let (_, asks) = a.frame(&PadView { left: [-0.8, 0.1], ..view(&[]) }, grid);
+        let (_, asks) = a.frame(&PadView { left: [-0.8, 0.1], ..view(&[]) }, grid, &TypeATable::default());
         assert_eq!(asks.grid.fresh, Some(1));
-        let (_, asks) = a.frame(&PadView { left: [-0.4, 0.1], ..view(&[]) }, grid);
+        let (_, asks) = a.frame(&PadView { left: [-0.4, 0.1], ..view(&[]) }, grid, &TypeATable::default());
         assert_eq!((asks.grid.fresh, asks.grid.held), (None, Some(1)), "till back under 0.3");
-        let (_, asks) = a.frame(&view(&[B::North]), grid);
+        let (_, asks) = a.frame(&view(&[B::North]), grid, &TypeATable::default());
         assert!(asks.grid.close && !asks.grid_toggle);
     }
 
@@ -736,31 +809,88 @@ mod tests {
     }
 
     #[test]
-    fn a_binding_of_the_players_turns_it_off() {
-        let defaults = |name: &str| -> Option<String> {
-            Some(match name {
-                "A" => "East",
-                "B" => "South",
-                "X" => "North",
-                "Y" => "West",
-                "L" => "LeftTrigger",
-                "R" => "RightTrigger",
-                "ZL" => "LeftTrigger2",
-                "ZR" => "RightTrigger2",
-                "Start" => "Start",
-                "Select" => "Select",
-                "D-pad up" => "DPadUp",
-                "D-pad down" => "DPadDown",
-                "D-pad left" => "DPadLeft",
-                "D-pad right" => "DPadRight",
-                _ => return None,
-            }
-            .to_owned())
-        };
-        assert!(bindings_ours_of(defaults));
-        assert!(!bindings_ours_of(|name| if name == "R" { Some("LeftTrigger2".into()) } else { defaults(name) }));
-        assert!(!bindings_ours_of(|name| if name == "Select" { Some("RightThumb".into()) } else { defaults(name) }));
-        assert!(!bindings_ours_of(|name| if name == "X" { Some("West".into()) } else { defaults(name) }));
+    fn a_rule_goes_with_its_action() {
+        // aim on LB, the shot on X, reload on RT, signals on L3, a weapon on B, the inventory on D-pad right
+        let mut table = TypeATable::default();
+        for (act, button) in [
+            (Act::Aim, B::LeftTrigger),
+            (Act::Strafe, B::LeftTrigger2),
+            (Act::Shoot, B::West),
+            (Act::Reload, B::RightTrigger2),
+            (Act::Signals, B::LeftThumb),
+            (Act::Previous, B::East),
+            (Act::Inventory, B::DPadRight),
+            (Act::Dash, B::North),
+        ] {
+            table.0[act as usize] = button;
+        }
+        let run = |a: &mut TypeA, held: &[B]| a.frame(&view(held), ON, &table);
+        let mut a = TypeA::default();
+        assert_eq!(run(&mut a, &[B::West]).0.buttons, 0, "no shot without aiming");
+        assert_eq!(run(&mut a, &[B::West, B::LeftTrigger]).0.buttons, HID_R, "held before the aim: none");
+        run(&mut a, &[B::LeftTrigger]);
+        assert_eq!(run(&mut a, &[B::LeftTrigger, B::West]).0.buttons, HID_R | HID_Y);
+        assert_eq!(run(&mut a, &[B::RightTrigger2]).0.buttons, HID_B);
+        assert_eq!(run(&mut a, &[B::LeftTrigger2]).0.buttons, HID_L);
+        assert_eq!(run(&mut a, &[B::East]).0.buttons, HID_UP);
+        assert_eq!(run(&mut a, &[B::North]).0.buttons, HID_RIGHT);
+        let (layered, asks) = run(&mut a, &[B::DPadRight]);
+        assert!(layered.buttons == 0 && asks.grid_toggle);
+        // the signals: the D-pad under L3, and no weapon meanwhile
+        run(&mut a, &[]);
+        let seen = (0..8).fold(0, |all, _| all | run(&mut a, &[B::LeftThumb, B::DPadLeft]).0.buttons);
+        assert_eq!(seen, HID_X | HID_LEFT);
+        run(&mut a, &[]);
+        assert_eq!((0..8).fold(0, |all, _| all | run(&mut a, &[B::LeftThumb, B::East]).0.buttons), 0, "the weapon's button is no signal");
+        // a grab still follows the letter shown, and the reload's trigger is nothing in it
+        run(&mut a, &[]);
+        let asks = State { prompt: 0x1000, ..ON };
+        assert_eq!(a.frame(&view(&[B::East]), asks, &table).0.buttons, HID_B);
+        a.frame(&view(&[]), ON, &table);
+        assert_eq!(a.frame(&view(&[B::RightTrigger2]), asks, &table).0.buttons, 0);
+        // the grid's own: its button closes it and is no way
+        let grid = State { grid: true, ..ON };
+        let grid_asks = a.frame(&view(&[B::DPadRight]), grid, &table).1.grid;
+        assert!(grid_asks.close && grid_asks.fresh.is_none());
+    }
+
+    #[test]
+    fn a_pressed_aim_ends_when_the_game_ends_it_and_never_comes_back_alone() {
+        let toggle = State { toggle: true, ..ON };
+        let mut a = TypeA::default();
+        for _ in 0..20 {
+            assert_eq!(run(&mut a, toggle, &[B::LeftTrigger2]), HID_R);
+            assert_eq!(run(&mut a, toggle, &[]), HID_R, "let go: aims on");
+            assert_eq!(run(&mut a, toggle, &[B::RightTrigger2]), HID_R | HID_Y, "and shoots");
+            assert_eq!(run(&mut a, toggle, &[B::LeftTrigger2]), 0, "once more: stops");
+            assert_eq!(run(&mut a, toggle, &[]), 0);
+        }
+        // a hit or another device, a grab, the grid, a pause
+        for stop in [State { may_aim: false, ..toggle }, State { prompt: 0x1000, ..toggle }, State { grid: true, ..toggle }, State { on: false, ..toggle }] {
+            run(&mut a, toggle, &[B::LeftTrigger2]);
+            assert_eq!(run(&mut a, toggle, &[]), HID_R);
+            assert_eq!(run(&mut a, stop, &[]), 0, "{stop:?}");
+            assert_eq!(run(&mut a, toggle, &[]), 0, "{stop:?}: not alone");
+            // the button held thru it: pressed again first
+            run(&mut a, toggle, &[B::LeftTrigger2]);
+            run(&mut a, stop, &[B::LeftTrigger2]);
+            assert_eq!(run(&mut a, toggle, &[B::LeftTrigger2]), 0, "{stop:?}: held");
+            run(&mut a, toggle, &[]);
+        }
+        // held to aim: as ever
+        assert_eq!(run(&mut a, ON, &[B::LeftTrigger2]), HID_R);
+        assert_eq!(run(&mut a, ON, &[]), 0);
+    }
+
+    #[test]
+    fn the_keyboards_aim_button_latches_the_same() {
+        let mut aim = AimToggle::default();
+        let mut go = |keys: u32, can: bool| aim.frame([keys, 0], HID_R, [true, false], [can, false])[0];
+        assert_eq!([go(HID_R, true), go(0, true), go(HID_Y, true), go(HID_R, true), go(HID_R, true), go(0, true)], [HID_R, HID_R, HID_R | HID_Y, 0, 0, 0]);
+        go(HID_R, true);
+        assert_eq!([go(HID_R, false), go(HID_R, true), go(0, true), go(HID_R, true)], [0, 0, 0, HID_R]);
+        // the controller's stays held-to-aim
+        assert_eq!(AimToggle::default().frame([0, HID_R], HID_R, [true, false], [true; 2]), [0, HID_R]);
     }
 
     #[test]
@@ -810,7 +940,7 @@ mod tests {
         let prompt = State { prompt: 0xF000, ..ON };
         let answer = |by: &[(B, PadKind)]| {
             let view = PadView { held: by.iter().map(|&(button, _)| button).collect(), by: by.to_vec(), ..PadView::default() };
-            TypeA::default().frame(&view, prompt).0.buttons
+            TypeA::default().frame(&view, prompt, &TypeATable::default()).0.buttons
         };
         for kind in [PadKind::Xbox, PadKind::Ps5, PadKind::Deck] {
             assert_eq!([B::South, B::East, B::West, B::North].map(|button| answer(&[(button, kind)])), [HID_A, HID_B, HID_X, HID_Y], "{kind:?}");

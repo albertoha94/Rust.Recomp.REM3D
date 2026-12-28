@@ -192,7 +192,7 @@ Guards against a double skip:
 - **Click:** anywhere on the screen; there is one action, so no button and no selection box. The pointer is ours, shown if the
   mouse was used last.
 - **B / Esc / Backspace, right click:** nothing, as in the game. There is nothing to go back to, and the bar doesn't show it.
-- **Start / P, F1 / View, Tab / Y:** nothing. F2: zakuro's menu, as today.
+- **Start / P, F1 / View, Tab / Y:** nothing.
 - Printed A on Switch (the right button), Cross on PS5. Every control type.
 - It never leaves by itself.
 

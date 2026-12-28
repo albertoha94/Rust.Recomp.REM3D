@@ -13,9 +13,10 @@ use std::time::{Duration, Instant};
 use zakuro::egui::{self, epaint::Vertex, Color32, CornerRadius, Key, Mesh, Pos2, Shape, Stroke, TextureHandle};
 use zakuro::{Bind, Scheme};
 
+use crate::controls::{self, Own};
 use crate::labels;
 
-use super::super::help::grid_key_free;
+use super::super::help::{grid_key_set, inventory_prompt};
 use super::super::screens::Fade;
 use super::super::{circle_keys, keys, rgba, size, Align, Canvas, Mouse, Prompt, Textures, ACCENT, ACCENT_HI, BLACK, MOUSE_CLICK, WHITE};
 use super::art::Art;
@@ -171,7 +172,7 @@ enum Does {
 fn prompt_actions(inventory: bool) -> Vec<(Prompt, &'static str)> {
     let mut actions = vec![(Prompt::Key("F1".into()), "Help")];
     if inventory {
-        actions.push((Prompt::Key("Tab".into()), "Inventory"));
+        actions.push((inventory_prompt(true), "Inventory"));
     }
     actions
 }
@@ -423,16 +424,15 @@ impl Inventory {
             }
         }
         let ways = way_keys();
-        let (fresh, down, choose) = ctx.input(|i| {
+        // the Action key in play (the user, 2026-12-20: "Instead of Enter, I want to select items with E")
+        let choose = zakuro::take_action_press();
+        let (fresh, down) = ctx.input(|i| {
             let fresh = i.events.iter().find_map(|event| match event {
                 egui::Event::Key { key, pressed: true, repeat: false, .. } => ways.iter().position(|keys| keys.contains(key)),
                 _ => None,
             });
             let down = ways.iter().position(|keys| keys.iter().any(|key| i.key_down(*key)));
-            // E, the Action key in play (the user, 2026-12-20: "Instead of Enter, I want to select
-            // items with E")
-            let choose = i.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::E, pressed: true, repeat: false, .. }));
-            (fresh, down, choose)
+            (fresh, down)
         });
         // the controller's: the D-pad and the left stick move, A chooses
         let (fresh, down, choose) = (fresh.or(pad.fresh), down.or(pad.held), choose || pad.choose);
@@ -523,7 +523,7 @@ impl Inventory {
         let prompt = self.prompt_opacity(now);
         if prompt > 0.0 {
             let [x, y] = PROMPT_AT;
-            picture.faded(prompt).actions_at(textures, &prompt_actions(grid_key_free()), x, y);
+            picture.faded(prompt).actions_at(textures, &prompt_actions(grid_key_set()), x, y);
         }
         let opacity = self.fade.opacity(now);
         if opacity == 0.0 {
@@ -705,16 +705,27 @@ fn bar(scheme: Scheme, does: Does) -> Vec<(Prompt, &'static str)> {
         if does != Does::Nothing {
             bar.push((Prompt::Button(labels::doing("A")), "Select"));
         }
-        bar.push((Prompt::Buttons(vec![labels::doing("B"), labels::doing("Y")]), "Back"));
+        let opens = match inventory_prompt(false) {
+            Prompt::Button(label) if label != labels::doing("B") => vec![label],
+            _ => Vec::new(),
+        };
+        bar.push((Prompt::Buttons([vec![labels::doing("B")], opens].concat()), "Back"));
         return bar;
     }
+    let controls = controls::now();
+    let own = |own: Own, more: &str| match controls.own(own) {
+        Bind::None => keys(&[more]),
+        // the left mouse button is the pointer's here
+        Bind::Mouse(zakuro::MouseButton::Left) => keys(&[more]),
+        bind => keys(&[&super::super::bind_name(bind), more]),
+    };
     let mut bar = vec![(circle_keys(), "Move")];
     match does {
-        Does::Equip => bar.push((keys(&["E", MOUSE_CLICK]), "Equip")),
-        Does::Use => bar.push((keys(&["E", MOUSE_CLICK]), "Use")),
+        Does::Equip => bar.push((own(Own::Action, MOUSE_CLICK), "Equip")),
+        Does::Use => bar.push((own(Own::Action, MOUSE_CLICK), "Use")),
         Does::Nothing => {}
     }
-    bar.push((keys(&["Tab", "Esc"]), "Close"));
+    bar.push((own(Own::Inventory, "Esc"), "Close"));
     bar
 }
 

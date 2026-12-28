@@ -130,7 +130,6 @@ we add no loading screen where the game has none.
 |---|---|
 | Any key, button, click, Esc | nothing, no sound, and the press isn't kept for the mission |
 | F1 / View, Tab / Y | nothing |
-| F2 | zakuro's menu, as today |
 | Pointer | free; ours is drawn if the mouse was used last, never the Windows arrow; hidden and held when play starts |
 | Focus lost, controller unplugged | as built: no pause here, the ask waits for play |
 | Control scheme notice | on top, as everywhere |

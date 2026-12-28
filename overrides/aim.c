@@ -40,6 +40,10 @@
  * mAimAnalog measured, no ramp), times AIM SPEED, w/ AIM CONTROLS' inversion. Not divided by
  * mDeltaTime: a stick is a speed, which the game turns by aim x delta, the same at 30 and 60 fps.
  *
+ * The player's own speeds (OPTIONS > RECOMP SETTINGS > CAMERA AND AIM, 25-300 %, sideways and up / down, the
+ * mouse's and the controller's) are over AIM SPEED: on the mouse's motion, on the right stick, and on
+ * the game's own aim on a controller in the other types. A scope's aim comes thru here too.
+ *
  * REM3D_AIM_LOG=<file> logs each frame the local player aims or the mouse
  * moves: type, R/L held, the touch screen touched, whether it aims, the
  * mouse's counts, the game's own aim, ours, and the player's facing (yaw from
@@ -80,6 +84,9 @@ uint32_t zakuro_frontend_get(uint32_t slot);
 #define SLOT_PAD_STICK_Y 85
 #define SLOT_PAD_LAYER 86 /* the launcher's: PAD_LAYER_ON, its TYPE A controller layout is on */
 #define PAD_LAYER_ON 1u
+/* the launcher's (CAMERA AND AIM, launcher/src/controls.rs): the aim's speeds in percent, the mouse's sideways and up /
+ * down, then the controller's; 0 not told yet */
+#define SLOT_AIM_SPEED 114
 void inventory_frame(Context *ctx, int play, int pages); /* inventory.c */
 int rem3d_player_acts(Context *ctx);
 void keyboard_frame(Context *ctx, int in_play, int fresh); /* keyboard.c */
@@ -138,6 +145,12 @@ static float yaw_of(Context *ctx, uint32_t unit) {
     return atan2f(2 * (w * y + x * z), 1 - 2 * (x * x + y * y)) * 57.29578f;
 }
 
+/* one of the player's own speeds, over AIM SPEED (25-300 %) */
+static float own_speed(uint32_t which) {
+    uint32_t percent = zakuro_frontend_get(SLOT_AIM_SPEED + which);
+    return percent >= 1 && percent <= 1000 ? (float)percent / 100.0f : 1.0f;
+}
+
 /* getAimVector(out, sGamePad, player) */
 static void aim_vector(Context *ctx, uint32_t which) {
     if (!set_up_done) set_up();
@@ -185,6 +198,8 @@ static void aim_vector(Context *ctx, uint32_t which) {
             float sx = pad_layer ? as_float(zakuro_frontend_get(SLOT_PAD_STICK_X)) : 0, sy = pad_layer ? as_float(zakuro_frontend_get(SLOT_PAD_STICK_Y)) : 0;
             if (!(sx >= -1.0f && sx <= 1.0f)) sx = 0;
             if (!(sy >= -1.0f && sy <= 1.0f)) sy = 0;
+            /* the game's own aim on a controller: the left stick's in TYPE B and D, the face buttons' in TYPE C */
+            if (aiming && gives && !(zakuro_frontend_get(SLOT_INV_FLAGS) & INV_KEYBOARD)) x *= own_speed(2), y *= own_speed(3);
             if (aiming && (mx != 0 || my != 0 || sx != 0 || sy != 0)) {
                 uint32_t main = mem_read32(ctx, MAIN_PTR);
                 float delta = main ? as_float(mem_read32(ctx, main + 0x5C)) : 1.0f;
@@ -193,8 +208,8 @@ static void aim_vector(Context *ctx, uint32_t which) {
                 float speed = speed_type < 5 ? as_float(mem_read32(ctx, SPEED_TABLE + speed_type * 4)) : 1.0f;
                 if (!(speed > 0 && speed < 10)) speed = 1.0f;
                 float k = aim_scale * speed / delta;
-                ax = mx * k + sx * pad_aim * speed;
-                ay = -my * k + sy * pad_aim * speed; /* the mouse's down is the stick's -y */
+                ax = mx * k * own_speed(0) + sx * pad_aim * speed * own_speed(2);
+                ay = -my * k * own_speed(1) + sy * pad_aim * speed * own_speed(3); /* the mouse's down is the stick's -y */
                 uint8_t invert = mem_read8(ctx, data + 4);
                 if (invert & 2) ax = -ax;
                 if (invert & 1) ay = -ay;

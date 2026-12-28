@@ -968,8 +968,22 @@ per mock 1; the game's own logic still runs them.
   - Walking: a key is the circle pad all the way, so W always ran and only TYPE A's held reload walked. The player's pad read
     (0x5875A4) asks 0x6F94C4 "running?" each step; `overrides/keyboard.c` answers it. Left Ctrl held walks in TYPE A, B and C
     (some 173 units a second; a run is some 405), R doesn't slow a run any more, on the controller neither, and TYPE D still runs with
-    R. `REM3D_WALK_TOGGLE=1`: a press walks, the next runs; it ends with the mission. `zakuro_extras_held` (same patch) tells
+    R. Pressed once instead of held (RECOMP SETTINGS): a press walks, the next runs; it ends with the mission. `zakuro_extras_held` (same patch) tells
     which of the launcher's extra keys are held.
+- **RECOMP SETTINGS in five pages, and zakuro's F2 / Home menu gone** (2026-12-27, GitHub issues 3 and 5; mocks 28 and 30):
+  - SCREEN AND SOUND (as it was), MORE, CAMERA AND AIM, CONTROLLER, KEYBOARD AND MOUSE; `docs/DESIGN-CONTROLS.md`, "The player's own buttons".
+    `launcher/src/controls.rs` has the tables of what everything is on; the help screen, Details, the lessons, the prompts' and the scope's
+    signs, the grid's bar and the game's patches all read them. TYPE A on a controller has a table of its own, so moving a button no
+    longer turns the port's layout off.
+  - zakuro patch 0038: `Frontend::no_menu`, the front end's own values and settings' update, `settings_changed`, waiting for a key or a button
+    (`start_capture`), keys and buttons on nothing, the report without the player's name, home folder or computer, `report.txt`.
+  - Slots 114-120: the aim's speeds, the walk key pressed once, whether the player may aim (sGamePad +0x2A9 in play), the control type in
+    play. 121-127 are free.
+  - The scope's zoom moved off the D-pad: the game draws no cross then (`overrides/scope.c`) and the launcher puts the buttons' signs there.
+  - On a controller "Pick Up" shows the button Action is on, and a proximity bomb's "Place" the Aim button (LT; it said R): `menus/prompt_keys.rs`
+    `moved`. The game's R there is asked long before and has a square disc, which tells it from the action. The aim button pressed once
+    counts as held with a bomb in hand.
+  - Not in it, from the approved list for later: LOOK AROUND, GRABS, FIELD OF VIEW; key names by the player's own keyboard layout; the 3D's filter.
 
 ## Releases
 

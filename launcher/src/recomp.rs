@@ -2,7 +2,7 @@
 //! screenshots/mock/m7/15_recomp_settings.html): the window, the graphics, the 3D's resolution,
 //! the frame rate and the overall volume. They're kept in settings.toml with zakuro's:
 //!   - the window under [frontend] REM3D_FULL_SCREEN, saved by zakuro at every switch (F11, the
-//!     F2 menu's Fullscreen, the row), so the game starts the way it was left;
+//!     row), so the game starts the way it was left;
 //!   - the graphics under REM3D_UPSCALED (graphics.rs), the frame rate under REM3D_60FPS;
 //!   - the resolution and the volume in zakuro's own `resolution` (0 Auto) and `volume`.
 //!
@@ -17,6 +17,9 @@ use std::sync::OnceLock;
 
 pub const WINDOW_KEY: &str = "REM3D_FULL_SCREEN";
 pub const FPS_KEY: &str = "REM3D_60FPS";
+/// WIDESCREEN: a wider view, and the HUD's parts out at its edges (overrides/widescreen.c and hud_anchor.c)
+pub const WIDE_KEY: &str = "REM3D_WIDESCREEN";
+pub const HUD_KEY: &str = "REM3D_HUD_ANCHOR";
 pub const WINDOW_OPTION: &str = "--window";
 pub const RESOLUTION_OPTION: &str = "--resolution";
 pub const FRAME_RATE_OPTION: &str = "--frame-rate";
@@ -42,6 +45,9 @@ pub struct Start {
     pub fps_60: bool,
     /// the volume set from outside, 0-100
     pub volume_outside: Option<u32>,
+    /// the wider view, and the HUD at its edges, as this run has them
+    pub wide: bool,
+    pub hud_edges: bool,
 }
 
 static START: OnceLock<Start> = OnceLock::new();
@@ -102,6 +108,17 @@ pub fn outside(value: impl Fn(&str) -> Option<String>, flag: impl Fn(&str) -> bo
 /// full screen at the start: from outside, else as it was left, else full screen
 pub fn start_full_screen(outside: &Outside, folder: Option<&Path>) -> bool {
     outside.window.or_else(|| folder.and_then(|folder| zakuro::saved_option(folder, WINDOW_KEY))).unwrap_or(true)
+}
+
+/// an option as this run has it: the environment's (tests), else as saved, else on
+pub fn start_option(key: &str, folder: Option<&Path>) -> bool {
+    let env = std::env::var(key).ok().filter(|value| !value.is_empty()).map(|value| value != "0");
+    env.or_else(|| folder.and_then(|folder| zakuro::saved_option(folder, key))).unwrap_or(true)
+}
+
+/// the picture's shape: 16:9 for the wider view, the 3DS's own without
+pub fn top_shape(folder: Option<&Path>) -> zakuro::TopShape {
+    if start_option(WIDE_KEY, folder) { zakuro::TopShape::Wide16x9 } else { zakuro::TopShape::Console }
 }
 
 /// 60 fps at the start: from outside, else as saved, else 60

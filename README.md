@@ -57,7 +57,7 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | Help screen (F1 / View): the controls of your control type, with your own keys, for the device you last used | ✅ Tested |
 | Esc opens and closes the pause in a mission | ✅ Tested |
 | A mission pauses by itself when the window loses focus (Alt+Tab, minimise, another window) or the controller in use is unplugged; the controller does nothing while the window is in the background | ✅ Tested |
-| The game's prompts show the controller button that answers them, with your bindings: A for the action in TYPE A, the swapped Xbox letter in TYPE B and D and after an F2 rebind, L / R and the D-pad in TYPE C | ✅ Tested in TYPE A; ⚠️ TYPE B, C and D not tested yet |
+| The game's prompts show the controller button that answers them, with your bindings: A for the action in TYPE A, the swapped Xbox letter in TYPE B and D, L / R and the D-pad in TYPE C | ✅ Tested in TYPE A; ⚠️ TYPE B, C and D not tested yet |
 | On the keyboard the game's prompts show the key instead, drawn in the game's disc style in the disc's place: E for the action (pick up, time bonus, jump down, the item panel) and for a grab's Y, the bound key or mouse button for other grab letters (Q, R, T), Shift and 1-4 in TYPE C; on the controller the item panel's fixed Y shows the button that picks up (A in TYPE A) | ✅ Tested in TYPE A; ⚠️ TYPE B, C and D not tested yet |
 | Signal wheel in TYPE A: hold B (keyboard: T) a moment in a mission to see which D-pad direction (1 2 3 4) sends which signal | ✅ Tested |
 | "Control scheme changed." and "Control disconnected" in the top corners in missions too, over everything, with the icon of the controller you use; one of another kind counts as a change; any controller unplugged shows it (only the one in use pauses), and with none left the prompts switch to the keyboard | ✅ Tested in 0.2.0; ⚠️ other controllers' icons only with simulated ones |
@@ -77,7 +77,9 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | Steam Deck's own controls, with their names in Help, menus and prompts | ✅ Tested in Gaming Mode; the trackpads have no use of their own yet |
 | PS5 and Switch Pro controllers: each shows its own buttons in every bar, on the help screen and in the game's prompts; on a Switch controller A (right) selects and B (bottom) goes back | ⚠️ Only tested with simulated ones |
 | Switch 2 Pro controller, by USB cable only, with Steam closed | ⚠️ Not tested yet |
-| Keyboard and mouse: W A S D, mouse buttons, rebindable (F2) | ✅ Tested |
+| Keyboard and mouse: W A S D, mouse buttons; every key and mouse button can be moved in RECOMP SETTINGS | ✅ Tested; ⚠️ moving them there only in automated runs |
+| Controller buttons can be moved in RECOMP SETTINGS: TYPE A has buttons of its own, TYPE B, C and D share a set; help, prompts, lessons and hints show the new ones | ⚠️ Only in automated runs, with simulated controllers |
+| Aim speed sideways and up / down, for the mouse and for the controller; aim button and walk key held or pressed once | ⚠️ Only in automated runs |
 | Mouse wheel: changes weapon in every control type, zooms with a sniper scope up | ✅ Tested |
 | Mouse aiming: hold the right button and the mouse aims, the same at 30 and 60 fps; the game's AIM SPEED applies | ✅ Tested |
 | In missions the pointer is hidden and held in the window, so a click never leaves the game; it comes back on pause, menus and Alt+Tab | ✅ Tested |
@@ -136,7 +138,7 @@ need glibc 2.39 or newer (Ubuntu 24.04, for example) and haven't been tested.
 4. **Choose your game file.** The first setup takes **about an hour and a quarter** on an M1; keep the Mac plugged in. If it is
    closed halfway, start it again: it goes on with what is left. Then the game starts by itself.
 
-The game and your saves are in `~/Library/Application Support/REM3D`. On a MacBook hold **fn** for F1, F2 and F11.
+The game and your saves are in `~/Library/Application Support/REM3D`. On a MacBook hold **fn** for F1, F5, F8 and F11.
 
 **Known issue on a Mac:** with PowerA's wireless USB adapter the controller does nothing. Connect the controller by its USB cable.
 
@@ -244,8 +246,11 @@ powershell -ExecutionPolicy Bypass -File build.ps1 -Textures -RealEsrgan "<its f
 ```
 
 It finds the dump in `File` by itself (or asks once). Window, graphics, resolution, frame rate and volume are in the game's
-**OPTIONS > RECOMP SETTINGS**. **F2** opens zakuro's menu; its **Settings** have the rest (widescreen, HUD at the
-edges, map on the top screen, renderer, Mute, controls).
+**OPTIONS > RECOMP SETTINGS**, on its first page. **Q** / **E** (Xbox **LB** / **RB**) turn to the others: MORE (language, mute,
+frame rate display, renderer, widescreen, and **COPY INFO FOR A REPORT** for a bug report, without your name or
+folders), CAMERA AND AIM, CONTROLLER, and KEYBOARD AND MOUSE.
+
+If the game doesn't start or show properly, delete `settings.toml` (in the folder with your saves; `%APPDATA%\REM3D` on Windows).
 
 **Keep the dump and `build\romfs`** after building: the game reads both every time it runs.
 
@@ -254,7 +259,9 @@ are yours only. The same goes for saves, textures and dumps.
 
 ## Controls
 
-Keyboard and mouse defaults, all rebindable in **F2** → **Settings** → controls. In missions, the
+These are the defaults. Every key and button but the fixed ones below can be moved in **OPTIONS > RECOMP SETTINGS**, on the pages
+CONTROLLER and KEYBOARD AND MOUSE: select a control and press the new one within 5 seconds; if something else was on
+it, the two change places. In missions, the
 help screen (**F1**; **View** on an Xbox controller or the Steam Deck, **Create** on PS5, **Minus** on Switch) shows what each one does in your control type, with your
 own bindings. It opens from the title, the main menu and in a mission, which goes on behind it (not from the pause).
 
@@ -267,7 +274,7 @@ own bindings. It opens from the title, the main menu and in a mission, which goe
 | B (reload; quick turn with S, but S twice in TYPE A on the keyboard) | R | A | Cross | B | A |
 | X (signals: hold with 1-4) | T | Y | Triangle | X | Y |
 | L (strafe with the circle pad) | Left Shift | LB | L1 | L | L1 |
-| Walk (hold, with W A S D; TYPE A, B and C) | Left Ctrl | push the stick lightly | push the stick lightly | push the stick lightly | push the stick lightly |
+| Walk (hold, with W A S D; TYPE A, B and C; RECOMP SETTINGS can make it one press) | Left Ctrl | push the stick lightly | push the stick lightly | push the stick lightly | push the stick lightly |
 | D-pad up / right / down / left | 1 / 2 / 3 / 4 | D-pad | D-pad | D-pad | D-pad |
 | ZL / ZR (the game doesn't use them) | Z / C | LT / RT | L2 / R2 | ZL / ZR | L2 / R2 |
 | Previous / next weapon (controllers: only in TYPE C) | mouse wheel up / down; 1 / 3 too, but in TYPE C | LT / RT | L2 / R2 | ZL / ZR | L2 / R2 |
@@ -278,11 +285,12 @@ own bindings. It opens from the title, the main menu and in a mission, which goe
 | Start (pause) | P; **Esc** too, always | Menu | Options | Plus | Menu |
 | Help | F1 | View | Create | Minus | View |
 | Inventory grid (in a mission) | Tab | | | | |
-| Select (the game doesn't use it) | Backspace | | | | |
+| Save the moment / go back to it (one place) | F5 / F8 | | | | |
 
 The mouse wheel changes weapon in every control type; with a sniper rifle's scope up it zooms instead, and never puts the
 rifle away. The 3DS game's TYPE C changes weapons and uses the herb only on the touch screen, so the port gives it its weapon
-and herb rows. The wheel and those can't be moved, but if you bind F, a trigger or the stick click to another button, your binding wins.
+and herb rows. Fixed: the wheel, Esc, F1, F5, F8, F11, and a controller's Start and Select. Enter, Space, Esc, Backspace and the arrows
+always work in menus, whatever they do in a mission.
 **E** is the game's Action (the shoot button while not aiming: Y, or R in TYPE C) and never shoots: it does nothing
 while you aim. In TYPE A, **R** alone reloads, aiming or not (on the keyboard; S + R too), and never slows you down, **S** pressed twice is the quick turn, and
 W A S D walk while the right mouse button aims, the mouse still aiming (Left Shift + W A S D is the strafe when not aiming).
@@ -290,7 +298,7 @@ Settings saved before 2026-12-20 move the herb from E to Q and the signals from 
 put another button on Q or T.
 
 **TYPE A on a controller** has a layout of its own in missions (the table's controller columns are TYPE B, C and D,
-and TYPE A when you've moved one of these buttons in F2):
+and TYPE A when you had moved one of these buttons before RECOMP SETTINGS had its CONTROLLER page, until you reset it there):
 
 | TYPE A in a mission | Xbox | PS5 | Switch | Steam Deck |
 |---|---|---|---|---|
@@ -330,7 +338,6 @@ nothing elsewhere. Tab also goes from the help screen to the inventory in a miss
 | `ZAKURO_PADS=gilrs` | reads the controllers as 0.2.0 did, not through SDL3 |
 | `ZAKURO_INPUT_LOG=<file>` | logs what the game gets from the keys and the controllers |
 | `REM3D_FOCUS_PAUSE=0` | a mission doesn't pause when the window loses focus |
-| `REM3D_WALK_TOGGLE=1` | Left Ctrl switches between walking and running instead of being held (in TYPE D, R does) |
 | `REM3D_DITHER=1` | the 3DS's dot pattern over the picture, and its 16-bit colours; `REM3D_DITHER = true` under `[frontend]` in `settings.toml` keeps it on |
 | `REM3D_WEAPON_LOG=<file>` | logs the weapon in hand, the wheel and TYPE C's own controls, and the scope's zoom |
 | `REM3D_WHEEL_LOG=<file>` | logs the signal wheel: the gestures the game starts, and (`<file>.launcher.log`) when the wheel shows and goes |

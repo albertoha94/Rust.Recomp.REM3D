@@ -13,12 +13,13 @@
 use std::time::{Duration, Instant};
 
 use zakuro::egui::{self, Color32, CornerRadius, Pos2, Shape, Stroke, TextureHandle};
-use zakuro::{Bind, ExtraInput, PadButton, Scheme};
+use zakuro::{Bind, Scheme};
 
 use super::recomp::{self, RecompPage};
 use super::screens::Fade;
 use super::{rgba, Align, Canvas, FontTex, Mouse, Prompt, Textures, ACCENT, ACCENT_HI, BLACK, FACE, INK, PT, WHITE};
 use crate::assets::{self, Image};
+use crate::controls::{self, Act, Far, On, Own, Slot};
 use crate::labels;
 
 // what overrides/menus.c hands over (option_drawn), by zakuro slot
@@ -91,15 +92,15 @@ pub(super) struct View {
     /// page, counted
     recomp_row: bool,
     recomp_asks: u32,
-    /// RECOMP SETTINGS is open (ours), w/ the row the box is on
-    recomp_page: Option<recomp::Row>,
+    /// RECOMP SETTINGS is open (ours)
+    recomp_page: bool,
 }
 
 impl View {
     /// the page (w/ Details) and its cursor, to tell when they change
     pub(super) fn key(&self) -> (u32, u32) {
-        if let Some(row) = self.recomp_page {
-            return (RECOMP_PAGE, row as u32);
+        if self.recomp_page {
+            return (RECOMP_PAGE, 0);
         }
         let cursor = if matches!(self.page, Page::List) { self.list_cursor() } else { self.cursor };
         (self.page as u32 | (self.details as u32) << 8, cursor)
@@ -135,7 +136,7 @@ impl View {
             game: zakuro::frontend_value(SLOT_VALUES2).to_le_bytes(),
             recomp_row: recomp & 1 != 0,
             recomp_asks: recomp >> 8,
-            recomp_page: None,
+            recomp_page: false,
         })
     }
 }
@@ -221,6 +222,14 @@ const LABELS: &[&str] = &[
 ];
 
 /// the textures the options add
+/// the help line
+#[derive(Clone)]
+enum Help {
+    /// a text of the game's (its label) or ours
+    Label(&'static str),
+    Line(recomp::Line),
+}
+
 struct OptionTextures {
     backdrop: TextureHandle,
     colours: [TextureHandle; 4],
@@ -244,26 +253,18 @@ pub(super) enum Glyph {
     DPad,
     /// the mouse's wheel, both ways
     Wheel,
-    /// the controller's right stick, moved (TYPE A's aim, pad.rs), and clicked (its taunt)
+    /// the controller's right stick, moved (TYPE A's aim, pad.rs)
     RightStick,
-    RightClick,
+    /// one of the controls the port has of its own, wherever the player has it (controls.rs)
+    On(Slot),
 }
 
-/// TYPE C's controls of the port's own (main.rs, extras), those no binding of the player's took
-fn type_c_rows(keyboard: bool, free: impl Fn(ExtraInput) -> bool) -> Vec<(&'static str, Vec<Glyph>)> {
+/// TYPE C's controls of the port's own (controls.rs)
+fn type_c_rows(keyboard: bool) -> [(&'static str, Vec<Glyph>); 2] {
     use Glyph::*;
-    let pad = |button, name| free(ExtraInput::Pad(button)).then_some(Key(name));
-    let (weapon, herb) = if keyboard {
-        (vec![Wheel], free(ExtraInput::Key(zakuro::KeyCode::KeyF)).then_some(Key("F")))
-    } else {
-        let weapon = match (pad(PadButton::LeftTrigger2, "LT"), pad(PadButton::RightTrigger2, "RT")) {
-            (Some(previous), Some(next)) => vec![previous, Slash, next],
-            (one, other) => one.or(other).into_iter().collect(),
-        };
-        (weapon, pad(PadButton::RightThumb, "RS"))
-    };
-    let rows = [("Change Weapon", weapon), ("Use Herb", herb.into_iter().collect())];
-    rows.into_iter().filter(|(_, glyphs)| !glyphs.is_empty()).collect()
+    let pad = |far| On(Slot::Far(far));
+    let (weapon, herb) = if keyboard { (vec![Wheel], On(Slot::Own(Own::Herb))) } else { (vec![pad(Far::Previous), Slash, pad(Far::Next)], pad(Far::Herb)) };
+    [("Change Weapon", weapon), ("Use Herb", vec![herb])]
 }
 
 /// the game's Details rows for a control type (its glyphs, contoroller_settings_menu_04_04..12),
@@ -285,6 +286,7 @@ pub(super) fn details_rows(control_type: u8, keyboard: bool) -> Vec<(&'static st
     const RELOAD: &str = "contoroller_settings_menu_04_09";
     const ROTATE: &str = "contoroller_settings_menu_04_11";
     const DIRECTION: &str = "contoroller_settings_menu_04_12";
+    let a = |act| On(Slot::A(act));
     if type_a_pad(control_type, keyboard) {
         // mock 16 4b: LT aims, RT shoots, X reloads aiming or not; the right stick aims, last as on
         // the keyboard's page
@@ -292,10 +294,10 @@ pub(super) fn details_rows(control_type: u8, keyboard: bool) -> Vec<(&'static st
             (WALK, vec![Circle("")]),
             (ROTATE, vec![Circle("lr")]),
             (RUN, vec![Circle("u")]),
-            (SHOOT, vec![Key("LT"), Plus, Key("RT")]),
-            (RELOAD, vec![Key("X")]),
-            (STRAFE, vec![Key("LB"), Plus, Circle("")]),
-            ("Aim", vec![Key("LT"), Plus, RightStick]),
+            (SHOOT, vec![a(Act::Aim), Plus, a(Act::Shoot)]),
+            (RELOAD, vec![a(Act::Reload)]),
+            (STRAFE, vec![a(Act::Strafe), Plus, Circle("")]),
+            ("Aim", vec![a(Act::Aim), Plus, RightStick]),
         ];
     }
     let mut rows = match control_type {
@@ -339,9 +341,13 @@ pub(super) fn details_rows(control_type: u8, keyboard: bool) -> Vec<(&'static st
         .collect(),
     };
     if control_type == 2 {
-        rows.extend(type_c_rows(keyboard, zakuro::extra_free));
+        rows.extend(type_c_rows(keyboard));
     }
     if keyboard {
+        // the move keys run, and walk under the walk key (mock 30); TYPE D's run only under B
+        if control_type != 3 {
+            rows[0].1 = vec![On(Slot::Own(Own::Walk)), Plus, Circle("")];
+        }
         rows.push(("Aim", vec![MouseMove]));
     }
     rows
@@ -558,14 +564,17 @@ pub struct OptionsMenu {
     details_type: u8,
     last: Option<View>,
     /// the pages, fading in and out
-    screens: super::Screens<View>,
-    /// the help line's text, by its label
-    help: super::Screens<&'static str>,
+    screens: super::Screens<(View, Option<recomp::At>)>,
+    /// the help line's text, by its label, or RECOMP SETTINGS' own
+    help: super::Screens<Help>,
     /// all of it (the backdrop, the header, the help strip): in as the options open, out as
     /// the game leaves them (0x10), not between pages
     whole: Fade,
     /// when it last drew, to tell a new opening
     painted: Option<Instant>,
+    /// RESET's question of RECOMP SETTINGS, and the page and the box it showed last
+    question: Fade,
+    question_was: (recomp::Tab, bool),
     /// RECOMP SETTINGS while it's open, the game's asks for it last seen, and what it showed last
     recomp: Option<RecompPage>,
     recomp_asks: Option<u32>,
@@ -589,6 +598,8 @@ impl OptionsMenu {
             help: super::Screens::default(),
             whole: Fade::default(),
             painted: None,
+            question: Fade::default(),
+            question_was: (recomp::Tab::Pad, false),
             recomp: None,
             recomp_asks: None,
             recomp_model: None,
@@ -621,20 +632,21 @@ impl OptionsMenu {
             // (RECOMP SETTINGS stays through a hitch: the game says when it's gone)
         }
         self.painted = Some(now);
-        self.recomp_update(&view, now, mouse);
-        view.recomp_page = self.recomp.as_ref().map(|page| page.row);
+        self.recomp_update(ctx, &view, now, mouse);
+        let at = self.recomp.as_ref().map(|page| page.at().clone());
+        view.recomp_page = at.is_some();
         self.whole.set(now, view.state != 0x10);
         // the page on screen (the list stays under the dialog), faded in and out w/ the game's
         // leaving states (screens.rs); leaving the options fades all of it out
         let page = if view.page == Page::Dialog { Page::List } else { view.page };
-        let key = if view.recomp_page.is_some() { RECOMP_PAGE } else { page as u32 };
-        self.screens.show(now, key, view, view.leaving());
-        let model = self.recomp_model.get_or_insert_with(recomp::Model::read);
-        let help = match view.recomp_page {
-            Some(row) => recomp::help(model, row, scheme),
-            None => help_label(&view),
+        let key = |other: u32| at.as_ref().map_or(other, |at| RECOMP_PAGE | at.key() << 8);
+        self.screens.show(now, key(page as u32), (view, at.clone()), view.leaving());
+        let model = self.recomp_model.get_or_insert_with(|| recomp::Model::read(view.control[3]));
+        let help = match &at {
+            Some(at) => Help::Line(recomp::help(model, at, scheme)),
+            None => Help::Label(help_label(&view)),
         };
-        self.help.show(now, help_key(&view), help, view.leaving());
+        self.help.show(now, key(help_key(&view)), help, view.leaving());
         if view.idle && self.screens.active().is_some() && self.recomp.is_none() {
             let asks = mouse_asks(&view, mouse, &mut self.drag);
             send(view.page, asks);
@@ -667,20 +679,23 @@ impl OptionsMenu {
         under.fill(0.0, 118.0, 1920.0, PT, rgba(ACCENT, 0.55));
         under.fill(0.0, HELP_Y, 1920.0, HELP_H, rgba(BLACK, 0.82));
         // the pages, the one going under the one coming
-        let model = self.recomp_model.clone().unwrap_or_else(recomp::Model::read);
-        for &(shown, opacity) in &layers {
+        let model = self.recomp_model.clone().unwrap_or_else(|| recomp::Model::read(view.control[3]));
+        for ((shown, at), opacity) in &layers {
             let faded = canvas.faded(opacity * total);
-            if shown.recomp_page.is_some() {
-                let dragged = self.recomp.as_ref().and_then(RecompPage::dragged);
-                recomp::draw(&faded, textures, &model, shown.recomp_page, dragged);
+            if let Some(at) = at {
+                recomp::draw(&faded, textures, &model, at);
                 continue;
             }
-            let drag = if shown == view { self.drag } else { None };
-            draw_page(&faded, textures, own, texts, &shown, drag, mouse, scheme);
+            let drag = if *shown == view { self.drag } else { None };
+            draw_page(&faded, textures, own, texts, shown, drag, mouse, scheme);
         }
         // the help line, crossfading w/ its page and w/ Details
-        for (label, opacity) in self.help.layers(now) {
-            canvas.faded(opacity * total).text(&textures.eng, tr(texts, label), 960.0, HELP_Y + (HELP_H - 48.0) / 2.0 + 2.0, 3.0, rgba(WHITE, 1.0), Align::Center, true, false);
+        for (help, opacity) in self.help.layers(now) {
+            let faded = canvas.faded(opacity * total);
+            match help {
+                Help::Label(label) => drop(faded.text(&textures.eng, tr(texts, label), 960.0, HELP_Y + (HELP_H - 48.0) / 2.0 + 2.0, 3.0, rgba(WHITE, 1.0), Align::Center, true, false)),
+                Help::Line(line) => recomp::draw_line(&faded, textures, &line),
+            }
         }
         // Details, fading in and out over the rows
         let details = self.details.opacity(now) * total;
@@ -697,11 +712,19 @@ impl OptionsMenu {
             let text = |label: &'static str| tr(texts, label);
             draw_dialog(&faded, textures, [text("default"), text("default_menu_01"), text("yes"), text("no")], focus);
         }
+        // the question of the controls' RESET, fading
+        let asked = at.as_ref().and_then(|at| at.question.map(|yes| (at.tab, yes)));
+        self.question.set(now, asked.is_some());
+        self.question_was = asked.unwrap_or(self.question_was);
+        let question = self.question.opacity(now) * total;
+        if question > 0.0 {
+            recomp::draw_question(&canvas.faded(question), textures, self.question_was.0, self.question_was.1);
+        }
         // the actions bar, over the dialog's dim
-        for &(shown, opacity) in &layers {
-            let bar = match shown.recomp_page {
-                Some(row) => recomp::actions(row, scheme),
-                None => actions(&shown, scheme),
+        for (shown, opacity) in &layers {
+            let bar = match shown {
+                (_, Some(at)) => recomp::actions(at, scheme),
+                (view, None) => actions(view, scheme),
             };
             canvas.faded(opacity * total).actions(textures, &bar);
         }
@@ -711,7 +734,7 @@ impl OptionsMenu {
 
     /// RECOMP SETTINGS: opened by the game's ask (A on its row, a click), run while open, closed
     /// by Back, or by the options moving on (never w/o the box on its row)
-    fn recomp_update(&mut self, view: &View, now: Instant, mouse: Mouse) {
+    fn recomp_update(&mut self, ctx: &egui::Context, view: &View, now: Instant, mouse: Mouse) {
         let asked = self.recomp_asks.is_some_and(|seen| seen != view.recomp_asks);
         self.recomp_asks = Some(view.recomp_asks);
         let list = view.page == Page::List && view.recomp_row && !view.leaving();
@@ -722,9 +745,25 @@ impl OptionsMenu {
             zakuro::take_menu_presses();
             self.recomp = Some(RecompPage::new());
         }
-        let mut model = recomp::Model::read();
+        let mut model = recomp::Model::read(view.control[3]);
         if let Some(page) = self.recomp.as_mut().filter(|_| view.idle) {
-            let out = page.step(now, &model, zakuro::take_menu_presses(), zakuro::menu_held(), mouse);
+            let input = recomp::Input { presses: zakuro::take_menu_presses(), held: zakuro::menu_held(), mouse, captured: zakuro::take_captured() };
+            let out = page.step(now, &model, input);
+            match out.capture {
+                Some(Some(device)) => zakuro::start_capture(device),
+                Some(None) => zakuro::stop_capture(),
+                None => {}
+            }
+            if out.report {
+                zakuro::ask_report();
+            }
+            if let Some((text, saved)) = zakuro::take_report() {
+                // a hidden test run leaves the clipboard alone
+                if std::env::var_os("REM3D_BACKGROUND").is_none_or(|value| value == "0") {
+                    ctx.copy_text(text);
+                }
+                page.reported(saved);
+            }
             for change in &out.changes {
                 zakuro::change_setting(change.clone());
             }
@@ -818,9 +857,6 @@ fn help_label(view: &View) -> &'static str {
 /// what the help line crossfades on: a page change or Details opening / closing (a row's help
 /// just changes, as the row does)
 fn help_key(view: &View) -> u32 {
-    if view.recomp_page.is_some() {
-        return RECOMP_PAGE;
-    }
     let page = if view.page == Page::Dialog { Page::List } else { view.page };
     page as u32 | ((page == Page::Control && view.details) as u32) << 8
 }
@@ -894,7 +930,7 @@ fn draw_details_button(canvas: &Canvas, textures: &Textures, label: &str, over: 
 fn details_prompt(scheme: Scheme) -> Prompt {
     match scheme {
         Scheme::Keyboard => Prompt::Key(super::key_name("X")),
-        Scheme::Controller => Prompt::Button(super::pad_letter("X")),
+        Scheme::Controller => Prompt::Button(super::menu_letter("X")),
     }
 }
 
@@ -1009,7 +1045,6 @@ pub(super) fn draw_glyph_low(canvas: &Canvas, textures: &Textures, glyph: Glyph,
         }
         (Glyph::Circle(lit), Scheme::Controller) => canvas.stick(textures, x, top, "L", lit),
         (Glyph::RightStick, _) => canvas.stick(textures, x, top, "R", ""),
-        (Glyph::RightClick, _) => canvas.stick_click(textures, x, top, "R"),
         (Glyph::Circle(lit), Scheme::Keyboard) => {
             let names = ["Circle pad up", "Circle pad left", "Circle pad down", "Circle pad right"].map(|button| super::key_name(button));
             let on = |dir: char| lit.is_empty() || match dir {
@@ -1022,14 +1057,40 @@ pub(super) fn draw_glyph_low(canvas: &Canvas, textures: &Textures, glyph: Glyph,
         }
         (Glyph::MouseMove, _) => canvas.mouse(x, top, None, true),
         (Glyph::Wheel, _) => canvas.mouse_wheel(x, top),
-        (Glyph::Button(button), Scheme::Keyboard) => match zakuro::console_bind(button) {
-            Some(Bind::Mouse(mouse @ (zakuro::MouseButton::Left | zakuro::MouseButton::Right))) => canvas.mouse(x, top, Some(mouse), false),
-            _ => canvas.keycap_sized(&textures.eng, &super::key_name(button), x, top, G, 3.0),
-        },
-        (Glyph::Button(code), Scheme::Controller) => match zakuro::console_pad_button(code).as_deref() {
-            Some(dpad) if dpad.starts_with("DPad") => canvas.dpad(x, top, G, &dpad[4..].to_ascii_lowercase()),
-            _ => button(super::pad_letter(code)),
-        },
+        (Glyph::Button(name), Scheme::Keyboard) => draw_on(canvas, textures, Slot::Key(name), x, yc, round),
+        (Glyph::Button("Start"), Scheme::Controller) => button(labels::at(zakuro::pad_kind(), "Menu")),
+        (Glyph::Button(name), Scheme::Controller) => draw_on(canvas, textures, Slot::Pad(name), x, yc, round),
+        (Glyph::On(slot), _) => draw_on(canvas, textures, slot, x, yc, round),
+    }
+}
+
+/// the sign of what a control is on, at x, centred on yc, the round buttons this large in the room of a glyph; its width
+pub(super) fn draw_on(canvas: &Canvas, textures: &Textures, slot: Slot, x: f32, yc: f32, round: f32) -> f32 {
+    draw_sign(canvas, textures, controls::now().get(slot), matches!(slot, Slot::A(_)), x, yc, round)
+}
+
+/// by_meaning: a controller's button is by what it does (TYPE A's table), so the Switch's A and B by their letter
+pub(super) fn draw_sign(canvas: &Canvas, textures: &Textures, on: On, by_meaning: bool, x: f32, yc: f32, round: f32) -> f32 {
+    let top = yc - G / 2.0;
+    match on {
+        On::Nothing => {
+            canvas.text(&textures.eng, super::NOT_SET, x, yc - 24.0, 3.0, rgba(ACCENT, 1.0), Align::Left, true, false);
+            textures.eng.font.width(super::NOT_SET) * 3.0
+        }
+        On::Bind(Bind::Mouse(mouse @ (zakuro::MouseButton::Left | zakuro::MouseButton::Right))) => canvas.mouse(x, top, Some(mouse), false),
+        On::Bind(bind) => canvas.keycap_sized(&textures.eng, &super::bind_name(bind), x, top, G, 3.0),
+        On::Pad(button) => {
+            let place = controls::place(button);
+            match place {
+                "LS" => canvas.stick_click(textures, x, top, "L"),
+                "RS" => canvas.stick_click(textures, x, top, "R"),
+                _ if place.starts_with("D-pad ") => canvas.dpad(x, top, G, &place[6..]),
+                _ => {
+                    let label = if by_meaning { labels::doing(place) } else { labels::at(zakuro::pad_kind(), place) };
+                    canvas.prompt_sized(textures, label, x + (G - round) / 2.0, yc - round / 2.0, round) + G - round
+                }
+            }
+        }
     }
 }
 
@@ -1183,7 +1244,7 @@ mod tests {
     use super::*;
 
     fn view(page: Page) -> View {
-        View { state: 2, page, idle: true, details: false, list_cursor: 0, cursor: 0, control: [1, 0, 2, 0], game: [1, 0, 20, 20], recomp_row: false, recomp_asks: 0, recomp_page: None }
+        View { state: 2, page, idle: true, details: false, list_cursor: 0, cursor: 0, control: [1, 0, 2, 0], game: [1, 0, 20, 20], recomp_row: false, recomp_asks: 0, recomp_page: false }
     }
 
     fn at(x: f32, y: f32) -> Mouse {
@@ -1278,9 +1339,9 @@ mod tests {
         // TYPE A on the controller: the port's layout (mock 16 4b), Aim last
         let a = details_rows(0, false);
         assert_eq!(a.len(), 7);
-        assert_eq!(a[3], ("contoroller_settings_menu_04_08", vec![Glyph::Key("LT"), Glyph::Plus, Glyph::Key("RT")]));
-        assert_eq!(a[4].1, vec![Glyph::Key("X")]);
-        assert_eq!(a[6], ("Aim", vec![Glyph::Key("LT"), Glyph::Plus, Glyph::RightStick]));
+        assert_eq!(a[3], ("contoroller_settings_menu_04_08", vec![Glyph::On(Slot::A(Act::Aim)), Glyph::Plus, Glyph::On(Slot::A(Act::Shoot))]));
+        assert_eq!(a[4].1, vec![Glyph::On(Slot::A(Act::Reload))]);
+        assert_eq!(a[6], ("Aim", vec![Glyph::On(Slot::A(Act::Aim)), Glyph::Plus, Glyph::RightStick]));
         // TYPE D keeps the game's
         assert_eq!(details_rows(3, false)[3], ("contoroller_settings_menu_04_08", vec![Glyph::Button("R"), Glyph::Plus, Glyph::Button("Y")]));
         let b = details_rows(1, true);
@@ -1303,15 +1364,15 @@ mod tests {
         }
     }
 
+    /// mock 30: the walk key and the move keys, where the move keys run
     #[test]
-    fn a_players_binding_takes_a_type_c_row() {
-        use Glyph::{Key, Slash, Wheel};
-        let but = |taken: &'static [ExtraInput]| move |input| !taken.contains(&input);
-        assert_eq!(type_c_rows(true, but(&[])), [("Change Weapon", vec![Wheel]), ("Use Herb", vec![Key("F")])]);
-        assert_eq!(type_c_rows(false, but(&[])), [("Change Weapon", vec![Key("LT"), Slash, Key("RT")]), ("Use Herb", vec![Key("RS")])]);
-        assert_eq!(type_c_rows(true, but(&[ExtraInput::Key(zakuro::KeyCode::KeyF)])), [("Change Weapon", vec![Wheel])]);
-        assert_eq!(type_c_rows(false, but(&[ExtraInput::Pad(PadButton::LeftTrigger2), ExtraInput::Pad(PadButton::RightThumb)])), [("Change Weapon", vec![Key("RT")])]);
-        assert_eq!(type_c_rows(false, but(&[ExtraInput::Pad(PadButton::LeftTrigger2), ExtraInput::Pad(PadButton::RightTrigger2), ExtraInput::Pad(PadButton::RightThumb)])), []);
+    fn walk_has_its_key_but_in_type_d() {
+        for control_type in 0..4 {
+            let walk = |keyboard| details_rows(control_type, keyboard)[0].clone();
+            assert_eq!(walk(true).0, "contoroller_settings_menu_04_04");
+            assert_eq!(walk(true).1.contains(&Glyph::On(Slot::Own(Own::Walk))), control_type != 3);
+            assert_eq!(walk(false).1, [Glyph::Circle("")]);
+        }
     }
 
     #[test]

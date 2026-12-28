@@ -379,7 +379,7 @@ impl Select {
                 if view.has_duo && !super::DUO_OFF {
                     let prompt = match scheme {
                         Scheme::Keyboard => Prompt::Key(super::super::key_name("X")),
-                        Scheme::Controller => Prompt::Button(super::super::pad_letter("X")),
+                        Scheme::Controller => Prompt::Button(super::super::menu_letter("X")),
                     };
                     actions.insert(actions.len() - 1, (prompt, &self.texts.modes[!view.duo as usize]));
                 }

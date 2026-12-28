@@ -56,6 +56,9 @@ uint32_t zakuro_frontend_get(uint32_t slot);
 #define PAD_LAYER_ON 1u
 #define SLOT_PROMPT_LETTERS 91 /* the launcher's: PROMPT_LAYOUT, that layout has its bindings (on or not now) */
 #define PROMPT_LAYOUT 0x40000000u
+#define PROMPT_SET 0x80000000u
+#define PROMPT_CROSS 0x20000000u   /* and its zoom is on the D-pad's up and down; */
+#define PROMPT_CROSS_C 0x10000000u /* TYPE C's */
 
 #define GAMEPAD_PTR 0x008BE7D8u /* -> sGamePad */
 #define PAD_UP 0x10u
@@ -161,7 +164,11 @@ RECOMP_OVERRIDE(0x004D39A8) {
     if (ctx->r[14] != 0x004B6DBCu) TAIL_CALL(RECOMP_ORIGINAL(0x004D39A8));
     uint8_t type = mem_read8(ctx, ctx->r[0] + 0x145);
     if (keyboard()) type = 0;
-    else if (type == 0 && (zakuro_frontend_get(SLOT_PROMPT_LETTERS) & PROMPT_LAYOUT)) type = 2;
+    else {
+        uint32_t letters = zakuro_frontend_get(SLOT_PROMPT_LETTERS);
+        if (type == 0 && (letters & PROMPT_LAYOUT) && (letters & PROMPT_CROSS)) type = 2;
+        else if (type == 2 && (letters & PROMPT_SET) && !(letters & PROMPT_CROSS_C)) type = 0; /* the player moved it: the launcher's signs */
+    }
     ctx->r[0] = type;
     RETURN_TO(ctx->r[14]);
 }

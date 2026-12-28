@@ -889,7 +889,7 @@ static void option_drawn(Context *ctx, uint32_t unit) {
     zakuro_frontend_set(SLOT_OPT_VALUES2, option_values2(ctx, unit));
     zakuro_frontend_set(SLOT_OPT_SHOWN, ++option_frames);
     options_seen = 1;
-    zakuro_menu_input_mark(0);
+    zakuro_menu_input_mark(zakuro_frontend_get(SLOT_OPT_RECOMP_OPEN) ? 4u : 0); /* its pages: Q and E are L and R (zakuro's MENU_PAGES) */
 }
 
 /* the mouse's requests on the options (see above) */

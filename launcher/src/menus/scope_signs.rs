@@ -22,7 +22,8 @@ use zakuro::{PadKind, Scheme};
 
 use super::lessons::{self, Games};
 use super::prompt_keys::{picture, Place};
-use super::prompt_sign::Sign;
+use super::prompt_sign::{Mark, Sign};
+use crate::controls::{Act, Slot};
 use crate::pad;
 
 /// the game's sheet of buttons, 128 x 128: its bytes, and its first ones' fingerprint (zakuro)
@@ -70,6 +71,8 @@ const DISC: f32 = 18.0;
 const HINT_ACROSS: f32 = 150.0;
 const HINT_DOWN: [f32; 2] = [185.0, 235.0];
 const HINT: f32 = 14.0;
+/// what a sign of the player's own button may be wide, in 1080p units
+const MARK: f32 = 64.0;
 /// half the box
 const BOX_ACROSS: f32 = 195.0;
 
@@ -79,12 +82,15 @@ pub(super) fn watched() -> Watched {
 }
 
 /// what the signs are to show
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Shows {
     /// the keyboard and mouse were used last
     keyboard: bool,
-    /// the controller's D-pad zooms in TYPE A
+    /// the controller's D-pad zooms, up and down, in TYPE A: the game is told to draw its cross
     cross: bool,
+    /// what zooms in and out on the controller where neither the cross nor a letter of the sheet is right: the player's
+    /// own buttons; an outer none where one is
+    marks: Option<[Option<Mark>; 2]>,
     type_c: bool,
     /// the PS5's shapes
     shapes: bool,
@@ -97,8 +103,18 @@ impl Shows {
         let letters = zakuro::frontend_value(pad::SLOT_PROMPT_LETTERS);
         // help.rs SLOT_PLACE: the control type in its second byte
         let control = zakuro::frontend_value(63) >> 8 & 0xFF;
-        let cross = control == 0 && letters & pad::PROMPT_SET != 0 && letters & pad::PROMPT_LAYOUT != 0;
-        Shows { keyboard: zakuro::input_scheme() == Scheme::Keyboard, cross, type_c: control == 2, shapes: zakuro::pad_kind() == PadKind::Ps5, letters }
+        let set = |bits: u32| letters & pad::PROMPT_SET != 0 && letters & bits == bits;
+        let layout = control == 0 && set(pad::PROMPT_LAYOUT);
+        let (cross, type_c) = (layout && set(pad::PROMPT_CROSS), control == 2);
+        // the sheet has no trigger and no stick
+        let missing = |at: u32| letters >> (4 * at) & 0xF == pad::PROMPT_KEEP;
+        let slots = match control {
+            0 if layout => (!cross).then_some([Slot::A(Act::Previous), Slot::A(Act::Next)]),
+            2 => (!set(pad::PROMPT_CROSS_C)).then_some([Slot::Pad("D-pad up"), Slot::Pad("D-pad down")]),
+            _ => (missing(X) || missing(A)).then_some([Slot::Pad("X"), Slot::Pad("A")]),
+        };
+        let marks = slots.map(|slots| slots.map(lessons::sign_of));
+        Shows { keyboard: zakuro::input_scheme() == Scheme::Keyboard, cross, marks, type_c, shapes: zakuro::pad_kind() == PadKind::Ps5, letters }
     }
 }
 
@@ -110,12 +126,12 @@ fn decide(seen: &Seen, before: &[Seen], scale: u32) -> Put {
         if first {
             *shows = None;
         }
-        *shows.get_or_insert_with(Shows::read)
+        shows.get_or_insert_with(Shows::read).clone()
     };
     let width = zakuro::top_screen_width();
     let chosen = if let Some(button) = disc(seen, width) {
         let other = before.iter().rev().find(|before| disc(before, width).is_some_and(|other| other != button));
-        chosen(seen, button, other, shows(0, other.is_none()))
+        chosen(seen, button, other, &shows(0, other.is_none()))
     } else if zakuro::frontend_value(SLOT_HINT) > SCOPE_LINE {
         let games = in_the_box(seen, width).then(|| LESSONS.iter().find(|(at, _)| inside(seen.uv, cell(at.0, at.1)))).flatten();
         return games.map_or(Put::Own, |&(_, games)| lessons::decide(seen, zakuro::frontend_value(SLOT_HINT), games, width, scale));
@@ -124,7 +140,7 @@ fn decide(seen: &Seen, before: &[Seen], scale: u32) -> Put {
         if drawn(sign.zooms_in) {
             return Put::Own; // the line has one of each, this is something else's
         }
-        chosen_hint(seen, sign, shows(1, !drawn(!sign.zooms_in)))
+        chosen_hint(seen, sign, &shows(1, !drawn(!sign.zooms_in)))
     } else {
         return Put::Own;
     };
@@ -159,7 +175,7 @@ fn middle(seen: &Seen) -> [f32; 2] {
 }
 
 /// what goes where a disc is drawn, the picture's other one drawn before it or not yet
-fn chosen(seen: &Seen, button: u32, other: Option<&Seen>, shows: Shows) -> Chosen {
+fn chosen(seen: &Seen, button: u32, other: Option<&Seen>, shows: &Shows) -> Chosen {
     let size = (seen.rect[3] - seen.rect[1]) / DISC;
     let alpha = seen.alpha.clamp(0.0, 1.0);
     let [x, y] = middle(seen);
@@ -168,7 +184,16 @@ fn chosen(seen: &Seen, button: u32, other: Option<&Seen>, shows: Shows) -> Chose
         // one for both, where the second is drawn
         return other.map_or(Chosen::Nothing, |other| Chosen::Sign(Sign::Wheel, Place { middle: [x, (y + middle(other)[1]) / 2.0], size, alpha }));
     }
+    if let Some(marks) = &shows.marks {
+        return marked(seen, &marks[(button == A) as usize]);
+    }
     lettered(seen, (button, 0), button, shows)
+}
+
+/// the sign of the player's own button where one of the game's is drawn, at its height
+fn marked(seen: &Seen, mark: &Option<Mark>) -> Chosen {
+    let place = Place { middle: middle(seen), size: (seen.rect[3] - seen.rect[1]) / HINT, alpha: seen.alpha.clamp(0.0, 1.0) };
+    mark.clone().map_or(Chosen::Nothing, |mark| Chosen::Sign(Sign::Mark(mark, MARK), place))
 }
 
 /// a sign of the instructor's line: its cell, and which way it zooms
@@ -193,10 +218,13 @@ fn hint(seen: &Seen, width: f32) -> Option<Hint> {
         .map(|(cell, zooms_in)| Hint { cell, zooms_in })
 }
 
-fn chosen_hint(seen: &Seen, sign: Hint, shows: Shows) -> Chosen {
+fn chosen_hint(seen: &Seen, sign: Hint, shows: &Shows) -> Chosen {
     if shows.keyboard {
         let size = (seen.rect[3] - seen.rect[1]) / HINT;
         return Chosen::Sign(Sign::Turn { up: sign.zooms_in }, Place { middle: middle(seen), size, alpha: seen.alpha.clamp(0.0, 1.0) });
+    }
+    if let Some(marks) = &shows.marks {
+        return marked(seen, &marks[!sign.zooms_in as usize]);
     }
     if shows.cross || shows.type_c {
         return other_cell(seen, sign.cell, (if sign.zooms_in { UP } else { DOWN }, 1));
@@ -215,7 +243,7 @@ fn other_cell(seen: &Seen, from: (u32, u32), to: (u32, u32)) -> Chosen {
 }
 
 /// the controller's own letter for the game's A or X, where the sheet's `from` is drawn
-fn lettered(seen: &Seen, from: (u32, u32), button: u32, shows: Shows) -> Chosen {
+fn lettered(seen: &Seen, from: (u32, u32), button: u32, shows: &Shows) -> Chosen {
     if shows.letters & pad::PROMPT_SET == 0 {
         return Chosen::Own;
     }
@@ -245,30 +273,34 @@ mod tests {
     }
 
     fn shows(kind: PadKind, bound: impl Fn(&str) -> Option<String>) -> Shows {
-        Shows { keyboard: false, cross: false, type_c: false, shapes: kind == PadKind::Ps5, letters: pad::prompt_letters(bound, false, kind).0 }
+        Shows { keyboard: false, cross: false, marks: None, type_c: false, shapes: kind == PadKind::Ps5, letters: pad::prompt_letters(bound, false, kind).0 }
     }
 
     #[test]
     fn the_mouse_takes_both_discs_places() {
         let (x, a) = (seen(X, 180.0), seen(A, 200.0));
-        let shows = Shows { keyboard: true, cross: false, type_c: false, shapes: true, letters: 0 };
-        assert_eq!(chosen(&x, X, None, shows), Chosen::Nothing);
-        assert_eq!(chosen(&a, A, Some(&x), shows), Chosen::Sign(Sign::Wheel, Place { middle: [44.5, 190.0], size: 1.0, alpha: 1.0 }));
+        let shows = Shows { keyboard: true, cross: false, marks: None, type_c: false, shapes: true, letters: 0 };
+        assert_eq!(chosen(&x, X, None, &shows), Chosen::Nothing);
+        assert_eq!(chosen(&a, A, Some(&x), &shows), Chosen::Sign(Sign::Wheel, Place { middle: [44.5, 190.0], size: 1.0, alpha: 1.0 }));
     }
 
     #[test]
     fn a_controller_has_the_letters_of_its_buttons() {
-        let of = |kind| [X, A].map(|button| chosen(&seen(button, 180.0), button, None, shows(kind, |_| None)));
+        let of = |kind| [X, A].map(|button| chosen(&seen(button, 180.0), button, None, &shows(kind, |_| None)));
         for kind in [PadKind::Xbox, PadKind::Deck] {
             assert_eq!(of(kind), [Chosen::Letter(cell(3, 0)), Chosen::Letter(cell(1, 0))], "Y and B, {kind:?}");
         }
         assert_eq!(of(PadKind::Switch), [Chosen::Own, Chosen::Own], "X and A as the game's");
         let shape = |shape| Chosen::Sign(Sign::Disc(shape), Place { middle: [44.5, 180.0], size: 1.0, alpha: 1.0 });
         assert_eq!(of(PadKind::Ps5), [shape(3), shape(1)], "triangle and circle");
-        // moved in F2: to the D-pad's left, and to a trigger
+        // moved: to the D-pad's left, and to a trigger
         let moved = shows(PadKind::Xbox, |name| Some(if name == "X" { "DPadLeft" } else { "RightTrigger2" }.to_owned()));
-        assert_eq!(chosen(&seen(X, 180.0), X, None, moved), Chosen::Letter(cell(3, 1)));
-        assert_eq!(chosen(&seen(A, 200.0), A, None, moved), Chosen::Own);
+        assert_eq!(chosen(&seen(X, 180.0), X, None, &moved), Chosen::Letter(cell(3, 1)));
+        assert_eq!(chosen(&seen(A, 200.0), A, None, &moved), Chosen::Own);
+        // which has a sign of ours then (Shows::read)
+        let marked = Shows { marks: Some([None, Some(Mark::Shoulder("RT"))]), ..moved };
+        assert_eq!(chosen(&seen(X, 180.0), X, None, &marked), Chosen::Nothing);
+        assert!(matches!(chosen(&seen(A, 200.0), A, None, &marked), Chosen::Sign(Sign::Mark(Mark::Shoulder("RT"), _), _)));
     }
 
     /// a sign of the instructor's line, at a 1080p place across
@@ -280,18 +312,18 @@ mod tests {
     #[test]
     fn the_lines_signs_follow_the_device() {
         let wide = 1280.0 / 3.0;
-        let of = |cells: [(u32, u32); 2], shows| cells.map(|at| (at, line(at, 620.0))).map(|(_, seen)| chosen_hint(&seen, hint(&seen, wide).unwrap(), shows));
+        let of = |cells: [(u32, u32); 2], shows: Shows| cells.map(|at| (at, line(at, 620.0))).map(|(_, seen)| chosen_hint(&seen, hint(&seen, wide).unwrap(), &shows));
         let (buttons, dpad) = ([(A, 0), (X, 0)], [(UP, 1), (DOWN, 1)]);
         let xbox = shows(PadKind::Xbox, |_| None);
         // A zooms out and X in, in TYPE C's line up in and down out
         let turn = |up| Chosen::Sign(Sign::Turn { up }, Place { middle: [620.0 / 4.8, 203.0], size: 1.0, alpha: 1.0 });
-        assert_eq!(of(buttons, Shows { keyboard: true, ..xbox }), [turn(false), turn(true)]);
-        assert_eq!(of(dpad, Shows { keyboard: true, type_c: true, ..xbox }), [turn(true), turn(false)]);
+        assert_eq!(of(buttons, Shows { keyboard: true, ..xbox.clone() }), [turn(false), turn(true)]);
+        assert_eq!(of(dpad, Shows { keyboard: true, type_c: true, ..xbox.clone() }), [turn(true), turn(false)]);
         let near = |chosen: &Chosen, at: (u32, u32)| matches!(chosen, Chosen::Letter(uv) if uv.iter().zip(cell(at.0, at.1)).all(|(a, b)| (a - b).abs() < 1e-5));
-        let layout = of(buttons, Shows { cross: true, ..xbox });
+        let layout = of(buttons, Shows { cross: true, ..xbox.clone() });
         assert!(near(&layout[0], (DOWN, 1)) && near(&layout[1], (UP, 1)), "{layout:?}");
-        assert_eq!(of(dpad, Shows { type_c: true, ..xbox }), [Chosen::Own, Chosen::Own]);
-        let letters = of(buttons, xbox);
+        assert_eq!(of(dpad, Shows { type_c: true, ..xbox.clone() }), [Chosen::Own, Chosen::Own]);
+        let letters = of(buttons, xbox.clone());
         assert!(near(&letters[0], (1, 0)) && near(&letters[1], (3, 0)), "B and Y, {letters:?}");
         assert_eq!(of(buttons, shows(PadKind::Switch, |_| None)), [Chosen::Own, Chosen::Own]);
         let ps5 = of(buttons, shows(PadKind::Ps5, |_| None));

@@ -115,6 +115,14 @@ fn key_width(font: &Font, name: &str) -> f32 {
     if name.chars().count() == 1 { HEIGHT } else { (font.width(name) * TEXT_SCALE + 55.0).max(HEIGHT) }
 }
 
+/// how much smaller a key with a long name is to be at most this wide
+pub(super) fn key_fit(sign: &Sign, most: f32) -> f32 {
+    match (sign, SHEETS.get()) {
+        (Sign::Key(name), Some(sheets)) => (most / key_width(&sheets.eng.1, name)).min(1.0),
+        _ => 1.0,
+    }
+}
+
 fn draw(sign: &Sign, density: [f32; 2]) -> Option<Drawn> {
     // a line or a sign made smaller is made w/ as many texels a pixel
     let dense = |size: f32| density.map(|side| side * size);

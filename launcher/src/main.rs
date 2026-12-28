@@ -19,6 +19,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assets;
+mod controls;
 mod graphics;
 mod menus;
 mod focus;
@@ -83,24 +84,6 @@ c_left = "KeyF"
 c_down = "KeyG"
 c_right = "KeyH"
 "#;
-
-/// the wheel, the weapon change in every control type and the scope's zoom (the user, 2026-12-25), and
-/// CONTROL TYPE C's weapon and herb controls (overrides/type_c.c, which has their bits), as the game
-/// has them only on its touch panel there (2026-12-19). Fixed, but for a player's binding
-/// to one of them, which wins; OPTIONS > CONTROL > Details and the help screen show them
-/// (menus/options.rs, details_rows)
-fn extras() -> Vec<zakuro::Extra> {
-    use zakuro::{Extra, ExtraInput::*, KeyCode, PadButton};
-    vec![
-        Extra { bits: 1, on: vec![Pad(PadButton::LeftTrigger2)] },
-        Extra { bits: 2, on: vec![Pad(PadButton::RightTrigger2)] },
-        Extra { bits: 4, on: vec![Key(KeyCode::KeyF), Pad(PadButton::RightThumb)] },
-        Extra { bits: 8, on: vec![WheelUp] },
-        Extra { bits: 16, on: vec![WheelDown] },
-        // the walk key (the user, 2026-12-27): held, W A S D walk; the game asks it by zakuro_extras_held (overrides/keyboard.c)
-        Extra { bits: 32, on: vec![Key(KeyCode::ControlLeft)] },
-    ]
-}
 
 /// bindings moved since players saved theirs, oldest first; each moves only while still on its old
 /// place (zakuro::KeyUpdate). Our menus take Enter / Space, Esc / Backspace and the arrows whatever
@@ -203,11 +186,14 @@ fn main() {
         fps_outside: outside.fps_60,
         fps_60: recomp::start_fps_60(&outside, folder.as_deref()),
         volume_outside: outside.volume,
+        wide: recomp::start_option(recomp::WIDE_KEY, folder.as_deref()),
+        hud_edges: recomp::start_option(recomp::HUD_KEY, folder.as_deref()),
     });
 
     let dots = std::env::var("REM3D_DITHER").ok().filter(|value| !value.is_empty()).map(|value| value != "0");
     let dots_kept = dots.or_else(|| folder.as_deref().and_then(|folder| zakuro::saved_option(folder, "REM3D_DITHER"))).unwrap_or(false);
-    let frontend = zakuro::Frontend {
+    let top_shape = recomp::top_shape(folder.as_deref());
+    let mut frontend = zakuro::Frontend {
         name: NAME.to_owned(),
         folder,
         rom,
@@ -217,15 +203,17 @@ fn main() {
         status_in_title: std::env::var_os("REM3D_STATUS").is_some(),
         icon: window_icon(),
         options: vec![
-            option("REM3D_WIDESCREEN", "Widescreen 16:9", "A wider view of the stage. Set Top screen shape to match: 16:9 with it on, the console's with it off.", true),
+            // WIDESCREEN on RECOMP SETTINGS (menus/recomp.rs) is these two; the picture's shape goes w/ the first (Frontend::top_shape)
+            zakuro::FrontendOption { hidden: own_menus, ..option(recomp::WIDE_KEY, "Widescreen 16:9", "A wider view of the stage.", true) },
             // on RECOMP SETTINGS w/ our menus, so not in Zakuro's settings then
             zakuro::FrontendOption {
                 hidden: own_menus,
                 forced: outside.fps_60,
                 ..option(recomp::FPS_KEY, "60 fps", "Runs the game twice as often as the console did, at the same speed.", true)
             },
-            option("REM3D_HUD_ANCHOR", "HUD at the screen edges", "In widescreen, HUD parts at the sides move out to the edges.", true),
-            option("REM3D_SINGLE_SCREEN", "Map on the top screen", "In missions, the touch screen's minimap also shows on the top screen.", true),
+            zakuro::FrontendOption { hidden: own_menus, ..option(recomp::HUD_KEY, "HUD at the screen edges", "In widescreen, HUD parts at the sides move out to the edges.", true) },
+            // always on w/ our menus: the port has no second screen to look at
+            zakuro::FrontendOption { hidden: own_menus, ..option("REM3D_SINGLE_SCREEN", "Map on the top screen", "In missions, the touch screen's minimap also shows on the top screen.", true) },
             // the game's dot pattern (overrides/dither.c): a line in settings.toml, on no screen
             zakuro::FrontendOption {
                 hidden: true,
@@ -248,16 +236,22 @@ fn main() {
         test_pads: std::env::var("REM3D_TEST_PADS").map(|names| names.split(',').filter_map(zakuro::PadKind::parse).collect()).unwrap_or_default(),
         // REM3D_PRESS: presses a test run makes by itself, "ms:button+button,..." (see zakuro's Frontend::script)
         script: std::env::var("REM3D_PRESS").ok().filter(|script| !script.is_empty()),
-        // Esc is the menus' Back, so Zakuro's menu is on F2 (and the controller's Home)
+        // RECOMP SETTINGS has all of Zakuro's menu a player needs, so it's gone; w/o our menus (REM3D_OWN_MENUS=0, for
+        // tests) it's on F2 and the controller's Home
         menu_key: Some(zakuro::KeyCode::F2),
+        no_menu: own_menus,
+        settings_update: own_menus.then(|| (controls::UPDATE.to_owned(), controls::update as fn(&mut zakuro::Settings))),
+        settings_changed: Some(controls::changed),
+        top_shape: own_menus.then_some(top_shape),
         key_updates: key_updates(),
         // F1 and the controller's View are our help screen's (menus/help.rs); the game's own menus
         // have none
         help: std::env::var_os("REM3D_OWN_MENUS").is_none_or(|value| value != "0"),
-        extras: extras(),
+        // where they are is the player's: controls.rs sets them, and the action's and the grid's keys, as the settings are read
+        extras: Vec::new(),
         grid: std::env::var_os("REM3D_OWN_MENUS").is_none_or(|value| value != "0"),
         // E: the game's Action (pick up, time bonus...), never a shot (overrides/keyboard.c)
-        action_keys: vec![zakuro::KeyCode::KeyE],
+        action_keys: vec![zakuro::Bind::Key(zakuro::KeyCode::KeyE)],
         // the dots hid the steps of the 3DS's 16-bit screen: off, the picture keeps all its colours
         full_color: !dots_kept,
         textures,
@@ -285,6 +279,8 @@ fn main() {
             Err(error) => {
                 eprintln!("[rem3d] the game's own menus stay: {error}");
                 zakuro::set_env("REM3D_OWN_MENUS", "0");
+                // and zakuro's menu w/ them: nothing else has the settings
+                (frontend.no_menu, frontend.settings_update, frontend.top_shape) = (false, None, None);
             }
         }
     }
@@ -296,6 +292,10 @@ fn main() {
         layered.buttons |= focus::buttons();
         layered
     });
+
+    // an aim button pressed once instead of held (CAMERA AND AIM)
+    let mut toggle = pad::AimToggle::default();
+    zakuro::set_buttons_filter(move |keys, pads| toggle.filter(keys, pads));
 
     // SAFETY: the tables 3dsrecomp wrote beside the code build.rs links in
     #[cfg(not(feature = "dll"))]

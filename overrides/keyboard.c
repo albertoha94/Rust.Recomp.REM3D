@@ -46,8 +46,9 @@
  * Here, for the player: the walk key held says no in TYPE A, B and C, on the keyboard. B no longer
  * does in TYPE A, on the controller neither (a light push walks there), so a reload doesn't slow the
  * run down. TYPE D keeps its own rule, B runs, and there the walk key does nothing.
- * REM3D_WALK_TOGGLE=1 (the settings page's, later): a press walks and the next one runs; in TYPE D a
- * press of B runs and the next walks. It ends with the mission (walk_frame).
+ * WALK KEY on TOGGLE (CAMERA AND AIM, SLOT_WALK_TOGGLE; it changes at once): a press walks and the next
+ * one runs; in TYPE D a press of B runs and the next walks, on the keyboard alone, whose page it is. It
+ * ends with the mission, and with the setting (walk_frame).
  *
  * REM3D_KEYS_LOG=<file> logs each reload this makes, each quick turn, each change of the
  * action button and of running.
@@ -80,6 +81,7 @@ uint32_t zakuro_extras_held(void);
 uint32_t zakuro_frontend_get(uint32_t slot);
 int hub_is_up(void); /* menus.c */
 int rem3d_player_acts(Context *ctx); /* inventory.c */
+int rem3d_bomb_in_hand(Context *ctx);
 
 #define GAMEPAD_PTR 0x008BE7D8u
 #define SLOT_INV_FLAGS 80 /* the launcher's: INV_KEYBOARD, the keyboard and mouse used last */
@@ -88,6 +90,11 @@ int rem3d_player_acts(Context *ctx); /* inventory.c */
 #define SLOT_PAD_PLAY 83  /* to the launcher: 1 a mission in play in TYPE A */
 #define SLOT_PAD_LAYER 86 /* the launcher's: PAD_LAYER_ON, its TYPE A controller layout is on */
 #define PAD_LAYER_ON 1u
+#define SLOT_WALK_TOGGLE 118 /* the launcher's (controls.rs): the walk key is pressed, not held */
+/* to the launcher (pad.rs), for an aim button that's pressed once: the game lets the player aim now, and the
+ * control type + 1 while a mission is in play and takes the buttons */
+#define SLOT_MAY_AIM 119
+#define SLOT_AIM_TYPE 120
 void zakuro_frontend_set(uint32_t slot, uint32_t value);
 
 /* the console's buttons (zakuro's PadState) */
@@ -322,16 +329,16 @@ static void prompt_frame(void) {
 /* The walk key, see above. The launcher's extra control (launcher/src/main.rs, extras) */
 #define WALK 32u
 #define RUN_TILT 0x008B629Cu /* 0.9 */
-static struct { int toggles, on, key, b; } walk_key = {-1, 0, 0, 0};
+static struct { int toggles, on, key, b; } walk_key;
 /* once a game frame: the presses, for the toggle; fresh: a mission begins, or none is in play */
 static void walk_frame(Context *ctx, uint32_t pad, int in_play, int fresh) {
-    if (walk_key.toggles < 0) {
-        const char *v = getenv("REM3D_WALK_TOGGLE");
-        walk_key.toggles = v && *v && *v != '0';
-    }
+    int toggles = zakuro_frontend_get(SLOT_WALK_TOGGLE) != 0;
+    if (toggles != walk_key.toggles) walk_key.toggles = toggles, walk_key.on = 0;
     int key = (zakuro_extras_held() & WALK) != 0, b = pad && (mem_read32(ctx, pad + 0x8C) & PAD_B);
     int d = pad && mem_read8(ctx, pad + 0x145) == TYPE_D;
-    if (fresh) walk_key.on = 0;
+    /* the page's row is the keyboard's: a controller's B leaves it as it is */
+    if (d && !(zakuro_frontend_get(SLOT_INV_FLAGS) & INV_KEYBOARD)) b = 0;
+    if (fresh || !toggles) walk_key.on = 0;
     else if (in_play && (d ? b && !walk_key.b : key && !walk_key.key)) walk_key.on = !walk_key.on;
     walk_key.key = key;
     walk_key.b = b;
@@ -344,10 +351,11 @@ RECOMP_OVERRIDE(0x006F94C4) {
     union { uint32_t u; float f; } x, y, least;
     x.u = mem_read32(ctx, pad + 0x148), y.u = mem_read32(ctx, pad + 0x14C), least.u = mem_read32(ctx, RUN_TILT);
     int tilted = x.f * x.f + y.f * y.f > least.f * least.f, runs = tilted;
+    int keyboard = (zakuro_frontend_get(SLOT_INV_FLAGS) & INV_KEYBOARD) != 0;
     if (mem_read8(ctx, pad + 0x145) == TYPE_D)
-        runs = tilted && (walk_key.toggles > 0 ? walk_key.on : (mem_read32(ctx, own + 0x8C) & PAD_B) != 0);
-    else if (zakuro_frontend_get(SLOT_INV_FLAGS) & INV_KEYBOARD)
-        runs = tilted && !(walk_key.toggles > 0 ? walk_key.on : walk_key.key);
+        runs = tilted && (walk_key.toggles && keyboard ? walk_key.on : (mem_read32(ctx, own + 0x8C) & PAD_B) != 0);
+    else if (keyboard)
+        runs = tilted && !(walk_key.toggles ? walk_key.on : walk_key.key);
     static int last = -1;
     int now = tilted ? 1 + runs : 0;
     if (keys_log && now != last) {
@@ -379,6 +387,16 @@ void keyboard_frame(Context *ctx, int in_play, int fresh) {
     if (action_waits && pad && !zakuro_frontend_get(SLOT_PROMPT_ACTION))
         prompt_letter(ctx, 0, 0x80008200u, mem_read8(ctx, pad + 0x145) == TYPE_C ? 0x200u : 0x8000u);
     zakuro_frontend_set(SLOT_PAD_PLAY, type_a);
+    {
+        int takes = in_play && pad && !hub_is_up() && mem_read8(ctx, pad + 0x2A8);
+        zakuro_frontend_set(SLOT_AIM_TYPE, takes ? mem_read8(ctx, pad + 0x145) + 1u : 0);
+        static uint32_t may_last;
+        /* 2: a proximity bomb is in hand, which the aim button sets, once: nothing to hold on to */
+        uint32_t may = !takes ? 0 : rem3d_bomb_in_hand(ctx) ? 2 : mem_read8(ctx, pad + 0x2A9) != 0;
+        zakuro_frontend_set(SLOT_MAY_AIM, may);
+        if (keys_log && may != may_last) fprintf(keys_log, "%7.2f s the player %s\n", now_s() - log_since, may == 1 ? "may aim" : may ? "may set the bomb" : "may not aim"), fflush(keys_log);
+        may_last = may;
+    }
     walk_frame(ctx, pad, in_play && pad && !hub_is_up(), fresh);
     quick_turn_frame(ctx, walk != 0 && !(zakuro_frontend_get(SLOT_INV_FLAGS) & INV_HELP_UP));
     zakuro_action_button(buttons, blocked);
