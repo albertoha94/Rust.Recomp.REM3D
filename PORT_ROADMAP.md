@@ -1228,7 +1228,7 @@ per mock 1; the game's own logic still runs them.
     5-4 and the mine. At Auto (3x) 60 fps once the graphics are prepared; before that 23-40 fps for about 20 seconds, the first time.
   - Not tested: real PS5 and Switch controllers, TYPE B/C/D on a controller, Windows 10, another Linux PC, a Deck on a TV,
     RecompLauncher itself.
-- **Mac package (Apple Silicon), built and tested 2026-12-27, not published.** From 8928adf (zakuro 4df07a1) with the
+- **Mac package (Apple Silicon), built and tested 2026-12-27, added to the 0.4.0 page afterwards.** From 8928adf (zakuro 4df07a1) with the
   packaging fixes below; `rem3d` and `rem3d-setup` are the same bytes with and without them.
   - `libusb-1.0.dylib` listed the folders it was built in, with the user's name: it is stripped now, and
     `package-unix.sh` stops if any file names a folder of the computer it runs on.

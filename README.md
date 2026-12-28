@@ -10,7 +10,8 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | Windows | ✅ Runs: release `.zip` (0.4.0), or built from source |
 | Steam Deck | ✅ Runs: release `.AppImage` (0.4.0) |
 | Linux, other than a Steam Deck | ⚠️ The same `.AppImage` (x86-64, glibc 2.39 or newer); not tested yet |
-| macOS | ❌ Not yet: a version is being worked on |
+| Mac with Apple Silicon (M1 or later) | ✅ Runs: release `.dmg` (0.4.0), macOS 12 or later; tested on one M1 MacBook Air with macOS 15 |
+| Mac with an Intel processor | ❌ Not supported |
 
 **This repository contains no part of the game.** You need your own decrypted dump: see "Download and play" below.
 
@@ -35,7 +36,7 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | Minimap on the top screen during missions (the skills are in the inventory grid) | ✅ Tested |
 | 60 fps, at the game's normal speed | ✅ Tested |
 | The game's files read straight from disk (easy to mod) | ✅ Tested |
-| Saves and settings in `%APPDATA%\REM3D` (Steam Deck: `~/.local/share/REM3D`) | ✅ Tested |
+| Saves and settings in `%APPDATA%\REM3D` (Steam Deck: `~/.local/share/REM3D`, Mac: `~/Library/Application Support/REM3D`) | ✅ Tested |
 | Upscaled textures: the setup makes the game's textures and menu pictures 4 times as wide and high, on your PC, from your copy; `--graphics original` turns them off | ✅ Tested |
 | RECOMP SETTINGS (OPTIONS, from the title and the pause): window, upscaled or original graphics, resolution (Auto fits your screen), 30 or 60 fps, overall volume | ✅ Tested |
 | A failed save keeps the old one, and the game says so instead of hanging | ✅ Tested |
@@ -72,7 +73,7 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 
 | Feature | Status |
 |---|---|
-| Xbox controller | ✅ Tested |
+| Xbox controller | ✅ Tested; on a Mac by USB cable (PowerA's wireless USB adapter does nothing there) |
 | Steam Deck's own controls, with their names in Help, menus and prompts | ✅ Tested in Gaming Mode; the trackpads have no use of their own yet |
 | PS5 and Switch Pro controllers: each shows its own buttons in every bar, on the help screen and in the game's prompts; on a Switch controller A (right) selects and B (bottom) goes back | ⚠️ Only tested with simulated ones |
 | Switch 2 Pro controller, by USB cable only, with Steam closed | ⚠️ Not tested yet |
@@ -84,7 +85,7 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 
 ## Download and play
 
-For Windows 10 and 11, 64-bit, and the Steam Deck (its steps are below). **0.4.0 has been tested with CONTROL TYPE A, on keyboard
+For Windows 10 and 11, 64-bit, the Steam Deck and Macs with Apple Silicon (their steps are below). **0.4.0 has been tested with CONTROL TYPE A, on keyboard
 and mouse, on an Xbox controller and on a Steam Deck;** PS5 and Switch controllers only with simulated ones, and TYPE B, C and D on a controller not by hand yet.
 Please report what you find.
 
@@ -121,6 +122,27 @@ Please report what you find.
 The game and your saves are in `~/.local/share/REM3D`; an update is a new `.AppImage` in the old one's place. Other Linux PCs
 need glibc 2.39 or newer (Ubuntu 24.04, for example) and haven't been tested.
 
+**On a Mac** with Apple Silicon (M1 or later) and macOS 12 or later, with about 5 GB of free disk space:
+
+1. **Get Apple's Command Line Tools**, if you don't have them; the setup compiles the game with them. In Terminal:
+
+   ```sh
+   xcode-select --install
+   ```
+2. **Download** `Rust.Recomp.REM3D-v0.4.0-macos-arm64.dmg` from the same page, open it and drag "RE The Mercenaries 3D" into
+   Applications. (The Mac `.zip` is for RecompLauncher.)
+3. **Open it.** It isn't signed with an Apple developer certificate, so macOS refuses the first time. Click Done, go to **System
+   Settings > Privacy & Security**, scroll down, click **Open Anyway** and confirm. You only do this once.
+4. **Choose your game file.** The first setup takes **about an hour and a quarter** on an M1; keep the Mac plugged in. If it is
+   closed halfway, start it again: it goes on with what is left. Then the game starts by itself.
+
+The game and your saves are in `~/Library/Application Support/REM3D`. On a MacBook hold **fn** for F1, F2 and F11.
+
+**Known issue on a Mac:** with PowerA's wireless USB adapter the controller does nothing. Connect the controller by its USB cable.
+
+The Mac version has been tested on one M1 MacBook Air (8 GB, macOS 15.4.1) only. Its first setup was run
+automatically there, not yet by hand. macOS 12 to 14 and 26 and other Macs haven't been tested.
+
 **Updating (Windows):** unzip the new version over the old folder, replacing its files, and keep the `game` folder. Start
 `rem3d.exe`: if the new version needs it, it offers to run the setup, which makes only what changed, usually in a minute or two.
 Updating from 0.1.0 takes the 10 minutes one last time, because 0.1.0 didn't keep what the setup needs for this.
@@ -136,7 +158,7 @@ both, and wins where it has a texture.
 Your saves and settings go to `%APPDATA%\REM3D`, so they stay when you delete or replace the release folder. The
 `game` folder holds your game and everything made from it: keep it to yourself.
 
-**[RecompLauncher](https://recomplauncher.com):** each package carries the launcher's file (`recomplauncher.json`).
+**[RecompLauncher](https://recomplauncher.com):** each package carries the launcher's file (`recomplauncher.json`; on a Mac only the `.zip`).
 Its Easy Setup asks for your game file, runs the setup and starts the game; saves and settings then go to the
 launcher's data folder for the game (`rem3d.exe --data <folder>`). Its game page has Graphics, Window and Resolution; each
 starts on **As set in the game**, which leaves them to RECOMP SETTINGS. Another choice wins over that page for the
@@ -318,7 +340,7 @@ nothing elsewhere. Tab also goes from the help screen to the inventory in a miss
 | Path | What |
 |---|---|
 | `build.ps1` | builds everything, data files included; see its header for `-Recompile`, `-Overrides`, `-Textures` and `-Symbols` |
-| `package.ps1`, `tools/release/package-unix.sh` | make the Windows zip and the Steam Deck `.AppImage` (`build/release`), with `setup/` and a compiler for it |
+| `package.ps1`, `tools/release/package-unix.sh` | make the Windows zip, and the Steam Deck `.AppImage` or the Mac `.dmg` and `.zip` (`build/release`), with `setup/` and a compiler for it |
 | `setup/` | builds `rem3d-setup.exe`, the release's setup: it recompiles the game and upscales its textures on the player's PC |
 | `launcher/` | builds `rem3d.exe`: the game with zakuro as its engine, our menus, settings and icon |
 | `overrides/` | hand-written C replacing game functions (3dsrecomp overrides) |
@@ -344,6 +366,7 @@ How the port works and what comes next: [PORT_ROADMAP.md](PORT_ROADMAP.md).
 - The PS5, Switch and Steam Deck pictures (`launcher/art/`) are drawings of ours. PlayStation, Nintendo Switch, Xbox and
   Steam Deck belong to their owners, who have nothing to do with this project.
 - The Steam Deck package holds [Zig](https://ziglang.org) (MIT), as the setup's compiler, and Real-ESRGAN.
+- The Mac app holds [MoltenVK](https://github.com/KhronosGroup/MoltenVK) (Apache-2.0), libusb as a library of its own, and Real-ESRGAN.
 - The Windows zip also holds clang and lld from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (Apache-2.0 with
   LLVM exceptions, and MinGW-w64's licences), and [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)
   (BSD-3-Clause), for the setup; its `THIRD-PARTY.txt` lists everything.
