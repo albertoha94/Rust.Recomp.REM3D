@@ -999,7 +999,7 @@ per mock 1; the game's own logic still runs them.
   - A bought set counts for every character (sProgress +0x2C + set).
   - Test: `REM3D_COINS_LOG=<file>`, with `REM3D_TEST_RESULTS`.
 
-- **A save state left our menus as they were (fixed 2026-12-28, zakuro change not a patch yet).** F8 with the hub, CHARACTER
+- **A save state left our menus as they were (fixed 2026-12-28, zakuro patch 0040).** F8 with the hub, CHARACTER
   SELECT or the inventory open left them over the loaded mission, which ran underneath; a state made in the hub or on the
   results brought up the game's own screens. Also in 0.4.0.
   - Cause: what our menus know is kept beside the console (the overrides' variables, the front end's slots, the launcher's
@@ -1014,6 +1014,10 @@ per mock 1; the game's own logic still runs them.
   - 0.4.0 loads a new state as it does its own: it ignores the part at the end.
   - Tested hidden: each screen -> mission and back, states of 0.4.0 and of the build before, cut and changed files, a start
     straight from a state. Not tested: the credits, an online or DUO game, a controller, the Mac and the Deck.
+
+- **To do later: remove F5 and F8 (save the moment / go back to it), decided 2026-12-28.** No version chosen yet; both stay until then.
+  Goes with them: their line in the README's key table, the Mac's **fn** note, and the fixed keys in docs/DESIGN-CONTROLS.md. The test
+  runs start from save states (`--state-load`), so that part stays for us.
 
 ## Releases
 
