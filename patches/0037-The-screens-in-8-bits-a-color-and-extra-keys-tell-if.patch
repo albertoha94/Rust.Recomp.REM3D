@@ -1,0 +1,244 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Sun, 27 Dec 2026 22:00:00 -0600
+Subject: [PATCH 37/37] The screens in 8 bits a color, and extra keys tell if
+ they are held
+
+- Front ends can keep the pictures for the screens in the GPU's 8 bits a
+  color (Frontend::full_color), for a game whose dots against the bands of
+  16-bit color are off. Guest memory still gets 16 bits
+- zakuro_extras_held tells a game's own patches which of the front end's
+  extra keys are held; losing the focus lets them go, and a key the player
+  bound to a console button doesn't count
+- Scripted runs can press Left Shift and Left Ctrl
+- Tests: transfers with full color leave the same bytes in memory; a held
+  key, its release, the lost focus and the player's binding
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/zakuro-gpu/src/raster.rs          | 10 ++++++--
+ crates/zakuro-gpu/src/raster/hardware.rs | 14 +++++++++++-
+ crates/zakuro/src/extras.rs              | 39 ++++++++++++++++++++++++++++++++
+ crates/zakuro/src/lib.rs                 | 18 +++++++++++++++
+ 4 files changed, 78 insertions(+), 3 deletions(-)
+
+diff --git a/crates/zakuro-gpu/src/raster.rs b/crates/zakuro-gpu/src/raster.rs
+index 89a2e83..93c770d 100644
+--- a/crates/zakuro-gpu/src/raster.rs
++++ b/crates/zakuro-gpu/src/raster.rs
+@@ -14,6 +14,10 @@ use crate::texture::TextureFormat;
+ use crate::shader::{self, ShaderUnit, Vec4};
+ use crate::{format::ColorFormat, GpuMemory};
+ 
++/// pictures for the screens in the GPU's 8 bits a color, not the 16 bits a pixel a title has them in for the
++/// console's screens, whose steps show as bands. For a program built around one game, set b4 it starts
++pub static FULL_COLOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
+ /// reads a float24 encoded viewport register
+ fn read_float24(registers: &[u32], index: usize) -> f32 {
+     crate::shader::isa::decode_float24(registers[index])
+@@ -6706,8 +6710,10 @@ mod tests {
+                 | (hardware::format_index(output) as u32) << 12
+                 | downscale << 24
+         };
+-        for linear_format in [Rgba8, Rgb565] {
++        // what memory gets is the same w/ the screens in full color
++        for (linear_format, full_color) in [(Rgba8, false), (Rgb565, false), (Rgb565, true)] {
+             for output_format in [Rgba8, Rgb565, Rgba4] {
++                resources.hardware.as_mut().unwrap().full_color = full_color;
+                 for (flip, downscale, tiled) in [(false, 0, true), (true, 0, true), (false, 2, true), (true, 1, false)] {
+                     let hardware = resources.hardware.as_mut().unwrap();
+                     let (mut gpu, mut cpu) = (drawn.clone(), drawn.clone());
+@@ -6754,7 +6760,7 @@ mod tests {
+                     let (mut a, mut b) = (vec![0u8; len], vec![0u8; len]);
+                     cpu.read(OUTPUT, &mut a);
+                     gpu.read(OUTPUT, &mut b);
+-                    assert!(a == b, "{linear_format:?} to {output_format:?}, flip {flip}, downscale {downscale}, tiled {tiled}");
++                    assert!(a == b, "{linear_format:?} to {output_format:?}, flip {flip}, downscale {downscale}, tiled {tiled}, full color {full_color}");
+                     let colors: std::collections::HashSet<&[u8]> = a.chunks(output_format.bytes_per_pixel()).collect();
+                     assert!(colors.len() > 8);
+                 }
+diff --git a/crates/zakuro-gpu/src/raster/hardware.rs b/crates/zakuro-gpu/src/raster/hardware.rs
+index f93738b..00bf3b8 100644
+--- a/crates/zakuro-gpu/src/raster/hardware.rs
++++ b/crates/zakuro-gpu/src/raster/hardware.rs
+@@ -1714,6 +1714,8 @@ pub struct Hardware {
+     pub(crate) pass: Pass,
+     /// do draws go into twins at all, frame interpolation turns that on for a title drawing a picture every other refresh
+     twins: bool,
++    /// the screens' pictures keep every bit of color (see FULL_COLOR)
++    pub(crate) full_color: bool,
+     /// draws waiting to go into twins after the rendering they follow ends,
+     /// so each run of draws into the same buffers renders into their twins once instead of once a draw
+     twin_draws: Vec<Recorded>,
+@@ -1958,6 +1960,7 @@ impl Hardware {
+                 rendering: None,
+                 pass: Pass::Real,
+                 twins: false,
++                full_color: super::FULL_COLOR.load(std::sync::atomic::Ordering::Relaxed),
+                 twin_draws: Vec::new(),
+                 twin_copies: QuickMap::default(),
+                 twinned_inputs: None,
+@@ -4715,7 +4718,7 @@ impl Hardware {
+             t.scale.1 as i32,
+             t.flip as i32,
+             format_index(t.input_format),
+-            format_index(t.output_format),
++            format_index(kept_format(t, self.full_color)),
+             row as i32 * n,
+             input_size.1 as i32 * n,
+             footprint,
+@@ -6035,6 +6038,15 @@ fn widen(guarded: &mut Option<(u32, u32)>, dirty: Option<(u32, u32)>, addr: u32,
+     Some((addr + start * row, (end - start) * row))
+ }
+ 
++/// the format a transfer's pixels are rounded to on the GPU: the output's, or w/ full color none of a
++/// screen's 16 bits (a linear output), which guest memory still gets, as that rounds what comes down to it
++fn kept_format(transfer: &Transfer, full_color: bool) -> ColorFormat {
++    match transfer.output_format {
++        ColorFormat::Rgb565 if full_color && !transfer.output_tiled => ColorFormat::Rgb8,
++        format => format,
++    }
++}
++
+ /// a color format as the transfer shader numbers it, the register's value
+ pub(crate) fn format_index(format: ColorFormat) -> i32 {
+     match format {
+diff --git a/crates/zakuro/src/extras.rs b/crates/zakuro/src/extras.rs
+index cce0a16..61d7205 100644
+--- a/crates/zakuro/src/extras.rs
++++ b/crates/zakuro/src/extras.rs
+@@ -58,6 +58,8 @@ pub struct Extras {
+     notch_at: Option<Instant>,
+     /// the controls' controller buttons held
+     held: Vec<Button>,
++    /// and their keys
++    keys_held: Vec<KeyCode>,
+ }
+ 
+ impl Extras {
+@@ -92,6 +94,24 @@ impl Extras {
+         self.press(ExtraInput::Key(key), keys, pad);
+     }
+ 
++    /// one of their keys went down or up, whether the game takes them now or not
++    pub fn hold_key(&mut self, key: KeyCode, down: bool) {
++        self.keys_held.retain(|&held| held != key);
++        if down && self.bits(ExtraInput::Key(key)) != 0 {
++            self.keys_held.push(key);
++        }
++    }
++
++    /// every key let go: the window went to the back
++    pub fn release(&mut self) {
++        self.keys_held.clear();
++    }
++
++    /// the bits of the keys held now, but for those a player bound to the console's buttons
++    pub fn held_bits(&self, keys: &Keys, pad: &PadButtons) -> u32 {
++        self.keys_held.iter().map(|&key| ExtraInput::Key(key)).filter(|&input| free(input, keys, pad)).fold(0, |bits, input| bits | self.bits(input))
++    }
++
+     fn press(&mut self, input: ExtraInput, keys: &Keys, pad: &PadButtons) {
+         if self.armed && free(input, keys, pad) {
+             self.pressed |= self.bits(input);
+@@ -177,6 +197,25 @@ mod tests {
+         assert_eq!(extras.take(true, now), 0);
+     }
+ 
++    #[test]
++    fn a_key_is_held_till_let_go_or_the_window_goes() {
++        let (mut keys, pad) = bound();
++        let mut extras = extras();
++        extras.hold_key(KeyCode::KeyG, true);
++        assert_eq!(extras.held_bits(&keys, &pad), 0, "not one of them");
++        extras.hold_key(KeyCode::KeyF, true);
++        extras.hold_key(KeyCode::KeyF, true);
++        assert_eq!(extras.held_bits(&keys, &pad), USE);
++        extras.hold_key(KeyCode::KeyF, false);
++        assert_eq!(extras.held_bits(&keys, &pad), 0);
++        extras.hold_key(KeyCode::KeyF, true);
++        extras.release();
++        assert_eq!(extras.held_bits(&keys, &pad), 0);
++        extras.hold_key(KeyCode::KeyF, true);
++        keys.a = Bind::Key(KeyCode::KeyF);
++        assert_eq!(extras.held_bits(&keys, &pad), 0, "the player's binding wins");
++    }
++
+     #[test]
+     fn a_button_held_is_one_press_and_none_if_held_from_before() {
+         let (keys, pad) = bound();
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 9928193..283d2d9 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -140,6 +140,9 @@ pub struct Frontend {
+     /// "action" that is one of its buttons only at times (RE:M3D's E, the shoot button while not
+     /// aiming)
+     pub action_keys: Vec<KeyCode>,
++    /// its game's pictures in 8 bits a color where the console's screens got 16 a pixel (zakuro_gpu's
++    /// FULL_COLOR), for one whose own dots against the bands are off
++    pub full_color: bool,
+     /// a texture pack it brings for its game, below the player's own in the mods folder
+     /// (Config::own_textures)
+     pub textures: Option<PathBuf>,
+@@ -301,6 +304,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+             options.focus_pad = true;
+         }
+         options.focus_pad |= frontend.pad_needs_focus;
++        zakuro_gpu::raster::FULL_COLOR.store(frontend.full_color, std::sync::atomic::Ordering::Relaxed);
+     }
+     let mut settings = Settings::load();
+     export_frontend_options(&settings);
+@@ -963,6 +967,7 @@ impl ApplicationHandler for App {
+                 self.release_pointer("the window lost focus");
+                 self.blow(false);
+                 self.keyboard.release();
++                with_extras(|extras| extras.release());
+             }
+             WindowEvent::Resized(size) => {
+                 if let Some(backend) = &mut self.backend {
+@@ -1302,6 +1307,7 @@ impl App {
+         if code == KeyCode::KeyM && !event.repeat && !self.settings.keys.binds(KeyCode::KeyM) && (to_game || !pressed) {
+             self.blow(pressed);
+         }
++        with_extras(|extras| extras.hold_key(code, pressed));
+         // letting go always gets thru, so no button stays held. A key held down repeats, which
+         // isn't a press: it would be one anew in a menu that came since, or in play after it
+         if (to_game && !event.repeat) || !pressed {
+@@ -2321,6 +2327,7 @@ impl App {
+             if frontend().is_some_and(|frontend| frontend.action_keys.contains(&key)) && extras::free(ExtraInput::Key(key), &self.settings.keys, &self.settings.pad) {
+                 self.action_held = pressed && ACTION_BUTTONS.load(std::sync::atomic::Ordering::Relaxed) & 0xFFFF != 0;
+             }
++            with_extras(|extras| extras.hold_key(key, pressed));
+             if pressed {
+                 with_extras(|extras| extras.key(key, &self.settings.keys, &self.settings.pad));
+             }
+@@ -3186,6 +3193,15 @@ pub extern "C" fn zakuro_extras(on: i32) -> u32 {
+     with_extras(|extras| extras.take(on, Instant::now()))
+ }
+ 
++/// for a recompiled game's own C patches: the bits of the front end's extra controls whose keys
++/// are held now (not its controller buttons), pressed at any time
++#[no_mangle]
++pub extern "C" fn zakuro_extras_held() -> u32 {
++    let keys = CONSOLE_KEYS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone().unwrap_or_default();
++    let pad = CONSOLE_PAD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone().unwrap_or_default();
++    with_extras(|extras| extras.held_bits(&keys, &pad))
++}
++
+ static QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+ 
+ /// the settings a front end's own page shows (Frontend::own_settings), as they are now
+@@ -3696,6 +3712,8 @@ fn script_key(name: &str) -> Option<winit::keyboard::KeyCode> {
+         "left" => KeyCode::ArrowLeft,
+         "right" => KeyCode::ArrowRight,
+         "f2" => KeyCode::F2,
++        "shift" => KeyCode::ShiftLeft,
++        "ctrl" => KeyCode::ControlLeft,
+         "f11" => KeyCode::F11,
+         letter if letter.len() == 1 => match letter.as_bytes()[0] {
+             b'a' => KeyCode::KeyA, b'b' => KeyCode::KeyB, b'c' => KeyCode::KeyC, b'd' => KeyCode::KeyD,
+-- 
+2.0
+

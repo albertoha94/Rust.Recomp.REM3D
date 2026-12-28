@@ -959,6 +959,17 @@ per mock 1; the game's own logic still runs them.
     and flash 3-4, 4-4, 5-1 and EX-9.
   - Next, for the user: an "LT" on the controller's "Place" sign (it says R), a way to a grenade on a controller in TYPE B, C and D
     (there is none), and a hint on the keyboard that Tab holds the grenades (only 3-1 tells of them, not how to take one).
+- **No dots over the picture, and a walk key** (2026-12-27, GitHub issues 3 and 5):
+  - The dots are the game's own: sLtRender's 0x69BFB8 lays a pattern over the finished 3D picture when 0x69F4DC(screen) says so
+    (mDithering, +0x6C9C). `overrides/dither.c` answers no. That alone is not enough: zakuro cut the picture to the 16 bits
+    the game asks for the 3DS's screen (the display transfer), so dark walls got bands of colour and the picture was some 2.8, 1.4
+    and 2.7 of 255 darker in red, green and blue. With the dots off the launcher asks for 8 bits a colour (`Frontend::full_color`,
+    zakuro patch 0037); the 3DS's memory still gets its 16 bits. `REM3D_DITHER=1` gives back dots and 16 bits.
+  - Walking: a key is the circle pad all the way, so W always ran and only TYPE A's held reload walked. The player's pad read
+    (0x5875A4) asks 0x6F94C4 "running?" each step; `overrides/keyboard.c` answers it. Left Ctrl held walks in TYPE A, B and C
+    (some 173 units a second; a run is some 405), R doesn't slow a run any more, on the controller neither, and TYPE D still runs with
+    R. `REM3D_WALK_TOGGLE=1`: a press walks, the next runs; it ends with the mission. `zakuro_extras_held` (same patch) tells
+    which of the launcher's extra keys are held.
 
 ## Releases
 

@@ -39,8 +39,18 @@
  * keyboard, but not w/ the circle pad held down: stick down + X is the game's own quick turn
  * (0x6F8934, not overridden for the pad), which must never reload too.
  *
- * REM3D_KEYS_LOG=<file> logs each reload this makes, each quick turn and each change of the
- * action button.
+ * The walk key (the user, 2026-12-27; Left Ctrl, the launcher's WALK). A key is the circle pad at
+ * full tilt, so W always ran, and the only way to walk was TYPE A's own: B held, which is R and
+ * reloads too. The player's pad read asks sGamePad 0x6F94C4 "running?" every step (its one caller,
+ * 0x587664): the circle pad past 0.9 of its way and, in TYPE A, B not held; in TYPE D, B held.
+ * Here, for the player: the walk key held says no in TYPE A, B and C, on the keyboard. B no longer
+ * does in TYPE A, on the controller neither (a light push walks there), so a reload doesn't slow the
+ * run down. TYPE D keeps its own rule, B runs, and there the walk key does nothing.
+ * REM3D_WALK_TOGGLE=1 (the settings page's, later): a press walks and the next one runs; in TYPE D a
+ * press of B runs and the next walks. It ends with the mission (walk_frame).
+ *
+ * REM3D_KEYS_LOG=<file> logs each reload this makes, each quick turn, each change of the
+ * action button and of running.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,6 +76,7 @@ static double now_s(void) {
 
 void zakuro_action_button(uint32_t buttons, uint32_t blocked_by); /* zakuro, see crates/zakuro/src/lib.rs */
 void zakuro_move_adds(uint32_t adds, uint32_t when);
+uint32_t zakuro_extras_held(void);
 uint32_t zakuro_frontend_get(uint32_t slot);
 int hub_is_up(void); /* menus.c */
 int rem3d_player_acts(Context *ctx); /* inventory.c */
@@ -91,6 +102,7 @@ void zakuro_frontend_set(uint32_t slot, uint32_t value);
 
 #define TYPE_A 0
 #define TYPE_C 2
+#define TYPE_D 3
 
 static FILE *keys_log;
 static int set_up;
@@ -307,8 +319,49 @@ static void prompt_frame(void) {
     last = asks;
 }
 
-/* once a game frame (aim.c): in play, the pad taken, the player acting */
-void keyboard_frame(Context *ctx, int in_play) {
+/* The walk key, see above. The launcher's extra control (launcher/src/main.rs, extras) */
+#define WALK 32u
+#define RUN_TILT 0x008B629Cu /* 0.9 */
+static struct { int toggles, on, key, b; } walk_key = {-1, 0, 0, 0};
+/* once a game frame: the presses, for the toggle; fresh: a mission begins, or none is in play */
+static void walk_frame(Context *ctx, uint32_t pad, int in_play, int fresh) {
+    if (walk_key.toggles < 0) {
+        const char *v = getenv("REM3D_WALK_TOGGLE");
+        walk_key.toggles = v && *v && *v != '0';
+    }
+    int key = (zakuro_extras_held() & WALK) != 0, b = pad && (mem_read32(ctx, pad + 0x8C) & PAD_B);
+    int d = pad && mem_read8(ctx, pad + 0x145) == TYPE_D;
+    if (fresh) walk_key.on = 0;
+    else if (in_play && (d ? b && !walk_key.b : key && !walk_key.key)) walk_key.on = !walk_key.on;
+    walk_key.key = key;
+    walk_key.b = b;
+}
+
+/* sGamePad: running? (r0 sGamePad, r1 the player) */
+RECOMP_OVERRIDE(0x006F94C4) {
+    uint32_t pad = ctx->r[0], own = mem_read32(ctx, GAMEPAD_PTR);
+    if (ctx->r[1] != 0 || !own || !mem_read8(ctx, pad + 0x2A8)) TAIL_CALL(RECOMP_ORIGINAL(0x006F94C4));
+    union { uint32_t u; float f; } x, y, least;
+    x.u = mem_read32(ctx, pad + 0x148), y.u = mem_read32(ctx, pad + 0x14C), least.u = mem_read32(ctx, RUN_TILT);
+    int tilted = x.f * x.f + y.f * y.f > least.f * least.f, runs = tilted;
+    if (mem_read8(ctx, pad + 0x145) == TYPE_D)
+        runs = tilted && (walk_key.toggles > 0 ? walk_key.on : (mem_read32(ctx, own + 0x8C) & PAD_B) != 0);
+    else if (zakuro_frontend_get(SLOT_INV_FLAGS) & INV_KEYBOARD)
+        runs = tilted && !(walk_key.toggles > 0 ? walk_key.on : walk_key.key);
+    static int last = -1;
+    int now = tilted ? 1 + runs : 0;
+    if (keys_log && now != last) {
+        fprintf(keys_log, "%7.2f s %s\n", now_s() - log_since, now == 2 ? "runs" : now ? "walks, the circle pad all the way" : "circle pad under a run's");
+        fflush(keys_log);
+    }
+    last = now;
+    ctx->r[0] = (uint32_t)runs;
+    RETURN_TO(ctx->r[14]);
+}
+
+/* once a game frame (aim.c): in play, the pad taken, the player acting; fresh: a mission's start
+ * pages, or no mission */
+void keyboard_frame(Context *ctx, int in_play, int fresh) {
     static uint32_t last = 0xFFFFFFFFu;
     log_set_up();
     prompt_frame();
@@ -326,6 +379,7 @@ void keyboard_frame(Context *ctx, int in_play) {
     if (action_waits && pad && !zakuro_frontend_get(SLOT_PROMPT_ACTION))
         prompt_letter(ctx, 0, 0x80008200u, mem_read8(ctx, pad + 0x145) == TYPE_C ? 0x200u : 0x8000u);
     zakuro_frontend_set(SLOT_PAD_PLAY, type_a);
+    walk_frame(ctx, pad, in_play && pad && !hub_is_up(), fresh);
     quick_turn_frame(ctx, walk != 0 && !(zakuro_frontend_get(SLOT_INV_FLAGS) & INV_HELP_UP));
     zakuro_action_button(buttons, blocked);
     zakuro_move_adds(walk, HID_R);

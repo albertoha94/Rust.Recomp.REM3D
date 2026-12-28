@@ -97,6 +97,8 @@ fn extras() -> Vec<zakuro::Extra> {
         Extra { bits: 4, on: vec![Key(KeyCode::KeyF), Pad(PadButton::RightThumb)] },
         Extra { bits: 8, on: vec![WheelUp] },
         Extra { bits: 16, on: vec![WheelDown] },
+        // the walk key (the user, 2026-12-27): held, W A S D walk; the game asks it by zakuro_extras_held (overrides/keyboard.c)
+        Extra { bits: 32, on: vec![Key(KeyCode::ControlLeft)] },
     ]
 }
 
@@ -203,6 +205,8 @@ fn main() {
         volume_outside: outside.volume,
     });
 
+    let dots = std::env::var("REM3D_DITHER").ok().filter(|value| !value.is_empty()).map(|value| value != "0");
+    let dots_kept = dots.or_else(|| folder.as_deref().and_then(|folder| zakuro::saved_option(folder, "REM3D_DITHER"))).unwrap_or(false);
     let frontend = zakuro::Frontend {
         name: NAME.to_owned(),
         folder,
@@ -222,6 +226,12 @@ fn main() {
             },
             option("REM3D_HUD_ANCHOR", "HUD at the screen edges", "In widescreen, HUD parts at the sides move out to the edges.", true),
             option("REM3D_SINGLE_SCREEN", "Map on the top screen", "In missions, the touch screen's minimap also shows on the top screen.", true),
+            // the game's dot pattern (overrides/dither.c): a line in settings.toml, on no screen
+            zakuro::FrontendOption {
+                hidden: true,
+                forced: dots,
+                ..option("REM3D_DITHER", "The 3DS's dot pattern", "", false)
+            },
             // Upscaled / Original, for a screen of ours: kept, but not in Zakuro's settings
             zakuro::FrontendOption { hidden: true, ..option(graphics::SETTING, "Upscaled textures", "", graphics::DEFAULT) },
         ],
@@ -248,6 +258,8 @@ fn main() {
         grid: std::env::var_os("REM3D_OWN_MENUS").is_none_or(|value| value != "0"),
         // E: the game's Action (pick up, time bonus...), never a shot (overrides/keyboard.c)
         action_keys: vec![zakuro::KeyCode::KeyE],
+        // the dots hid the steps of the 3DS's 16-bit screen: off, the picture keeps all its colours
+        full_color: !dots_kept,
         textures,
         arguments: [graphics::OPTION, recomp::WINDOW_OPTION, recomp::RESOLUTION_OPTION, recomp::FRAME_RATE_OPTION, recomp::VOLUME_OPTION].map(str::to_owned).to_vec(),
         // RECOMP SETTINGS has the window, the resolution, the texture packs and the volume

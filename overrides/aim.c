@@ -82,7 +82,7 @@ uint32_t zakuro_frontend_get(uint32_t slot);
 #define PAD_LAYER_ON 1u
 void inventory_frame(Context *ctx, int play, int pages); /* inventory.c */
 int rem3d_player_acts(Context *ctx);
-void keyboard_frame(Context *ctx, int in_play); /* keyboard.c */
+void keyboard_frame(Context *ctx, int in_play, int fresh); /* keyboard.c */
 
 #define GAMEPAD_PTR 0x008BE7D8u /* -> sGamePad (sPad) */
 #define MAIN_PTR 0x008BE7C0u    /* -> sMain */
@@ -268,7 +268,7 @@ void aim_game_frame(Context *ctx) {
     help_frame(ctx, playing, takes);
     type_c_frame(ctx, in_play && takes && !hub_is_up());
     inventory_frame(ctx, playing && takes, in_play && !takes);
-    keyboard_frame(ctx, in_play && takes);
+    keyboard_frame(ctx, in_play && takes, (in_play && !takes) || hub_is_up() || rem3d_results_up(ctx));
     continue_frame(ctx);
     loading_frame(ctx);
     results_frame(ctx, in_play && takes && !hub_is_up());

@@ -267,6 +267,7 @@ own bindings. It opens from the title, the main menu and in a mission, which goe
 | B (reload; quick turn with S, but S twice in TYPE A on the keyboard) | R | A | Cross | B | A |
 | X (signals: hold with 1-4) | T | Y | Triangle | X | Y |
 | L (strafe with the circle pad) | Left Shift | LB | L1 | L | L1 |
+| Walk (hold, with W A S D; TYPE A, B and C) | Left Ctrl | push the stick lightly | push the stick lightly | push the stick lightly | push the stick lightly |
 | D-pad up / right / down / left | 1 / 2 / 3 / 4 | D-pad | D-pad | D-pad | D-pad |
 | ZL / ZR (the game doesn't use them) | Z / C | LT / RT | L2 / R2 | ZL / ZR | L2 / R2 |
 | Previous / next weapon (controllers: only in TYPE C) | mouse wheel up / down; 1 / 3 too, but in TYPE C | LT / RT | L2 / R2 | ZL / ZR | L2 / R2 |
@@ -283,7 +284,7 @@ The mouse wheel changes weapon in every control type; with a sniper rifle's scop
 rifle away. The 3DS game's TYPE C changes weapons and uses the herb only on the touch screen, so the port gives it its weapon
 and herb rows. The wheel and those can't be moved, but if you bind F, a trigger or the stick click to another button, your binding wins.
 **E** is the game's Action (the shoot button while not aiming: Y, or R in TYPE C) and never shoots: it does nothing
-while you aim. In TYPE A, **R** alone reloads, aiming or not (on the keyboard; S + R too), **S** pressed twice is the quick turn, and
+while you aim. In TYPE A, **R** alone reloads, aiming or not (on the keyboard; S + R too), and never slows you down, **S** pressed twice is the quick turn, and
 W A S D walk while the right mouse button aims, the mouse still aiming (Left Shift + W A S D is the strafe when not aiming).
 Settings saved before 2026-12-20 move the herb from E to Q and the signals from Q to T by themselves, unless you had
 put another button on Q or T.
@@ -329,6 +330,8 @@ nothing elsewhere. Tab also goes from the help screen to the inventory in a miss
 | `ZAKURO_PADS=gilrs` | reads the controllers as 0.2.0 did, not through SDL3 |
 | `ZAKURO_INPUT_LOG=<file>` | logs what the game gets from the keys and the controllers |
 | `REM3D_FOCUS_PAUSE=0` | a mission doesn't pause when the window loses focus |
+| `REM3D_WALK_TOGGLE=1` | Left Ctrl switches between walking and running instead of being held (in TYPE D, R does) |
+| `REM3D_DITHER=1` | the 3DS's dot pattern over the picture, and its 16-bit colours; `REM3D_DITHER = true` under `[frontend]` in `settings.toml` keeps it on |
 | `REM3D_WEAPON_LOG=<file>` | logs the weapon in hand, the wheel and TYPE C's own controls, and the scope's zoom |
 | `REM3D_WHEEL_LOG=<file>` | logs the signal wheel: the gestures the game starts, and (`<file>.launcher.log`) when the wheel shows and goes |
 | `REM3D_OWN_MENUS=0` | the game's own menus instead of ours |
