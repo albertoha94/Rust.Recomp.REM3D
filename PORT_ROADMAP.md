@@ -1344,6 +1344,14 @@ per mock 1; the game's own logic still runs them.
   - Pass: the five settings pages and moved keys after a restart, F2 gone, 5 coins and after a restart, the bomb, Ctrl + W, F5 / F8.
     macOS gives Ctrl + click to a window as a left click.
   - COPY INFO FOR A REPORT said "CPU: unknown" on a Mac; fixed since (zakuro patch 0041).
+- **The Mac's C parts were made for macOS 14.4 (2026-12-29), fixed before 0.5.0 went out.** 0.5.0's first package had SDL, hidapi and
+  objc_exception built for the macOS of the SDK they were compiled with; 0.4.0's was built the same way. The app promises macOS 12.
+  - `package-unix.sh` exports `MACOSX_DEPLOYMENT_TARGET` (12.0, MoltenVK's and Info.plist's) for every step and builds in a folder named
+    after it, because cargo doesn't rebuild C for a new value. libusb is built again if it is for another version.
+  - It stops if anything linked in or any program in the app needs a newer macOS than Info.plist says, or if the linker says so.
+    rustc shows the linker's "was built for newer" only with `-Wlinker-info`.
+  - No harm found: the program calls the same system functions before and after, none newer than macOS 12, and what is used of SDL
+    checks for nothing newer than 11.3. Not run on macOS 12 to 14: there is no such Mac here.
 
 ## What stays 3DS-shaped, and why
 

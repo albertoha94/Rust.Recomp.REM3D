@@ -24,7 +24,12 @@ LIBUSB_SHA256=fea36f34f9156400209595e300840767ab1a385ede1dc7ee893015aea9c6dbaf
 
 cd "$(dirname "$0")/../../.."
 OUT=$(pwd)/build/libusb-mac
-if [ -f "$OUT/lib/libusb-1.0.dylib" ] && [ -f "$OUT/include/libusb-1.0/libusb.h" ] && [ -f "$OUT/COPYING" ]; then
+# The oldest macOS it is for: package-unix.sh's, which is rem3d's and the app's. One built for another is
+# built again. (Exported for make too: it links the dylib, and without it takes the SDK's version.)
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+built_for() { otool -l "$OUT/lib/libusb-1.0.dylib" | awk '$1 == "minos" { print $2; exit }'; }
+if [ -f "$OUT/lib/libusb-1.0.dylib" ] && [ -f "$OUT/include/libusb-1.0/libusb.h" ] && [ -f "$OUT/COPYING" ] &&
+    [ "$(built_for)" = "$MACOSX_DEPLOYMENT_TARGET" ]; then
     exit 0
 fi
 
@@ -48,9 +53,6 @@ fi
 tar -xjf "$TAR" -C "$SRC"
 (
     cd "$SRC/libusb-$LIBUSB_VERSION"
-    # The oldest macOS Rust targets by default, so the dylib loads wherever rem3d does. For make
-    # too: it links the dylib, and without it takes this Mac's own version.
-    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
     ./configure --prefix="$OUT" --disable-static --disable-dependency-tracking >configure.log 2>&1 \
         || { tail -n 30 configure.log >&2; exit 1; }
     make -j"$(sysctl -n hw.ncpu)" >make.log 2>&1 || { tail -n 30 make.log >&2; exit 1; }

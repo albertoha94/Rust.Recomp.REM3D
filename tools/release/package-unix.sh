@@ -45,6 +45,21 @@ APP_NAME="RE The Mercenaries 3D"
 # the oldest macOS the app starts on: MoltenVK 1.4.2's
 OLDEST=12.0
 fail() { echo "$1" >&2; exit 1; }
+# needs_newer <version> <files>: those with any part (every object of an archive, every kind of processor)
+# made for a newer macOS than version
+needs_newer() {
+    than=$1
+    shift
+    for f in "$@"; do
+        otool -arch all -l "$f" | awk -v than="$than" -v file="$f" '
+            function number(v, n) { split(v, n, "."); return n[1] * 1000 + n[2] }
+            $1 == "cmd" { old = $2 == "LC_VERSION_MIN_MACOSX" }
+            $1 == "minos" || (old && $1 == "version") {
+                if (number($2) > number(than)) { bad++; if (number($2) > number(most)) most = $2 }
+            }
+            END { if (bad) print file ": " bad " made for macOS " most }'
+    done
+}
 
 case "$(uname -s)-$(uname -m)" in
     Darwin-arm64) MAC=1 ;;
@@ -120,13 +135,23 @@ if [ "$MODE" != --appimage ]; then
 
 export CMAKE_GENERATOR="${CMAKE_GENERATOR:-Unix Makefiles}"
 mkdir -p "$OUT"
-TARGET=${CARGO_TARGET_DIR:-$OUT/target-unix}
+TARGET=$OUT/target-unix
+if [ -n "$MAC" ]; then
+    # for everything compiled here: cargo's linker, cc (hidapi, objc_exception), SDL's cmake and libusb's make.
+    # Without it C is made for the macOS of the SDK here, and SDL leaves out its checks for older ones.
+    # What is built already doesn't notice a change of it: a folder for each
+    export MACOSX_DEPLOYMENT_TARGET=$OLDEST
+    TARGET=$TARGET-macos$OLDEST
+fi
+TARGET=${CARGO_TARGET_DIR:-$TARGET}
 export CARGO_TARGET_DIR="$TARGET"
 # source files named in the programs (error messages): without this computer's folders, and so the
 # user's name, only what comes after them, as package.ps1 does. Of two that fit, the later one counts
 CARGO_FOLDER=${CARGO_HOME:-$HOME/.cargo}
 SEP=$(printf '\037')
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=~$SEP--remap-path-prefix=$CARGO_FOLDER=cargo$SEP--remap-path-prefix=$REPO=rem3d"
+# rustc keeps the linker's "was built for newer macOS version" to itself without this
+[ -z "$MAC" ] || CARGO_ENCODED_RUSTFLAGS="$CARGO_ENCODED_RUSTFLAGS$SEP-Wlinker-info"
 # the same for the C in it (SDL)
 export CFLAGS="-ffile-prefix-map=$HOME=~" CXXFLAGS="-ffile-prefix-map=$HOME=~"
 SDL_SOURCE=
@@ -153,20 +178,36 @@ build_rem3d() {
         (cd launcher && cargo build --locked --release --features dll)
     fi
 }
-(cd setup && cargo build --locked --release)
-build_rem3d
+# logged <command>: its messages are kept in $OUT/build.log too
+logged() {
+    rm -f "$OUT/build.ok"
+    { "$@" && : > "$OUT/build.ok"; } 2>&1 | tee -a "$OUT/build.log"
+    [ -f "$OUT/build.ok" ] || exit 1
+    rm "$OUT/build.ok"
+}
+build_setup() { (cd setup && cargo build --locked --release); }
+rm -f "$OUT/build.log"
+logged build_setup
+logged build_rem3d
 RUN=$TARGET/release/rem3d
 USB=libusb-1.0.so
 [ -n "$MAC" ] && USB=libusb-1.0.dylib
 if [ "$MODE" != --bare ] && ! LC_ALL=C grep -q "$USB" "$RUN"; then
     # SDL configured before libusb was there doesn't notice it: once more
     (cd launcher && cargo clean --release -p sdl3-sys)
-    build_rem3d
+    logged build_rem3d
     LC_ALL=C grep -q "$USB" "$RUN" || fail "SDL was built without libusb: install its headers (libusb-1.0-0-dev)"
 fi
 # without this fix of ours the game can end as it starts (sdl3-patches/hidapi-own-run-loop-mode.patch)
 if [ -n "$MAC" ] && [ "$MODE" != --bare ]; then
     LC_ALL=C grep -q SDL_hidapi_manager "$RUN" || fail "SDL was built without the fixes in $UNIX/sdl3-patches: delete build/sdl3-src-mac and run this again"
+fi
+# everything linked in is for the oldest macOS too, whatever made it
+if [ -n "$MAC" ]; then
+    newer=$(find "$TARGET/release" -type f \( -name '*.a' -o -name '*.rlib' \) | while IFS= read -r f; do needs_newer "$OLDEST" "$f"; done)
+    [ -z "$newer" ] || fail "linked in, but made for a newer macOS than $OLDEST: delete $TARGET and run this again
+$newer"
+    ! grep "built for newer" "$OUT/build.log" >&2 || fail "the linker was given parts made for a newer macOS than $OLDEST (above): delete $TARGET and run this again"
 fi
 # the build for developers has the game linked in: it must never go out
 if [ -n "$MAC" ]; then LIBRARY=librem3d_game.dylib; else LIBRARY=librem3d_game.so; fi
@@ -230,9 +271,6 @@ if [ "$MODE" != --bare ]; then
         # it lists the object files it was linked from too, with this computer's folders
         strip -S -x "$R/libusb-1.0.dylib"
         cp build/libusb-mac/COPYING "$R/licenses/libusb.txt"
-        # (one built elsewhere may ask for a newer macOS than the app does)
-        usb_needs=$(otool -l "$R/libusb-1.0.dylib" | awk '$1 == "minos" { print $2; exit }')
-        [ "${usb_needs%%.*}" -le "${OLDEST%%.*}" ] || echo "NOT FOR A RELEASE: this libusb-1.0.dylib is made for macOS $usb_needs, the app says $OLDEST: delete build/libusb-mac and run this again" >&2
         mkdir -p "$TOP/Frameworks"
         tar -xOf "$DEPS/moltenvk.tar" MoltenVK/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib > "$TOP/Frameworks/libMoltenVK.dylib"
         tar -xOf "$DEPS/moltenvk.tar" MoltenVK/LICENSE > "$R/licenses/MoltenVK.txt"
@@ -357,6 +395,13 @@ if [ -n "$MAC" ]; then
 </dict>
 </plist>
 EOF
+    # no program or library in the app asks for a newer macOS than it says
+    says=$(plutil -extract LSMinimumSystemVersion raw -o - "$APP/Contents/Info.plist")
+    newer=$(find "$APP" -type f | while IFS= read -r f; do
+        case "$(file -b "$f")" in (Mach-O*) needs_newer "$says" "$f" ;; esac
+    done)
+    [ -z "$newer" ] || fail "the app says macOS $says or later, but these need a newer one:
+$newer"
 else
     cp "$UNIX/launcher.sh" "$TOP/AppRun"
     chmod +x "$TOP/AppRun"
