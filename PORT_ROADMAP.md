@@ -1307,6 +1307,16 @@ per mock 1; the game's own logic still runs them.
     5-4 and the mine. At Auto (3x) 60 fps once the graphics are prepared; before that 23-40 fps for about 20 seconds, the first time.
   - Not tested: real PS5 and Switch controllers, TYPE B/C/D on a controller, Windows 10, another Linux PC, a Deck on a TV,
     RecompLauncher itself.
+- **The Steam Deck with what came after 0.4.0 (804f2fe, zakuro 8f12e2a), tested 2026-12-28, not published.** Hidden runs at 1280x800, plugged in.
+  - Full colour costs nothing there: 0.4.0 and the new build by turns at 3x, four times each, 60 fps in 1-2, another mission and the hub, and
+    in 3-4 with one short dip to about 37 in both. GPU time for 600 batches (about 300 pictures) in 1-2, walking and shooting: 4.20 and 4.17 s.
+  - Fresh setup 92 minutes (code 29:00 for 366 files, textures 63 for 617), stopped once and gone on with: the processor had a peak of 97 C, so
+    the rest ran on two cores, 93 C at most. Update over 0.4.0's data 1:18, 26 files, settings and moved buttons kept. Both give the same files.
+  - Pass: all unit tests (the launcher's need `--features dll` there), the five settings pages, moved buttons and keys after a restart, 5 coins and
+    after a restart, the bomb, F5 / F8. Home and F2 open nothing. While a control waits for a button, a trackpad's pointer, wheel and click
+    (as mouse events) are never its answer.
+  - Touching a trackpad then changes the hint to "Esc Cancel"; the Menu button still cancels.
+  - Not tested: real buttons and trackpads, the Steam button, Gaming Mode, sound, TYPE B, C and D, a long fight.
 - **Mac package (Apple Silicon), built and tested 2026-12-27, added to the 0.4.0 page afterwards.** From 8928adf (zakuro 4df07a1) with the
   packaging fixes below; `rem3d` and `rem3d-setup` are the same bytes with and without them.
   - `libusb-1.0.dylib` listed the folders it was built in, with the user's name: it is stripped now, and
@@ -1324,6 +1334,13 @@ per mock 1; the game's own logic still runs them.
   - By hand on the M1 Air: the downloaded copy opened after macOS's refusal, "Cancel" at the question for the game file, and
     play with the controller by cable, with the setup made before.
   - Not tested: a complete setup by hand from the app's windows, macOS 12 to 14 and 26, another Mac.
+- **The Mac with what came after 0.4.0 (804f2fe, zakuro 8f12e2a), tested 2026-12-28, not published.** M1 Air, 8 GB, macOS 15.4.1, hidden runs.
+  - Full colour costs nothing there: 0.4.0, the new build and the new one with `REM3D_DITHER=1` by turns in 3-4, 3-1 and on 4-3's map: 60 at Auto
+    (2x) in all; at 3x, where the GPU is the limit, 46, 54 and 39 in all. Only off the screen, in windows of 2562x1440 and 3416x1920.
+  - Fresh setup 68:27 (code 11:05 for 366 files, textures 57:09); update over 0.4.0's data 31 seconds, 26 files, settings kept.
+  - Pass: the five settings pages and moved keys after a restart, F2 gone, 5 coins and after a restart, the bomb, Ctrl + W, F5 / F8.
+    macOS gives Ctrl + click to a window as a left click.
+  - COPY INFO FOR A REPORT said "CPU: unknown" on a Mac; fixed since (zakuro patch 0041).
 
 ## What stays 3DS-shaped, and why
 
