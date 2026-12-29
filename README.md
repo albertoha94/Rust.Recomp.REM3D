@@ -7,10 +7,10 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 
 | System | Status |
 |---|---|
-| Windows | ✅ Runs: release `.zip` (0.4.0), or built from source |
-| Steam Deck | ✅ Runs: release `.AppImage` (0.4.0) |
+| Windows | ✅ Runs: release `.zip` (0.5.0), or built from source |
+| Steam Deck | ✅ Runs: release `.AppImage` (0.5.0) |
 | Linux, other than a Steam Deck | ⚠️ The same `.AppImage` (x86-64, glibc 2.39 or newer); not tested yet |
-| Mac with Apple Silicon (M1 or later) | ✅ Runs: release `.dmg` (0.4.0), macOS 12 or later; tested on one M1 MacBook Air with macOS 15 |
+| Mac with Apple Silicon (M1 or later) | ✅ Runs: release `.dmg` (0.5.0), macOS 12 or later; tested on one M1 MacBook Air with macOS 15 |
 | Mac with an Intel processor | ❌ Not supported |
 
 **This repository contains no part of the game.** You need your own decrypted dump: see "Download and play" below.
@@ -39,6 +39,8 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | Saves and settings in `%APPDATA%\REM3D` (Steam Deck: `~/.local/share/REM3D`, Mac: `~/Library/Application Support/REM3D`) | ✅ Tested |
 | Upscaled textures: the setup makes the game's textures and menu pictures 4 times as wide and high, on your PC, from your copy; `--graphics original` turns them off | ✅ Tested |
 | RECOMP SETTINGS (OPTIONS, from the title and the pause): window, upscaled or original graphics, resolution (Auto fits your screen), 30 or 60 fps, overall volume | ✅ Tested |
+| Its other pages: MORE (language, mute, frame rate display, renderer, widescreen, info for a bug report), CAMERA AND AIM, CONTROLLER, KEYBOARD AND MOUSE | ✅ Tested |
+| No dots over the 3D picture: the 3DS's dot pattern is off, and dark scenes keep all their colours | ✅ Tested in automated runs |
 | A failed save keeps the old one, and the game says so instead of hanging | ✅ Tested |
 
 ### Menus
@@ -61,11 +63,11 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | On the keyboard the game's prompts show the key instead, drawn in the game's disc style in the disc's place: E for the action (pick up, time bonus, jump down, the item panel) and for a grab's Y, the bound key or mouse button for other grab letters (Q, R, T), Shift and 1-4 in TYPE C; on the controller the item panel's fixed Y shows the button that picks up (A in TYPE A) | ✅ Tested in TYPE A; ⚠️ TYPE B, C and D not tested yet |
 | Signal wheel in TYPE A: hold B (keyboard: T) a moment in a mission to see which D-pad direction (1 2 3 4) sends which signal | ✅ Tested |
 | "Control scheme changed." and "Control disconnected" in the top corners in missions too, over everything, with the icon of the controller you use; one of another kind counts as a change; any controller unplugged shows it (only the one in use pauses), and with none left the prompts switch to the keyboard | ✅ Tested in 0.2.0; ⚠️ other controllers' icons only with simulated ones |
-| Inventory grid on Tab in a mission: weapons, herb, grenades and skills; equip or use with E or a click; on the controller Y in TYPE A, A selects | ✅ Tested |
+| Inventory grid on Tab in a mission: weapons, herb, grenades and skills; equip or use with E or a click; on the controller Y in TYPE A, A selects | ✅ Tested, proximity bombs too |
 | Our own pause menu, with the mission and its stage: RESUME, RESTART, OPTIONS, QUIT and their questions; the mission stays in view, dimmed, and the screen only gets darker on the way out | ✅ Tested |
 | Our own "Continue?": it starts on Yes, and buttons still being hammered don't answer it | ✅ Tested |
 | Our own mission results: score, rank, gains and the skills in use with their progress on one screen; one press shows everything, the next goes on | ✅ Tested |
-| Play Coins are earned by playing: 5 for every mission cleared, any mission, any number of times, up to 300 (a new player has 42). The results say so, the weapon sets show how many you have. A set costs 10, the special one 15, and is then there for every character | ⚠️ Only in automated runs |
+| Play Coins are earned by playing: 5 for every mission cleared, any mission, any number of times, up to 300 (a new player has 42). The results say so, the weapon sets show how many you have. A set costs 10, the special one 15, and is then there for every character | ✅ Tested |
 | The instructor's lessons name your keys or your controller's buttons instead of the 3DS's | ✅ Tested in TYPE A; ⚠️ TYPE B, C and D only in automated runs |
 | A medal won in a mission shows its name under the score | ✅ Tested |
 | "F1 Help" and "Tab Inventory" shown for 8 s when a mission starts (keyboard and mouse) | ✅ Tested |
@@ -78,9 +80,9 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 | Steam Deck's own controls, with their names in Help, menus and prompts | ✅ Tested in Gaming Mode; the trackpads have no use of their own yet |
 | PS5 and Switch Pro controllers: each shows its own buttons in every bar, on the help screen and in the game's prompts; on a Switch controller A (right) selects and B (bottom) goes back | ⚠️ Only tested with simulated ones |
 | Switch 2 Pro controller, by USB cable only, with Steam closed | ⚠️ Not tested yet |
-| Keyboard and mouse: W A S D, mouse buttons; every key and mouse button can be moved in RECOMP SETTINGS | ✅ Tested; ⚠️ moving them there only in automated runs |
-| Controller buttons can be moved in RECOMP SETTINGS: TYPE A has buttons of its own, TYPE B, C and D share a set; help, prompts, lessons and hints show the new ones | ⚠️ Only in automated runs, with simulated controllers |
-| Aim speed sideways and up / down, for the mouse and for the controller; aim button and walk key held or pressed once | ⚠️ Only in automated runs |
+| Keyboard and mouse: W A S D, mouse buttons; every key and mouse button can be moved in RECOMP SETTINGS | ✅ Tested |
+| Controller buttons can be moved in RECOMP SETTINGS: TYPE A has buttons of its own, TYPE B, C and D share a set; help, prompts, lessons and hints show the new ones | ✅ Tested in TYPE A; ⚠️ TYPE B, C and D only in automated runs |
+| Aim speed sideways and up / down, for the mouse and for the controller; aim button and walk key held or pressed once | ✅ Aim button pressed once; ⚠️ the rest only in automated runs |
 | Mouse wheel: changes weapon in every control type, zooms with a sniper scope up | ✅ Tested |
 | Mouse aiming: hold the right button and the mouse aims, the same at 30 and 60 fps; the game's AIM SPEED applies | ✅ Tested |
 | In missions the pointer is hidden and held in the window, so a click never leaves the game; it comes back on pause, menus and Alt+Tab | ✅ Tested |
@@ -88,11 +90,12 @@ for graphics, sound and the console's services. Written in Rust (launcher), with
 
 ## Download and play
 
-For Windows 10 and 11, 64-bit, the Steam Deck and Macs with Apple Silicon (their steps are below). **0.4.0 has been tested with CONTROL TYPE A, on keyboard
-and mouse, on an Xbox controller and on a Steam Deck;** PS5 and Switch controllers only with simulated ones, and TYPE B, C and D on a controller not by hand yet.
+For Windows 10 and 11, 64-bit, the Steam Deck and Macs with Apple Silicon (their steps are below). **0.4.0 was tested by hand
+with CONTROL TYPE A, on keyboard and mouse, on an Xbox controller and on a Steam Deck.** What is new in 0.5.0 was tried by hand
+on a Windows 11 PC, with keyboard, mouse and a controller. On the Steam Deck and the Mac it was only tested in automated runs. PS5 and Switch controllers were only tested with simulated ones, and TYPE B, C and D on a controller not by hand yet.
 Please report what you find.
 
-1. **Download** `Rust.Recomp.REM3D-v0.4.0-windows-x64.zip` from
+1. **Download** `Rust.Recomp.REM3D-v0.5.0-windows-x64.zip` from
    [Releases](https://github.com/albertoha94/Rust.Recomp.REM3D/releases) and unzip it into a folder of its own (in
    Downloads, for example). It holds no part of the game.
 2. **Set it up, once:** double-click `rem3d-setup.exe` and pick your game file when it asks, or put the file beside
@@ -116,7 +119,7 @@ Please report what you find.
 
 **On a Steam Deck**, in Desktop Mode:
 
-1. **Download** `Rust.Recomp.REM3D-v0.4.0-linux-x86_64.AppImage` from the same page and allow it to run: right click >
+1. **Download** `Rust.Recomp.REM3D-v0.5.0-linux-x86_64.AppImage` from the same page and allow it to run: right click >
    Properties > Permissions > Is executable.
 2. **Start it** and choose your game file. It sets the game up as above, which takes **about an hour and a half** on a Deck and
    about 4 GB; keep it plugged in. If it is closed halfway, start it again: it goes on with what is left. Then the game starts by itself.
@@ -132,7 +135,7 @@ need glibc 2.39 or newer (Ubuntu 24.04, for example) and haven't been tested.
    ```sh
    xcode-select --install
    ```
-2. **Download** `Rust.Recomp.REM3D-v0.4.0-macos-arm64.dmg` from the same page, open it and drag "RE The Mercenaries 3D" into
+2. **Download** `Rust.Recomp.REM3D-v0.5.0-macos-arm64.dmg` from the same page, open it and drag "RE The Mercenaries 3D" into
    Applications. (The Mac `.zip` is for RecompLauncher.)
 3. **Open it.** It isn't signed with an Apple developer certificate, so macOS refuses the first time. Click Done, go to **System
    Settings > Privacy & Security**, scroll down, click **Open Anyway** and confirm. You only do this once.
@@ -151,6 +154,9 @@ automatically there, not yet by hand. macOS 12 to 14 and 26 and other Macs haven
 Updating from 0.1.0 takes the 10 minutes one last time, because 0.1.0 didn't keep what the setup needs for this.
 The upscaled textures come with the setup too: if the game starts without them, run `rem3d-setup.exe` once.
 `rem3d-setup.exe --force` makes everything again.
+
+**Updating (Steam Deck and Mac):** put the new `.AppImage`, or the new app, in the old one's place and start it. It makes what changed by itself, then the
+game starts. Your saves, settings and textures stay. macOS may refuse the new app once more: **Open Anyway** again.
 
 **Upscaled or original textures:** the game uses the upscaled ones when the setup has made them. To see the game's
 own, choose **OPTIONS > RECOMP SETTINGS > GRAPHICS: ORIGINAL** (or start it with `rem3d.exe --graphics original`).

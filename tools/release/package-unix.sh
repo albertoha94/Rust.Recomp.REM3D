@@ -314,12 +314,7 @@ if [ -n "$MAC" ]; then
     mkdir -p "$STAGE/zip"
     MANIFEST=$STAGE/zip/recomplauncher.json
 fi
-if [ -n "$MAC" ]; then
-    cp tools/release/recomplauncher.json "$MANIFEST"
-else
-    # (as in Windows' zip: without the Mac, while there is no package for it)
-    python3 -I tools/release/no-mac-manifest.py tools/release/recomplauncher.json "$MANIFEST" "$VER"
-fi
+cp tools/release/recomplauncher.json "$MANIFEST"
 grep -q "\"$NAME-linux-x86_64.AppImage\"" "$MANIFEST" || fail "tools/release/recomplauncher.json names another version's AppImage: it has to say $NAME-linux-x86_64.AppImage"
 
 if [ -n "$MAC" ]; then

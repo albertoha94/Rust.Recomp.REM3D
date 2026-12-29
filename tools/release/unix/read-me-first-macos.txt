@@ -37,8 +37,9 @@ Controllers: connect an Xbox-style controller with its USB cable. Known problem:
 with PowerA's wireless USB adapter the controller does nothing on a Mac; connect
 it by cable instead.
 
-On a MacBook hold fn for F1 (help), F2 and F11 (full screen or window). macOS may
-take F11 for itself (Show Desktop); OPTIONS > RECOMP SETTINGS has the window too.
+On a MacBook hold fn for F1 (help), F5 and F8 (save the moment, go back to it) and
+F11 (full screen or window). macOS may take F11 for itself (Show Desktop);
+OPTIONS > RECOMP SETTINGS has the window too.
 Cmd+Q quits.
 
 The controls and all options are in README.md (in the app:
