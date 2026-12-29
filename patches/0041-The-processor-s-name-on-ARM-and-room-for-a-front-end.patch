@@ -1,0 +1,172 @@
+From 2c9a7caf71ae0df6fc28352b1fe4160d44022118 Mon Sep 17 00:00:00 2001
+From: albertoha94 <albertoha94@hotmail.com>
+Date: Tue, 29 Dec 2026 04:20:18 -0600
+Subject: [PATCH] The processor's name on ARM, and room for a front end's
+ message
+
+- A report names the processor on Apple Silicon (from macOS) and on ARM
+  Linux (its name, or maker and part number, from /proc/cpuinfo). It said
+  "unknown" there
+- keep_clear: a front end's message in the top left corner. The frame rate
+  goes just below it while it shows
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/zakuro/src/lib.rs    |  1 +
+ crates/zakuro/src/menus.rs  | 33 +++++++++++++++++++-
+ crates/zakuro/src/report.rs | 62 ++++++++++++++++++++++++++++++++++++-
+ 3 files changed, 94 insertions(+), 2 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index d38bfa1..1c1bf2a 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -50,6 +50,7 @@ use gui::Gui;
+ use input::Keyboard;
+ use library::Library;
+ use menus::{Action, Menus};
++pub use menus::keep_clear;
+ use present::Backend;
+ use recompile::{Job, Stage, Toolchain, Wanted};
+ use settings::{CameraSource, MicrophoneSource};
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index 210ff73..1b978ca 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -415,7 +415,9 @@ impl Menus {
+         }
+         if let Some(fps) = fps {
+             // clicks go thru to the screen under it
+-            egui::Area::new(egui::Id::new("fps")).fixed_pos(egui::pos2(8.0, 8.0)).interactable(false).show(&ctx, |ui| {
++            let id = egui::Id::new("fps");
++            let size = ctx.memory(|memory| memory.area_rect(id)).map_or(Vec2::new(38.0, 44.0), |rect| rect.size());
++            egui::Area::new(id).fixed_pos(fps_place(size, kept_clear(&ctx))).interactable(false).show(&ctx, |ui| {
+                 egui::Frame::popup(ui.style()).show(ui, |ui| {
+                     ui.label(RichText::new(format!("{fps:.0} fps")).monospace());
+                 });
+@@ -1146,6 +1148,25 @@ fn code(ui: &mut egui::Ui, recompiled: &mut bool) {
+     ui.radio_value(recompiled, false, "Interpreter only");
+ }
+ 
++/// a front end's message is here this frame: the frame rate goes below it if it'd be over it. To be
++/// said each frame it shows, from the front end's painter
++pub fn keep_clear(ctx: &egui::Context, rect: egui::Rect) {
++    let pass = ctx.cumulative_pass_nr();
++    ctx.data_mut(|data| data.insert_temp(egui::Id::new("kept clear"), (pass, rect)));
++}
++
++fn kept_clear(ctx: &egui::Context) -> Option<egui::Rect> {
++    let pass = ctx.cumulative_pass_nr();
++    ctx.data(|data| data.get_temp::<(u64, egui::Rect)>(egui::Id::new("kept clear"))).filter(|(at, _)| *at == pass).map(|(_, rect)| rect)
++}
++
++/// where the frame rate goes, this large: the top left corner, below what's there
++fn fps_place(size: Vec2, taken: Option<egui::Rect>) -> egui::Pos2 {
++    let corner = egui::pos2(8.0, 8.0);
++    let below = taken.filter(|taken| taken.intersects(egui::Rect::from_min_size(corner, size))).map(|taken| taken.bottom() + 8.0);
++    egui::pos2(corner.x, below.unwrap_or(corner.y))
++}
++
+ /// a line a GameOverlay keeps over the game, in the bottom right corner
+ pub fn corner(ctx: &egui::Context, text: &str) {
+     egui::Area::new(egui::Id::new("overlay corner"))
+@@ -1210,6 +1231,16 @@ pub fn key_name(key: KeyCode) -> String {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn the_frame_rate_goes_below_a_message_in_its_corner() {
++        let size = Vec2::new(38.0, 44.0);
++        let rect = |x: f32, y: f32, w: f32, h: f32| Some(egui::Rect::from_min_size(egui::pos2(x, y), Vec2::new(w, h)));
++        assert_eq!(fps_place(size, None), egui::pos2(8.0, 8.0));
++        assert_eq!(fps_place(size, rect(8.0, 8.0, 330.0, 30.0)), egui::pos2(8.0, 46.0));
++        // a 21:9 window's title, its message in from the corner
++        assert_eq!(fps_place(size, rect(228.0, 8.0, 330.0, 30.0)), egui::pos2(8.0, 8.0));
++    }
++
+     #[test]
+     fn a_background_fills_the_area_without_stretching() {
+         // a square picture in a wide area loses its top and bottom
+diff --git a/crates/zakuro/src/report.rs b/crates/zakuro/src/report.rs
+index 890a28a..6657e42 100644
+--- a/crates/zakuro/src/report.rs
++++ b/crates/zakuro/src/report.rs
+@@ -242,7 +242,55 @@ fn cpu() -> String {
+             return name;
+         }
+     }
+-    "unknown".into()
++    #[cfg(target_os = "macos")]
++    if let Some(name) = sysctl(c"machdep.cpu.brand_string") {
++        return name;
++    }
++    #[cfg(all(target_os = "linux", not(target_arch = "x86_64")))]
++    if let Some(name) = std::fs::read_to_string("/proc/cpuinfo").ok().and_then(|info| cpuinfo_name(&info)) {
++        return name;
++    }
++    match std::thread::available_parallelism() {
++        Ok(threads) => format!("{}, {threads} threads", std::env::consts::ARCH),
++        Err(_) => std::env::consts::ARCH.into(),
++    }
++}
++
++/// a text macOS keeps under a name, "Apple M1" for the processor's
++#[cfg(target_os = "macos")]
++fn sysctl(name: &std::ffi::CStr) -> Option<String> {
++    use std::ffi::{c_char, c_int, c_void};
++    // in the system's own library, which every program links
++    extern "C" {
++        fn sysctlbyname(name: *const c_char, old: *mut c_void, old_len: *mut usize, new: *mut c_void, new_len: usize) -> c_int;
++    }
++    let mut bytes = [0u8; 256];
++    let mut len = bytes.len();
++    // SAFETY: the name ends in a 0, and len says how much bytes takes; nothing is set
++    let failed = unsafe { sysctlbyname(name.as_ptr(), bytes.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) } != 0;
++    let text = String::from_utf8_lossy(bytes.get(..len).filter(|_| !failed)?).trim_matches(char::from(0)).trim().to_owned();
++    (!text.is_empty()).then_some(text)
++}
++
++/// the processor in Linux' /proc/cpuinfo: its name where there's one (ARM's rarely has), else who
++/// made it and its part number; never the rest, a board's serial number is in there too
++#[cfg(any(test, all(target_os = "linux", not(target_arch = "x86_64"))))]
++fn cpuinfo_name(info: &str) -> Option<String> {
++    let field = |key: &str| {
++        info.lines().filter_map(|line| line.split_once(':')).find(|(name, _)| name.trim() == key).map(|(_, value)| value.trim()).filter(|value| !value.is_empty())
++    };
++    if let Some(name) = field("model name").or_else(|| field("Hardware")) {
++        return Some(name.to_owned());
++    }
++    let maker = match field("CPU implementer")? {
++        "0x41" => "ARM",
++        "0x4e" => "NVIDIA",
++        "0x51" => "Qualcomm",
++        "0x61" => "Apple",
++        "0xc0" => "Ampere",
++        other => return Some(format!("ARM (maker {other}, part {})", field("CPU part").unwrap_or("unknown"))),
++    };
++    Some(format!("{maker} (part {})", field("CPU part").unwrap_or("unknown")))
+ }
+ 
+ #[cfg(test)]
+@@ -260,6 +308,18 @@ mod tests {
+         assert_eq!(device("presenting at 60 Hz"), None);
+     }
+ 
++    #[test]
++    fn the_processor_has_a_name() {
++        assert!(!cpu().is_empty() && cpu() != "unknown");
++        // a Raspberry Pi 5's, an Apple chip's in Linux, one w/ a name, one w/ nothing to go by
++        let pi = "processor\t: 0\nBogoMIPS\t: 108.00\nCPU implementer\t: 0x41\nCPU part\t: 0xd0b\n\nSerial\t\t: 1234abcd\nModel\t\t: Raspberry Pi 5\n";
++        assert_eq!(cpuinfo_name(pi).as_deref(), Some("ARM (part 0xd0b)"));
++        assert_eq!(cpuinfo_name("CPU implementer\t: 0x61\nCPU part\t: 0x022\n").as_deref(), Some("Apple (part 0x022)"));
++        assert_eq!(cpuinfo_name("CPU implementer\t: 0x99\n").as_deref(), Some("ARM (maker 0x99, part unknown)"));
++        assert_eq!(cpuinfo_name("model name\t: ARMv7 Processor rev 4 (v7l)\nCPU implementer\t: 0x41\n").as_deref(), Some("ARMv7 Processor rev 4 (v7l)"));
++        assert_eq!(cpuinfo_name("processor\t: 0\nSerial\t: 1234\n"), None);
++    }
++
+     #[test]
+     fn a_report_names_neither_the_player_nor_their_home() {
+         let own = |list: &[&str]| list.iter().map(|&text| text.to_owned()).collect::<Vec<_>>();
+-- 
+2.35.1.windows.2
+

@@ -1015,6 +1015,13 @@ per mock 1; the game's own logic still runs them.
   - Tested hidden: each screen -> mission and back, states of 0.4.0 and of the build before, cut and changed files, a start
     straight from a state. Not tested: the credits, an online or DUO game, a controller, the Mac and the Deck.
 
+- **Two faults seen on the Mac (fixed 2026-12-28, zakuro patch 0041).**
+  - The frame rate display covered the start of "Control scheme changed." and "Control disconnected" (any computer, where the
+    message is in the window's corner). While a message is there the display goes just below it: `Canvas::notice` tells zakuro
+    each frame (`zakuro::keep_clear`). Beside it there's no room: long headings (KEYBOARD AND MOUSE) begin where the message ends.
+  - "Copy info for a report" said "CPU: unknown" on Apple Silicon and ARM Linux. macOS gives the name
+    (`machdep.cpu.brand_string`); ARM Linux the maker and part number from `/proc/cpuinfo`, never its serial number. Seen
+    on the M1: "CPU: Apple M1". The ARM Linux part has only its unit test.
 - **To do later: remove F5 and F8 (save the moment / go back to it), decided 2026-12-28.** No version chosen yet; both stay until then.
   Goes with them: their line in the README's key table, the Mac's **fn** note, and the fixed keys in docs/DESIGN-CONTROLS.md. The test
   runs start from save states (`--state-load`), so that part stays for us.

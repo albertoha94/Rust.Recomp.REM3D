@@ -464,6 +464,10 @@ impl TitleMenu {
         self.wheel.paint(ctx, textures, now);
         let options = &self.options;
         self.help.paint(&Canvas::new(ctx), textures, &|label| options.text(label), now, scheme);
+        if self.helped {
+            // a menu's notice is under the help screen: the frame rate display needn't make room
+            zakuro::keep_clear(ctx, Rect::NOTHING);
+        }
         if self.covered {
             self.hub.paint_covers(&Canvas::new(ctx), textures, now, scheme);
         }
@@ -1723,6 +1727,10 @@ impl Canvas {
         let scale = 2.5;
         let (w, h) = (font.font.width(message) * scale + 12.0 * PT, 15.0 * PT);
         let (x, y) = (4.0 * PT, 4.0 * PT);
+        // Zakuro's frame rate display is in that corner too: it goes below meanwhile
+        if self.painter.opacity() > 0.0 {
+            zakuro::keep_clear(self.painter.ctx(), self.rect(x, y, w, h));
+        }
         self.fill(x, y, w, h, rgba(INK, 0.5 * fade));
         self.fill(x, y + h - PT, w, PT, rgba(ACCENT_HI, fade));
         self.text(font, message, x + 6.0 * PT, y + (h - PT - 16.0 * scale) / 2.0 + 2.0, scale, rgba(WHITE, fade), Align::Left, fade > 0.5, false);
