@@ -1312,6 +1312,9 @@ per mock 1; the game's own logic still runs them.
     in 3-4 with one short dip to about 37 in both. GPU time for 600 batches (about 300 pictures) in 1-2, walking and shooting: 4.20 and 4.17 s.
   - Fresh setup 92 minutes (code 29:00 for 366 files, textures 63 for 617), stopped once and gone on with: the processor had a peak of 97 C, so
     the rest ran on two cores, 93 C at most. Update over 0.4.0's data 1:18, 26 files, settings and moved buttons kept. Both give the same files.
+  - Those peaks didn't come back (looked into 2026-12-29): the same 123 textures again stayed at 78.8 C at most, read every second, with 0.3 of a
+    processor core in use; `--jobs 2` gave the same heat, time and files, and the script that watched the setup adds 1 C. The Deck's fan log has no
+    warning (over 90 C) in the texture part of two earlier full setups either. What it was isn't known. The setup stays as it is.
   - Pass: all unit tests (the launcher's need `--features dll` there), the five settings pages, moved buttons and keys after a restart, 5 coins and
     after a restart, the bomb, F5 / F8. Home and F2 open nothing. While a control waits for a button, a trackpad's pointer, wheel and click
     (as mouse events) are never its answer.
