@@ -1,0 +1,14 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Resident Evil: The Mercenaries 3D",
+  "wikidata": "Q1145370",
+  "system": "3DS",
+  "type": "recomp",
+  "status": "released",
+  "targets": ["Windows", "Steam Deck", "macOS"],
+  "approach": "The game's ARM code recompiled to C, with a Rust launcher and our own menus",
+  "original": {"region": "USA", "revision": "Rev 1", "serial": "0004000000035900"},
+  "launchers": [{"path": "recomplauncher.json", "in": "release", "format": "RecompLauncher"}],
+  "links": [{"label": "Releases", "url": "https://github.com/albertoha94/Rust.Recomp.REM3D/releases"}],
+  "notes": "Single player is playable. The two-player mode (DUO) is off for now."
+}
